@@ -53,6 +53,11 @@ overview:
     open_easing: "spring(1, 1400)"
     easing: "spring(1, 1200)"
     chrome_from: 0.3
+    # What a search moves as you type (windows spreading, growing and
+    # fading) goes at a switch's pace unless given its own: any easing,
+    # and its length; `search_ms: 0` moves it at once.
+    # search_easing: "ease_out_cubic"
+    # search_ms: 120
 
   effects:
     # The picked window grows a little, and other cards dim a little while

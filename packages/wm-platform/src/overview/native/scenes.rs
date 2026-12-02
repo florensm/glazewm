@@ -19,8 +19,9 @@ use crate::{
     state::ScreenFocus,
   },
   OverviewExposeMinimized, OverviewExposeSearch,
-  OverviewExposeSearchScope, OverviewRowSide, OverviewStripView,
-  OverviewSwitchStyle, OverviewWorkspace,
+  OverviewExposeSearchScope, OverviewPace, OverviewRowSide,
+  OverviewSpringPace, OverviewStripView, OverviewSwitchStyle,
+  OverviewWorkspace,
 };
 
 /// Where a scene window shows now, before the camera, and how strongly.
@@ -34,7 +35,7 @@ pub(super) fn scene_window_shown(
   window: &SceneWindow,
   landing: Option<f32>,
 ) -> (RectF, f32) {
-  let (rect, alpha) = (window.rect(), window.alpha.value);
+  let (rect, alpha) = (window.rect(), window.alpha());
 
   // Landing, it settles where it heads, at its own size.
   let (rect, alpha, lift) = match landing {
@@ -42,11 +43,11 @@ pub(super) fn scene_window_shown(
       let closed = 1.0 - openness.clamp(0.0, 1.0);
       (
         rect.lerp(&window.target(), closed),
-        alpha + (window.alpha.target - alpha) * closed,
-        window.lift.value * (1.0 - closed),
+        alpha + (window.alpha_target() - alpha) * closed,
+        window.lift() * (1.0 - closed),
       )
     }
-    None => (rect, alpha, window.lift.value),
+    None => (rect, alpha, window.lift()),
   };
   let (grow_w, grow_h) = (rect.w * lift, rect.h * lift);
   (
@@ -162,11 +163,11 @@ fn scene_rects(
 
 /// Where the exposé shows each of `windows`, every tab of a stack
 /// and minimized window a window of its own. During a search, as `how`'s
-/// search mode has it: the matches alone, all with the misses dimmed, or
-/// the misses on the shelf. Minimized windows go on the shelf too if
-/// `how` has them there. A peeked window shows enlarged, the rest dimmed.
-/// `None` for a window left out. Also returns the band the shelf takes,
-/// and its label.
+/// search mode has it: the matches alone, all of them, or the misses on
+/// the shelf; `search_strength` dims the misses shown. Minimized windows
+/// go on the shelf too if `how` has them there. A peeked window shows
+/// enlarged, the rest dimmed. `None` for a window left out. Also returns
+/// the band the shelf takes, and its label.
 fn spread_windows(
   windows: &[&SceneWindow],
   how: &Spread,
@@ -223,11 +224,8 @@ fn spread_windows(
   }
 
   let slots = arrange(&screen_rects(&shown), &room, &how.how);
-  for ((index, window), slot) in shown.iter().zip(slots) {
-    let dims = how.search == OverviewExposeSearch::Dim
-      && is_miss(window.preview.hwnd);
-    let strength = if dims { SEARCH_MISS_OPACITY } else { 1.0 };
-    rects[*index] = Some((slot, strength));
+  for ((index, _), slot) in shown.iter().zip(slots) {
+    rects[*index] = Some((slot, 1.0));
   }
 
   let peeked = focused
@@ -277,6 +275,26 @@ fn search_matches(
     .map(|window| window.hwnd)
     .collect::<Vec<_>>();
   (!matches.is_empty()).then_some(matches)
+}
+
+/// How strongly a search lets window `hwnd` of `workspace` show: faint
+/// while it passes the window by, unless the window is lifted, which
+/// shows it faint already (see `lifted_opacity`).
+fn search_strength(
+  workspace: &OverviewWorkspace,
+  focus: &ScreenFocus,
+  hwnd: isize,
+) -> f32 {
+  let misses = !focus.query.is_empty()
+    && focus.floating != Some(hwnd)
+    && !workspace
+      .window(hwnd)
+      .is_some_and(|window| focus.is_match(window));
+  if misses {
+    SEARCH_MISS_OPACITY
+  } else {
+    1.0
+  }
 }
 
 /// Where each of `scene`'s windows shows with its workspace laid out
@@ -337,8 +355,6 @@ impl Screen {
         .iter()
         .map(|workspace| workspace.name.as_str()),
     );
-    let settle_ms = to_ms(frame.style.switch_duration_ms);
-    let bounce = frame.style.bounce;
     let origin = (self.area.x, self.area.y);
 
     self.scenes = frame
@@ -352,14 +368,10 @@ impl Screen {
             std::mem::take(&mut old[position])
           });
 
-        let (scene, is_scene_changed) = Scene::rebuild(
-          previous,
-          workspace,
-          settle_ms,
-          bounce,
-          origin,
-          |window| screen_rect(workspace, window),
-        );
+        let (scene, is_scene_changed) =
+          Scene::rebuild(previous, workspace, origin, |window| {
+            screen_rect(workspace, window)
+          });
         is_changed |= is_scene_changed;
         scene
       })
@@ -389,10 +401,14 @@ impl Screen {
   }
 
   /// Puts the selected workspace's scene windows where its card shows
-  /// them now, so they fly on from there. With `keep_shown`, those still
-  /// showing (e.g. on their way back into the card) carry on from where
-  /// they are instead.
-  pub(super) fn seed_scene_from_card(&mut self, keep_shown: bool) {
+  /// them now, so they fly on from there at `pace`. With `keep_shown`,
+  /// those still showing (e.g. on their way back into the card) carry on
+  /// from where they are instead.
+  pub(super) fn seed_scene_from_card(
+    &mut self,
+    keep_shown: bool,
+    pace: &OverviewPace,
+  ) {
     let selected = self.focus.selected;
     self.scene_shown = Some(selected);
     let rects = self.miniature_rects(selected);
@@ -401,7 +417,7 @@ impl Screen {
     };
 
     for window in &mut scene.windows {
-      if keep_shown && window.alpha.value > 0.05 {
+      if keep_shown && window.alpha() > 0.05 {
         continue;
       }
       let rect = rects
@@ -409,20 +425,22 @@ impl Screen {
         .find(|(hwnd, _)| *hwnd == window.preview.hwnd)
         .map(|(_, rect)| *rect);
       if let Some(rect) = rect {
-        window.show_from(&rect);
+        window.show_from(&rect, pace);
       }
     }
   }
 
-  /// Brings the selected workspace's scene windows on as `style` has a
-  /// newly shown workspace come in, from `previous`, the one shown until
-  /// now: sliding in from its side, or fading in in place. Those still
-  /// showing (e.g. on their way out) carry on from where they are.
+  /// Brings the selected workspace's scene windows on at `pace` as
+  /// `style` has a newly shown workspace come in, from `previous`, the one
+  /// shown until now: sliding in from its side, or fading in in place.
+  /// Those still showing (e.g. on their way out) carry on from where they
+  /// are.
   fn seed_scene(
     &mut self,
     style: OverviewSwitchStyle,
     previous: Option<usize>,
     slide: (f32, f32),
+    pace: &OverviewPace,
   ) {
     let selected = self.focus.selected;
     // Zooming into it, its windows come in where they land, with the
@@ -431,16 +449,16 @@ impl Screen {
       self.scene_shown = Some(selected);
       if let Some(scene) = self.scenes.get_mut(selected) {
         for window in &mut scene.windows {
-          if window.alpha.value <= 0.05 {
+          if window.alpha() <= 0.05 {
             let target = window.target();
-            window.appear_from(&target);
+            window.appear_from(&target, pace);
           }
         }
       }
       return;
     }
     if style == OverviewSwitchStyle::Miniature {
-      self.seed_scene_from_card(true);
+      self.seed_scene_from_card(true, pace);
       return;
     }
 
@@ -456,23 +474,29 @@ impl Screen {
       return;
     };
     for window in &mut scene.windows {
-      if window.alpha.value <= 0.05 {
+      if window.alpha() <= 0.05 {
         let from = window.target().translate(offset.0, offset.1);
-        window.appear_from(&from);
+        window.appear_from(&from, pace);
       }
     }
   }
 
-  /// Points each scene's windows where the layout shows them: the
-  /// selected workspace's in place, brought on as the style's switch has
-  /// it when it was just selected, and the others sent off that way and
-  /// faded out.
-  pub(super) fn retarget_scenes(&mut self, snap: bool) {
+  /// Sends each scene's windows at `pace` where the layout shows them:
+  /// the selected workspace's in place, brought on as the style's switch
+  /// has it when it was just selected, and the others sent off that way
+  /// and faded out.
+  pub(super) fn retarget_scenes(
+    &mut self,
+    snap: bool,
+    pace: &OverviewPace,
+  ) {
     let Some(style) = self.style().map(|style| style.switch_style) else {
       return;
     };
 
-    if self.hold_for_pick(snap) || self.retarget_gathering(snap) {
+    if self.hold_for_pick(snap, pace)
+      || self.retarget_gathering(snap, pace)
+    {
       return;
     }
 
@@ -515,10 +539,10 @@ impl Screen {
       // it's selected: spreading every workspace's windows on each open
       // held up the zoom's start.
       if closing.is_some_and(|closing| closing != index) {
-        scene.fade_in_place(snap);
+        scene.fade_in_place(pace, snap);
         continue;
       } else if index != selected && !scene.is_seen() {
-        scene.keep_hidden(snap);
+        scene.keep_hidden(pace, snap);
         continue;
       }
 
@@ -547,54 +571,53 @@ impl Screen {
         scene.windows.iter_mut().zip(rects).zip(&tiles)
       {
         if flies_out {
-          start_flight(window, rect, tile.as_ref(), offset, alpha);
+          start_flight(window, rect, tile.as_ref(), offset, alpha, pace);
         }
-        let miniature = miniatures.get(index).and_then(|rects| {
-          rects
-            .iter()
-            .find(|(hwnd, _)| *hwnd == window.preview.hwnd)
-            .map(|(_, rect)| *rect)
-        });
+        let miniature = miniature_of(&miniatures, index, window);
         let into_miniature =
           style == OverviewSwitchStyle::Miniature && index != selected;
 
         let snap = snap && !flies_out;
         match (rect, miniature) {
           (_, Some(miniature)) if into_miniature => {
-            window.retarget(&miniature, alpha, snap);
+            window.retarget(&miniature, alpha, pace, snap);
           }
           (Some((rect, strength)), _) => {
+            let search =
+              search_strength(workspace, &self.focus, window.preview.hwnd);
             window.retarget(
               &rect.translate(offset.0, offset.1),
-              alpha * strength,
+              alpha * strength * search,
+              pace,
               snap,
             );
           }
           (None, _) => {
             let target = window.target();
-            window.retarget(&target, 0.0, snap);
+            window.retarget(&target, 0.0, pace, snap);
           }
         }
       }
 
       if let (Some(stagger), true) = (stagger, index == selected) {
-        stagger_flight(scene, frame.focused_window, stagger);
+        let pop = frame.style.switch_pace();
+        stagger_flight(scene, frame.focused_window, stagger, pop);
       }
     }
 
     // Once its windows head where they settle, so that is where they come
     // in toward.
     if is_switched && !snap {
-      self.seed_scene(style, previous, slide);
+      self.seed_scene(style, previous, slide, pace);
     }
 
-    self.retarget_workspace_rect(snap);
+    self.retarget_workspace_rect(snap, pace);
   }
 
   /// While the WM carries out a sent pick, holds every scene still but
-  /// for fading out where they are those that won't land. Returns whether
-  /// it does.
-  fn hold_for_pick(&mut self, snap: bool) -> bool {
+  /// for fading out at `pace` where they are those that won't land.
+  /// Returns whether it does.
+  fn hold_for_pick(&mut self, snap: bool, pace: &OverviewPace) -> bool {
     let Some(card) =
       self.picked_card.filter(|_| self.closing_card().is_none())
     else {
@@ -602,23 +625,28 @@ impl Screen {
     };
     for (index, scene) in self.scenes.iter_mut().enumerate() {
       if index != card {
-        scene.fade_in_place(snap);
+        scene.fade_in_place(pace, snap);
       }
     }
     true
   }
 
-  /// Points every scene's windows where a search gathers them, while it
-  /// gathers the matches of every workspace. Returns whether it does.
-  fn retarget_gathering(&mut self, snap: bool) -> bool {
+  /// Sends every scene's windows at `pace` where a search gathers them,
+  /// while it gathers the matches of every workspace. Returns whether it
+  /// does.
+  fn retarget_gathering(
+    &mut self,
+    snap: bool,
+    pace: &OverviewPace,
+  ) -> bool {
     let Some(home) = self.sync_gather_home() else {
       return false;
     };
     // Kept as the one shown, so the workspace selected meanwhile comes in
     // from it once the gathering ends.
     self.scene_shown = Some(home);
-    self.retarget_gathered(home, snap);
-    self.retarget_workspace_rect(snap);
+    self.retarget_gathered(home, snap, pace);
+    self.retarget_workspace_rect(snap, pace);
     true
   }
 
@@ -662,10 +690,15 @@ impl Screen {
       .position(|workspace| workspace.name == *name)
   }
 
-  /// Points every scene's windows where a search gathers them in `home`'s
-  /// room: `home`'s own as the search mode has them, every other
+  /// Sends every scene's windows at `pace` where a search gathers them in
+  /// `home`'s room: `home`'s own as the search mode has them, every other
   /// workspace's matches with them, and the rest hidden.
-  fn retarget_gathered(&mut self, home: usize, snap: bool) {
+  fn retarget_gathered(
+    &mut self,
+    home: usize,
+    snap: bool,
+    pace: &OverviewPace,
+  ) {
     let Some(frame) = &self.frame else {
       return;
     };
@@ -704,25 +737,31 @@ impl Screen {
       targets[scene][window] = rect;
     }
 
-    for (index, (scene, targets)) in
-      self.scenes.iter_mut().zip(targets).enumerate()
+    for (index, ((scene, targets), workspace)) in self
+      .scenes
+      .iter_mut()
+      .zip(targets)
+      .zip(&frame.workspaces)
+      .enumerate()
     {
       scene.shelf = if index == home { band } else { None };
 
       for (window, target) in scene.windows.iter_mut().zip(targets) {
         let Some((rect, strength)) = target else {
           let target = window.target();
-          window.retarget(&target, 0.0, snap);
+          window.retarget(&target, 0.0, pace, snap);
           continue;
         };
 
         window.preview.tile.crop = RectF::new(0.0, 0.0, 1.0, 1.0);
-        let is_unseen = window.alpha.value <= 0.05;
-        window.retarget(&rect, strength, snap);
+        let is_unseen = window.alpha() <= 0.05;
+        let search =
+          search_strength(workspace, &self.focus, window.preview.hwnd);
+        window.retarget(&rect, strength * search, pace, snap);
         // Fades in where it settles, rather than flying in from wherever
         // its workspace left it.
         if is_unseen && !snap {
-          window.appear_from(&rect);
+          window.appear_from(&rect, pace);
         }
       }
     }
@@ -786,10 +825,10 @@ impl Screen {
     }
   }
 
-  /// Points the shown workspace's working area where the scene lays it
-  /// out (a scrolling workspace's whole strip reaches past it), holding
-  /// still for a zoom.
-  fn retarget_workspace_rect(&mut self, snap: bool) {
+  /// Sends the shown workspace's working area at `pace` where the scene
+  /// lays it out (a scrolling workspace's whole strip reaches past it),
+  /// holding still for a zoom.
+  fn retarget_workspace_rect(&mut self, snap: bool, pace: &OverviewPace) {
     let Some(frame) = &self.frame else {
       return;
     };
@@ -803,7 +842,7 @@ impl Screen {
       let content = scene_content(shown, frame);
       let area = CardView::fitted(&content, &self.scene_area)
         .map(&RectF::from_rect(&frame.rect));
-      overlays.workspace_rect.retarget(&area, snap);
+      overlays.workspace_rect.aim(&area, pace, snap);
     }
   }
 }
@@ -860,6 +899,7 @@ fn start_flight(
   tile: Option<&Tile>,
   offset: (f32, f32),
   alpha: f32,
+  pace: &OverviewPace,
 ) {
   let from = if window.is_minimized {
     rect.map(|(rect, _)| (rect, 0.0))
@@ -868,17 +908,23 @@ fn start_flight(
     tile.map(|tile| (tile.whole(), shown))
   };
   if let Some((rect, alpha)) = from {
-    window.retarget(&rect.translate(offset.0, offset.1), alpha, true);
+    window.retarget(
+      &rect.translate(offset.0, offset.1),
+      alpha,
+      pace,
+      true,
+    );
   }
 }
 
 /// Holds each of `scene`'s windows back before it flies out, one after
 /// another out from `focused`: `stagger_ms` apart, all within
-/// `within_ms`.
+/// `within_ms`, each popping at `pop` as it goes.
 fn stagger_flight(
   scene: &mut Scene,
   focused: Option<isize>,
   (stagger_ms, within_ms): (f32, f32),
+  pop: OverviewSpringPace,
 ) {
   let centers = scene
     .windows
@@ -893,8 +939,22 @@ fn stagger_flight(
   });
   let delays = ripple_delays(&centers, from, stagger_ms, within_ms);
   for (window, delay) in scene.windows.iter_mut().zip(delays) {
-    window.hold_for(delay / 1000.0);
+    window.hold_for(delay / 1000.0, pop);
   }
+}
+
+/// Where card `index` shows `window` now, of every card's `miniatures`.
+fn miniature_of(
+  miniatures: &[Vec<(isize, RectF)>],
+  index: usize,
+  window: &SceneWindow,
+) -> Option<RectF> {
+  miniatures.get(index).and_then(|rects| {
+    rects
+      .iter()
+      .find(|(hwnd, _)| *hwnd == window.preview.hwnd)
+      .map(|(_, rect)| *rect)
+  })
 }
 
 /// `slide` one way or the other, for a workspace that `order` puts
@@ -913,10 +973,13 @@ mod tests {
     gathered_windows, peek_rect, ripple_delays, scene_window_shown,
     PEEK_SHARE,
   };
-  use crate::overview::{
-    layout::{RectF, Tile},
-    scene::{Scene, SceneWindow},
-    thumbnails::Preview,
+  use crate::{
+    overview::{
+      layout::{RectF, Tile},
+      scene::{Scene, SceneWindow},
+      thumbnails::Preview,
+    },
+    OverviewSpringPace,
   };
 
   fn scene(hwnds: &[isize]) -> Scene {
@@ -927,7 +990,7 @@ mod tests {
           rect: RectF::default(),
           crop: RectF::new(0.0, 0.0, 1.0, 1.0),
         };
-        SceneWindow::new(Preview::new(hwnd, tile), (0.0, 0.0), 300.0, 0.0)
+        SceneWindow::new(Preview::new(hwnd, tile), (0.0, 0.0))
       })
       .collect();
     Scene {
@@ -962,10 +1025,15 @@ mod tests {
         crop: RectF::new(0.0, 0.0, 1.0, 1.0),
       },
     );
-    let mut window = SceneWindow::new(preview, (0.0, 0.0), 300.0, 0.0);
+    let mut window = SceneWindow::new(preview, (0.0, 0.0));
     let scene = RectF::new(200.0, 200.0, 800.0, 600.0);
-    window.retarget(&scene, 1.0, false);
-    window.appear_from(&scene.translate(1000.0, 0.0));
+    let pace = OverviewSpringPace {
+      settle_ms: 300.0,
+      bounce: 0.0,
+    }
+    .into();
+    window.retarget(&scene, 1.0, &pace, false);
+    window.appear_from(&scene.translate(1000.0, 0.0), &pace);
 
     // Where it is as the zoom sets off, faint.
     let (start, alpha) = scene_window_shown(&window, Some(1.0));

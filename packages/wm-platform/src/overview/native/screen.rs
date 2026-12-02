@@ -49,9 +49,9 @@ use crate::{
   tab_bar::layout::TabHit,
   BorderOverlayParams, OverviewEffects, OverviewExposeHints,
   OverviewExposeSearchScope, OverviewExposeTitles, OverviewLayoutMode,
-  OverviewStack, OverviewStackDirection, OverviewStyle,
-  OverviewWallpaperStyle, OverviewWindow, OverviewWorkspace,
-  OverviewZoomStyle,
+  OverviewPace, OverviewSpringPace, OverviewStack, OverviewStackDirection,
+  OverviewStyle, OverviewWallpaperStyle, OverviewWindow,
+  OverviewWorkspace, OverviewZoomStyle,
 };
 
 /// Registers `card`'s thumbnails on `host`: its tab bars under its
@@ -153,6 +153,7 @@ impl Screen {
       scene_area: RectF::default(),
       scene_shown: None,
       gather_home: None,
+      laid_out_search: (String::new(), Vec::new()),
       is_picked: false,
       scene_borders: SceneBorders::default(),
       scene_badges: SceneBadges::default(),
@@ -161,7 +162,7 @@ impl Screen {
       entrance: None,
       spare: Vec::new(),
       kept: Vec::new(),
-      overlays: Overlays::new(0.0, 0.0),
+      overlays: Overlays::new(0.0),
       effects: Effects::new(0.0),
       search: None,
       search_drawn: None,
@@ -243,6 +244,9 @@ impl Screen {
       frame.style.stack.clamped_zoom(),
     );
     self.focus = focus;
+    // What it opens on is no search's doing, whatever the last open left.
+    self.laid_out_search =
+      (self.focus.query.clone(), self.focus.matches.clone());
 
     let (open_duration, bounce, stagger_ms) = (
       frame.style.open_duration_ms,
@@ -513,7 +517,6 @@ impl Screen {
     };
     let switch_ms = to_ms(style.switch_duration_ms);
     let highlight_ms = to_ms(style.highlight_duration_ms);
-    let bounce = style.bounce;
 
     self.search_y.retune(switch_ms);
     self.spotlight_y.retune(switch_ms);
@@ -521,7 +524,7 @@ impl Screen {
     self.overlays_alpha.retune(highlight_ms);
     self.sheet_alpha.retune(highlight_ms);
     if let Some(overlays) = &mut self.overlays {
-      overlays.retune(switch_ms, highlight_ms, bounce);
+      overlays.retune(highlight_ms);
     }
     if let Some(effects) = &mut self.effects {
       effects.retune(highlight_ms);
@@ -569,7 +572,8 @@ impl Screen {
     }
 
     if layout.has_scene() && !previous.has_scene() {
-      self.seed_scene_from_card(false);
+      let pace = self.switch_pace();
+      self.seed_scene_from_card(false, &pace);
     }
 
     is_redrawn
@@ -727,8 +731,10 @@ impl Screen {
     retired
   }
 
-  /// Points every card and scene window at where it belongs now.
+  /// Sends every card and scene window where it belongs now, at the
+  /// pace of what changed.
   fn retarget(&mut self, snap: bool) {
+    let pace = self.change_pace();
     let slots = self.slots();
     let selected = self.focus.selected;
 
@@ -774,30 +780,105 @@ impl Screen {
       }
     };
 
-    self.retarget_cards(&targets.cards, snap);
+    self.retarget_cards(&targets.cards, snap, &pace);
 
     self.search_y.aim(targets.search_y, snap);
     self.spotlight_y.aim(targets.spotlight_y, snap);
 
     if self.focus.layout.has_scene() {
-      self.retarget_scenes(snap);
+      self.retarget_scenes(snap, &pace);
+      self.aim_lifts(&pace);
     }
     self.sync_nav();
     self.is_dirty = true;
   }
 
-  /// Points each card at its target in `targets`; there at once if
-  /// `snap`.
-  fn retarget_cards(&mut self, targets: &[Placement], snap: bool) {
+  /// Pace of what laying it out anew moves: the search's while its query
+  /// or matches changed since it was last laid out, else a switch's.
+  fn change_pace(&mut self) -> OverviewPace {
+    let is_search = self.focus.query != self.laid_out_search.0
+      || self.focus.matches != self.laid_out_search.1;
+    if !is_search {
+      return self.switch_pace();
+    }
+
+    self.laid_out_search =
+      (self.focus.query.clone(), self.focus.matches.clone());
+    self.style().map_or_else(
+      || self.switch_pace(),
+      |style| style.search_pace.clone(),
+    )
+  }
+
+  /// Pace of what moves to a new selection or layout.
+  pub(super) fn switch_pace(&self) -> OverviewPace {
+    self
+      .style()
+      .map_or(OverviewSpringPace::INSTANT, OverviewStyle::switch_pace)
+      .into()
+  }
+
+  /// Grows the scenes' windows at `pace` as the style has them: the
+  /// picked one, and a search's matches.
+  fn aim_lifts(&mut self, pace: &OverviewPace) {
+    let Some(window_lift) = self
+      .style()
+      .map(|style| style.effects.window_lift.clamp(0.0, MAX_WINDOW_LIFT))
+    else {
+      return;
+    };
+    let picked = Some(self.focus.selected).zip(self.focus.selected_window);
+
+    let lifts = self
+      .scenes
+      .iter()
+      .enumerate()
+      .map(|(index, scene)| {
+        scene
+          .windows
+          .iter()
+          .map(|window| {
+            let hwnd = window.preview.hwnd;
+            let search_lift = if self.matches_search(index, hwnd) {
+              SEARCH_LIFT
+            } else {
+              0.0
+            };
+            let pick_lift = if picked == Some((index, hwnd)) {
+              window_lift
+            } else {
+              0.0
+            };
+            search_lift.max(pick_lift)
+          })
+          .collect::<Vec<_>>()
+      })
+      .collect::<Vec<_>>();
+    for (scene, lifts) in self.scenes.iter_mut().zip(lifts) {
+      for (window, lift) in scene.windows.iter_mut().zip(lifts) {
+        window.lift_to(lift, pace);
+      }
+    }
+  }
+
+  /// Points each card at its target in `targets`, fading at `pace`;
+  /// there at once if `snap`.
+  fn retarget_cards(
+    &mut self,
+    targets: &[Placement],
+    snap: bool,
+    pace: &OverviewPace,
+  ) {
     self.card_targets = targets.to_vec();
-    self.aim_cards(snap);
+    self.aim_cards(snap, pace);
   }
 
   /// Points each card at where the layout puts it, lifted under the
   /// cursor, sunk while held down or grown as a drop target, leaning
-  /// toward the cursor and dimmed while another is hovered, as the style
-  /// has it; there at once if `snap`.
-  fn aim_cards(&mut self, snap: bool) {
+  /// toward the cursor and dimmed while another is hovered or a search
+  /// passes it by, as the style has it, fading at `pace`; there at once
+  /// if `snap`.
+  fn aim_cards(&mut self, snap: bool, pace: &OverviewPace) {
     // A closing screen's cards hold still for its zoom.
     if self.is_closing() {
       return;
@@ -863,10 +944,10 @@ impl Screen {
         (&mut card.cx, target.cx + dx),
         (&mut card.cy, target.cy + dy),
         (&mut card.scale, scale),
-        (&mut card.alpha, opacity),
       ] {
         spring.aim(value, snap);
       }
+      card.alpha.aim(opacity, pace, snap);
     }
     self.is_dirty = true;
   }
@@ -881,7 +962,8 @@ impl Screen {
 
     let leans = self.style().is_some_and(|style| style.effects.lean > 0.0);
     if leans && self.focus.hover.is_some() && self.frame.is_some() {
-      self.aim_cards(false);
+      let pace = self.switch_pace();
+      self.aim_cards(false, &pace);
     }
   }
 
@@ -926,10 +1008,13 @@ impl Screen {
       card.cx.kick(dx);
       card.cy.kick(dy);
     }
+    let pace = self
+      .style()
+      .map_or(OverviewSpringPace::INSTANT, OverviewStyle::switch_pace);
     if self.focus.layout.has_scene() {
       if let Some(scene) = self.scenes.get_mut(selected) {
         for window in &mut scene.windows {
-          window.kick(dx, dy);
+          window.kick(dx, dy, pace);
         }
       }
     }
@@ -1012,7 +1097,7 @@ impl Screen {
           .reading_order()
           .into_iter()
           .map(|index| &scene.windows[index])
-          .filter(|window| window.alpha.target > 0.0)
+          .filter(|window| window.alpha_target() > 0.0)
           .map(|window| (window.preview.hwnd, window.target()))
           .collect()
       })
@@ -1116,35 +1201,20 @@ impl Screen {
     }
 
     if layout.has_scene() {
-      let picked =
-        Some(self.focus.selected).zip(self.focus.selected_window);
-      let window_lift =
-        style.effects.window_lift.clamp(0.0, MAX_WINDOW_LIFT);
-      for index in 0..self.scenes.len() {
-        let looks = self.scenes[index]
-          .windows
-          .iter()
-          .map(|window| {
-            let hwnd = window.preview.hwnd;
-            let search_lift = if self.matches_search(index, hwnd) {
-              SEARCH_LIFT
-            } else {
-              0.0
-            };
-            let pick_lift = if picked == Some((index, hwnd)) {
-              window_lift
-            } else {
-              0.0
-            };
-            let lift = search_lift.max(pick_lift);
-            (self.window_opacity(index, hwnd), lift)
-          })
-          .collect::<Vec<_>>();
-        for (window, (opacity, lift)) in
-          self.scenes[index].windows.iter_mut().zip(looks)
-        {
+      let opacities = self
+        .scenes
+        .iter()
+        .map(|scene| {
+          scene
+            .windows
+            .iter()
+            .map(|window| self.lifted_opacity(window.preview.hwnd))
+            .collect::<Vec<_>>()
+        })
+        .collect::<Vec<_>>();
+      for (scene, opacities) in self.scenes.iter_mut().zip(opacities) {
+        for (window, opacity) in scene.windows.iter_mut().zip(opacities) {
           window.preview.opacity = opacity;
-          window.lift.aim(lift, false);
         }
       }
 
@@ -1445,7 +1515,8 @@ impl Screen {
     self.hold();
     // Spread windows head back to where they really are.
     if self.focus.layout.spreads_windows() {
-      self.retarget_scenes(false);
+      let pace = self.switch_pace();
+      self.retarget_scenes(false, &pace);
     }
     self.raise_picked(index);
     self.celebrate_exit(index, zoom.duration());
@@ -1454,7 +1525,7 @@ impl Screen {
       scene
         .windows
         .iter()
-        .filter(|window| window.alpha.value > 0.01)
+        .filter(|window| window.alpha() > 0.01)
         .count()
     });
     tracing::debug!(
@@ -1497,7 +1568,8 @@ impl Screen {
       self.raise_picked(card);
     }
     if self.focus.layout.has_scene() {
-      self.retarget_scenes(false);
+      let pace = self.switch_pace();
+      self.retarget_scenes(false, &pace);
     }
     self.is_dirty = true;
   }
@@ -2114,7 +2186,7 @@ impl Screen {
           .iter()
           .rev()
           .find(|window| {
-            window.alpha.target > 0.0 && window.rect().contains(x, y)
+            window.alpha_target() > 0.0 && window.rect().contains(x, y)
           })?;
       Some((index, window))
     });

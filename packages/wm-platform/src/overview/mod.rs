@@ -4,6 +4,7 @@
 pub(crate) mod chrome;
 pub(crate) mod effects;
 pub(crate) mod expose;
+pub(crate) mod glide;
 pub(crate) mod layout;
 pub(crate) mod model;
 pub(crate) mod native;

@@ -2072,6 +2072,11 @@ mod tests {
       switch_duration_ms: 300,
       highlight_duration_ms: 170,
       bounce: 0.25,
+      search_pace: crate::OverviewSpringPace {
+        settle_ms: 300.0,
+        bounce: 0.25,
+      }
+      .into(),
       effects: crate::OverviewEffects::default(),
       window_highlight: crate::OverviewWindowHighlight::default(),
       strip_view: crate::OverviewStripView::default(),
