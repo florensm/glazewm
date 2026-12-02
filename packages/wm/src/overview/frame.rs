@@ -1,16 +1,17 @@
 //! What the overview shows, built from the WM's state.
 
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::Arc};
 
 use uuid::Uuid;
 use wm_common::{
-  EasingFunction, EffectSet, Layout, WindowState, WorkspaceConfig,
+  EasingFunction, EffectSet, Layout, OverviewAnimationConfig, WindowState,
+  WorkspaceConfig,
 };
 use wm_platform::{
   NativeBackdropOverlay, NativeBorderOverlay, OverlayParams,
   OverviewCurve, OverviewFrame, OverviewOverlay, OverviewOverlayKind,
-  OverviewScreen, OverviewStyle, OverviewWallpaper, OverviewWindow,
-  OverviewWorkspace, Rect, TabFrame,
+  OverviewPace, OverviewScreen, OverviewSpringPace, OverviewStyle,
+  OverviewWallpaper, OverviewWindow, OverviewWorkspace, Rect, TabFrame,
 };
 
 use super::OpenOverview;
@@ -87,8 +88,8 @@ pub(super) fn overview_frame(
       search: colors.search,
       font_family: look.font_family.clone(),
       zoom_style: animation.style,
-      open_curve: zoom_curve(open_easing),
-      close_curve: zoom_curve(&animation.easing),
+      open_curve: sampled_curve(open_easing),
+      close_curve: sampled_curve(&animation.easing),
       chrome_from: animation.clamped_chrome_from(),
       open_duration_ms: open_easing.duration_ms(animation.open_ms),
       close_duration_ms: animation.easing.duration_ms(animation.close_ms),
@@ -96,6 +97,7 @@ pub(super) fn overview_frame(
       switch_duration_ms: animation.switch_ms,
       highlight_duration_ms: animation.highlight_ms,
       bounce: animation.bounce,
+      search_pace: search_pace(animation),
       effects: overview.effects,
       window_highlight: look.window_highlight,
       strip_view: overview.strip_view,
@@ -109,11 +111,11 @@ pub(super) fn overview_frame(
   }
 }
 
-/// Steps `zoom_curve` samples `easing` at.
+/// Steps `sampled_curve` samples `easing` at.
 const ZOOM_CURVE_STEPS: u16 = 64;
 
 /// `easing` sampled for the overview's thread, which plays it.
-fn zoom_curve(easing: &EasingFunction) -> OverviewCurve {
+fn sampled_curve(easing: &EasingFunction) -> OverviewCurve {
   let samples = (0..=ZOOM_CURVE_STEPS)
     .map(|step| {
       apply_easing(f32::from(step) / f32::from(ZOOM_CURVE_STEPS), easing)
@@ -123,6 +125,32 @@ fn zoom_curve(easing: &EasingFunction) -> OverviewCurve {
     OverviewCurve::spring(samples)
   } else {
     OverviewCurve::new(samples)
+  }
+}
+
+/// Pace of what a search moves, as `animation` has it: as a switch, on
+/// its own spring, or along its own curve.
+#[allow(clippy::cast_precision_loss)]
+fn search_pace(animation: &OverviewAnimationConfig) -> OverviewPace {
+  let duration_ms = animation.search_ms();
+  if duration_ms == 0 {
+    return OverviewSpringPace::INSTANT.into();
+  }
+
+  match &animation.search_easing {
+    None => OverviewSpringPace {
+      settle_ms: duration_ms as f32,
+      bounce: animation.bounce,
+    }
+    .into(),
+    Some(EasingFunction::Spring(spring)) => {
+      OverviewSpringPace::of_spring(spring.damping_ratio, spring.stiffness)
+        .into()
+    }
+    Some(curve) => OverviewPace::Curve {
+      duration_ms: duration_ms as f32,
+      curve: Arc::new(sampled_curve(curve)),
+    },
   }
 }
 
@@ -523,7 +551,7 @@ mod tests {
   use wm_common::WindowState;
   use wm_platform::Rect;
 
-  use super::{overview_windows, strip_bounds};
+  use super::{overview_windows, search_pace, strip_bounds};
   use crate::{
     models::{NonTilingWindow, SplitContainer, TilingWindow, Workspace},
     test_utils::{mock_config_with, mock_right_monitor},
@@ -543,6 +571,62 @@ mod tests {
       frame_color: wm_platform::Color::from_abgr(0),
     };
     super::overview_frame(state, &open, config)
+  }
+
+  /// Unset, a search moves as a switch; its own spring or curve, or no
+  /// length at all, otherwise.
+  #[test]
+  fn a_search_moves_at_the_pace_the_config_gives_it() {
+    use wm_common::{
+      EasingFunction, OverviewAnimationConfig, SpringParams,
+    };
+    use wm_platform::{OverviewPace, OverviewSpringPace};
+
+    let switch = OverviewAnimationConfig {
+      switch_ms: 300,
+      bounce: 0.2,
+      ..OverviewAnimationConfig::default()
+    };
+    assert_eq!(
+      search_pace(&switch),
+      OverviewPace::Spring(OverviewSpringPace {
+        settle_ms: 300.0,
+        bounce: 0.2,
+      })
+    );
+
+    let off = OverviewAnimationConfig {
+      search_ms: Some(0),
+      search_easing: Some(EasingFunction::CubicBezier(0.0, 0.0, 0.2, 1.0)),
+      ..switch.clone()
+    };
+    assert_eq!(search_pace(&off), OverviewSpringPace::INSTANT.into());
+
+    let curve = OverviewAnimationConfig {
+      search_ms: Some(120),
+      search_easing: Some(EasingFunction::CubicBezier(0.0, 0.0, 0.2, 1.0)),
+      ..switch.clone()
+    };
+    assert!(matches!(
+      search_pace(&curve),
+      OverviewPace::Curve { duration_ms, curve }
+        if (duration_ms - 120.0).abs() < f32::EPSILON
+          && (curve.at(1.0) - 1.0).abs() < 1e-6
+    ));
+
+    let own_spring = OverviewAnimationConfig {
+      search_ms: Some(120),
+      search_easing: Some(EasingFunction::Spring(SpringParams {
+        damping_ratio: 0.7,
+        stiffness: 900.0,
+        ..SpringParams::default()
+      })),
+      ..switch
+    };
+    assert_eq!(
+      search_pace(&own_spring),
+      OverviewSpringPace::of_spring(0.7, 900.0).into()
+    );
   }
 
   #[test]

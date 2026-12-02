@@ -7,6 +7,7 @@ use super::{to_ms, Card, KeptCard, Screen};
 use crate::{
   overview::{
     chrome::{fade, with_alpha, CardPicture, TilePicture},
+    glide::Glide,
     layout::{CardLook, CardSlot, CardView, RectF, Spring},
     state::Mode,
     tab_bars::CardTabBar,
@@ -189,7 +190,7 @@ impl Screen {
         cx: Spring::new(0.0, settle_ms, 0.25).with_bounce(bounce),
         cy: Spring::new(0.0, settle_ms, 0.25).with_bounce(bounce),
         scale: Spring::new(1.0, settle_ms, 0.001).with_bounce(bounce),
-        alpha: Spring::new(1.0, settle_ms, 0.002),
+        alpha: Glide::steady(1.0, 0.002),
         metrics,
         view,
         previews,
@@ -311,16 +312,25 @@ impl Screen {
     tab_bars
   }
 
-  /// How strongly window `hwnd` of workspace `index` shows: faint while
-  /// lifted, so it visibly left without vanishing, and while a search
-  /// passes it by.
+  /// How strongly window `hwnd` of workspace `index` shows on its card:
+  /// as `lifted_opacity` has it, and faint while a search passes it by.
   pub(super) fn window_opacity(&self, index: usize, hwnd: isize) -> f32 {
-    if self.focus.floating == Some(hwnd) {
-      0.35
-    } else if !self.focus.query.is_empty()
+    if self.focus.floating != Some(hwnd)
+      && !self.focus.query.is_empty()
       && !self.matches_search(index, hwnd)
     {
       SEARCH_MISS_OPACITY
+    } else {
+      self.lifted_opacity(hwnd)
+    }
+  }
+
+  /// How strongly window `hwnd` shows wherever it is: faint while lifted,
+  /// so it visibly left without vanishing. A scene fades a search's misses
+  /// with its windows' own alpha instead, at the search's pace.
+  pub(super) fn lifted_opacity(&self, hwnd: isize) -> f32 {
+    if self.focus.floating == Some(hwnd) {
+      0.35
     } else {
       1.0
     }

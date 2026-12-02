@@ -17,7 +17,8 @@ use crate::{
       draw_tag, label_size, note_size, tag_size, with_alpha, ClosePicture,
       LabelPicture, SliceLook, TagPicture, CLOSE_BUTTON,
     },
-    layout::{CardMetrics, RectF, SpringRect, LABEL_GAP},
+    glide::GlideRect,
+    layout::{CardMetrics, RectF, LABEL_GAP},
     overlays::{Highlight, Tag},
     state::{Mode, Toward},
     thumbnails::Picture,
@@ -83,16 +84,16 @@ pub(super) struct Overlays {
 
   /// The shown workspace's working area as the activities' scene lays it
   /// out, which its note centers on.
-  pub(super) workspace_rect: SpringRect,
+  pub(super) workspace_rect: GlideRect,
 
   /// A name per workspace.
   pub(super) labels: Vec<Label>,
 }
 
 impl Overlays {
-  /// Overlays whose highlights and tags settle over `highlight_ms`, and
-  /// whose shown workspace's area changes shape over `switch_ms`.
-  pub(super) fn new(switch_ms: f32, highlight_ms: f32) -> Option<Self> {
+  /// Overlays whose highlights and tags settle over `highlight_ms`; the
+  /// shown workspace's area moves at the pace it is sent with.
+  pub(super) fn new(highlight_ms: f32) -> Option<Self> {
     Some(Self {
       screen_ring: Highlight::new(highlight_ms)?,
       workspace_ring: Highlight::new(highlight_ms)?,
@@ -103,20 +104,13 @@ impl Overlays {
       close: Tag::new(highlight_ms)?,
       note: Tag::new(highlight_ms)?,
       shelf_label: Tag::new(highlight_ms)?,
-      workspace_rect: SpringRect::new(RectF::default(), switch_ms),
+      workspace_rect: GlideRect::new(RectF::default()),
       labels: Vec::new(),
     })
   }
 
-  /// Settles the highlights and tags over `highlight_ms`, and changes the
-  /// shown workspace's area over `switch_ms`, overshooting by `bounce`,
-  /// from now on.
-  pub(super) fn retune(
-    &mut self,
-    switch_ms: f32,
-    highlight_ms: f32,
-    bounce: f32,
-  ) {
+  /// Settles the highlights and tags over `highlight_ms` from now on.
+  pub(super) fn retune(&mut self, highlight_ms: f32) {
     self.screen_ring.mark.retune(highlight_ms);
     self.workspace_ring.mark.retune(highlight_ms);
     self.hover_ring.mark.retune(highlight_ms);
@@ -126,7 +120,6 @@ impl Overlays {
     self.close.mark.retune(highlight_ms);
     self.note.mark.retune(highlight_ms);
     self.shelf_label.mark.retune(highlight_ms);
-    self.workspace_rect.retune(switch_ms, bounce);
   }
 
   /// Registers what `layout` shows of them on `host`, bottom to top.
@@ -517,7 +510,7 @@ impl Screen {
     let shown = self.scenes.get(index).and_then(|scene| {
       scene.windows.iter().find(|window| {
         // Not a stack's other tab, outside the exposé.
-        window.preview.hwnd == hwnd && window.alpha.target > 0.0
+        window.preview.hwnd == hwnd && window.alpha_target() > 0.0
       })
     });
     if self.focus.layout.has_scene()
@@ -774,7 +767,7 @@ impl Screen {
           });
         Some((
           RectF::new(x, y, width, height),
-          context.chrome * card.alpha.value * appear,
+          context.chrome * card.alpha.value() * appear,
         ))
       })
       .collect()

@@ -78,6 +78,7 @@ use crate::{
   overview::{
     chrome::{picture_rect, CardPicture, SearchControls},
     effects::Entrance,
+    glide::Glide,
     layout::{
       Camera, CardMetrics, CardView, Placement, RectF, Spring, Zoom,
     },
@@ -513,7 +514,7 @@ struct Card {
   cx: Spring,
   cy: Spring,
   scale: Spring,
-  alpha: Spring,
+  alpha: Glide,
 
   /// Its size, wider than normal for a wide workspace.
   metrics: CardMetrics,
@@ -537,13 +538,13 @@ struct Card {
 }
 
 impl Card {
-  /// Settles within about `settle_ms` from now on, moving with `bounce`.
+  /// Moves within about `settle_ms` from now on, with `bounce`; it fades
+  /// at the pace it is aimed with.
   fn retune(&mut self, settle_ms: f32, bounce: f32) {
     for spring in [&mut self.cx, &mut self.cy, &mut self.scale] {
       spring.retune(settle_ms);
       spring.set_bounce(bounce);
     }
-    self.alpha.retune(settle_ms);
   }
 
   /// Its pictures, unregistered, for reuse.
@@ -561,7 +562,7 @@ impl Card {
       cx: self.cx.value,
       cy: self.cy.value,
       scale: self.scale.value,
-      opacity: self.alpha.value,
+      opacity: self.alpha.value(),
     }
   }
 }
@@ -781,6 +782,10 @@ struct Screen {
   /// Name of the workspace whose room a search's matches from every
   /// workspace gather in, while they do (`expose.search_scope: all`).
   gather_home: Option<String>,
+
+  /// The search's query and matches as last laid out, to move what a
+  /// change to them moves at the search's pace.
+  laid_out_search: (String, Vec<isize>),
 
   /// Whether a pick was sent, after which a workspace shown anew shows in
   /// its scene at once rather than flying out of its card, for the zoom

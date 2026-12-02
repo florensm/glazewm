@@ -313,6 +313,12 @@ default); nothing moves and the rest fade to a quarter where they are
 shelf along the bottom, under "Not matching" (`shelf`). With no match
 left, every window stays.
 
+All of that moves as a switch does unless `animation.search_easing` and
+`animation.search_ms` give it a pace of its own: any easing, e.g. a
+quick `ease_out_cubic` over `120` ms, or `search_ms: 0` for none at all.
+Only what a change to the query or its matches moves takes it; stepping
+through the matches still moves at a switch's pace.
+
 With `expose.search_scope: "all"`, the room takes in the matches of
 every workspace of its monitor too, each tagged with its workspace's
 name, laid out with the shown workspace's windows as the search mode
@@ -570,6 +576,8 @@ keybindings:
 | `switch` | `"slide"` | How the activities change the workspace they show large: `slide`, `fade` or `miniature`. |
 | `switch_ms` | `260` | About how long cards and windows take to move to a new selection or layout; `0` moves them at once. |
 | `highlight_ms` | `140` | How long highlights take to settle onto what they mark next and to fade; `0` snaps them. |
+| `search_easing` | unset | Pace of what a search moves as the query changes: windows spreading, growing and fading, and cards dimming (see [Search](#search)). Any animation easing; unset moves it as a switch does. A spring ignores `search_ms`. |
+| `search_ms` | as `switch_ms` | Length of what a search moves; `0` moves it at once. |
 | `bounce` | `0` | How far cards and windows overshoot before settling: `0` (not at all) to `0.8` (wobbly). The zooms go by `easing` instead. |
 | `chrome_from` | `0.3` | How far open the zoom is when names and highlights start to fade in: `0` (at once) to `0.95`. |
 
@@ -640,6 +648,19 @@ frame, so it moves alike at any refresh rate, and even a short
 `animation.switch_ms` can't blow up; a bouncier spring dies away as fast,
 only swinging past its target on the way. None of it draws anything: it
 moves and scales the same thumbnails as before.
+
+Scene windows and cards' fades move at the pace of whatever sent them,
+taken as their target changes: a search's (`animation.search_easing`),
+or a switch's. Laid out again for something else, a window already
+heading where it belongs carries on at its own pace. A search on a
+curve rather than a spring starts the curve over from where a window is
+whenever the query sends it elsewhere mid-way; a spring taking over from
+a curve keeps its speed. A config's `spring(damping, stiffness)` moves
+them as it would itself, up to their most bounce (`0.8`); an overdamped
+one moves critically damped, settling as late.
+A window's opacity and growth never overshoot, whatever the curve. A
+search's misses on a scene fade through the window's own opacity, so a
+dimmed miss fades to a quarter rather than jumping there first.
 
 The WM's keyboard hook takes every key press that matches a keybinding
 before any window sees it, the overview's included. While the overview

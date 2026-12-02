@@ -876,6 +876,16 @@ pub struct OverviewAnimationConfig {
   /// does; `0` snaps them.
   pub highlight_ms: u32,
 
+  /// Pace of what a search moves as its query changes (windows spreading,
+  /// growing and fading, cards dimming), written as an animation's
+  /// `easing`; unset moves it as a switch does, overshooting by `bounce`.
+  /// A spring takes as long as it needs to settle, whatever `search_ms`.
+  pub search_easing: Option<EasingFunction>,
+
+  /// Length of what a search moves; unset takes `switch_ms`. `0` moves it
+  /// at once.
+  pub search_ms: Option<u32>,
+
   /// How far cards and windows overshoot where they head before settling
   /// back, from `0` (not at all) to `0.8` (wobbly).
   pub bounce: f32,
@@ -890,6 +900,12 @@ impl OverviewAnimationConfig {
   #[must_use]
   pub fn open_easing(&self) -> &EasingFunction {
     self.open_easing.as_ref().unwrap_or(&self.easing)
+  }
+
+  /// Length of what a search moves.
+  #[must_use]
+  pub fn search_ms(&self) -> u32 {
+    self.search_ms.unwrap_or(self.switch_ms)
   }
 
   /// `chrome_from`, within 0 to 0.95.
@@ -922,6 +938,8 @@ impl Default for OverviewAnimationConfig {
       switch: OverviewSwitchStyle::default(),
       switch_ms: 260,
       highlight_ms: 140,
+      search_easing: None,
+      search_ms: None,
       bounce: 0.0,
       chrome_from: 0.3,
     }
@@ -3278,6 +3296,54 @@ mod tests {
     }))
     .expect("parses");
     assert_eq!(unset.animation.open_easing(), &unset.animation.easing);
+  }
+
+  #[test]
+  fn overview_search_motion_reads_and_defaults_to_a_switch() {
+    let parse = |value: serde_json::Value| {
+      serde_json::from_value::<OverviewConfig>(value)
+    };
+
+    let defaults = OverviewConfig::default();
+    assert_eq!(defaults.animation.search_easing, None);
+    assert_eq!(
+      defaults.animation.search_ms(),
+      defaults.animation.switch_ms
+    );
+
+    let config = parse(serde_json::json!({
+      "animation": {
+        "switch_ms": 300,
+        "search_easing": "ease_out_cubic",
+        "search_ms": 120,
+      },
+    }))
+    .expect("parses");
+    assert_eq!(
+      config.animation.search_easing,
+      Some(easing("ease_out_cubic").expect("parses"))
+    );
+    assert_eq!(config.animation.search_ms(), 120);
+
+    let off =
+      parse(serde_json::json!({ "animation": { "search_ms": 0 } }))
+        .expect("parses");
+    assert_eq!(off.animation.search_ms(), 0);
+
+    let follows = parse(serde_json::json!({
+      "animation": { "switch_ms": 180, "search_ms": null },
+    }))
+    .expect("parses");
+    assert_eq!(follows.animation.search_ms(), 180);
+
+    assert!(parse(
+      serde_json::json!({ "animation": { "search_easing": "nope" } })
+    )
+    .is_err());
+    assert!(parse(
+      serde_json::json!({ "animation": { "search_ms": -5 } })
+    )
+    .is_err());
   }
 
   #[test]

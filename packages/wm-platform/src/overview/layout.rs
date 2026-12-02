@@ -1301,92 +1301,13 @@ impl<K: Copy + PartialEq> Mark<K> {
   }
 }
 
-/// A rect whose every side eases toward its target, like a `Spring`.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct SpringRect {
-  x: Spring,
-  y: Spring,
-  width: Spring,
-  height: Spring,
-}
-
-impl SpringRect {
-  /// One resting at `rect` that settles within about `settle_ms`.
-  pub fn new(rect: RectF, settle_ms: f32) -> Self {
-    Self {
-      x: Spring::new(rect.x, settle_ms, 0.25),
-      y: Spring::new(rect.y, settle_ms, 0.25),
-      width: Spring::new(rect.w, settle_ms, 0.25),
-      height: Spring::new(rect.h, settle_ms, 0.25),
-    }
-  }
-
-  /// Settles within about `settle_ms`, overshooting by `bounce`, from
-  /// now on.
-  pub fn retune(&mut self, settle_ms: f32, bounce: f32) {
-    for spring in
-      [&mut self.x, &mut self.y, &mut self.width, &mut self.height]
-    {
-      spring.retune(settle_ms);
-      spring.set_bounce(bounce);
-    }
-  }
-
-  /// Where it is now.
-  pub fn value(&self) -> RectF {
-    RectF::new(
-      self.x.value,
-      self.y.value,
-      self.width.value,
-      self.height.value,
-    )
-  }
-
-  /// Where it heads.
-  pub fn target(&self) -> RectF {
-    RectF::new(
-      self.x.target,
-      self.y.target,
-      self.width.target,
-      self.height.target,
-    )
-  }
-
-  /// Points it at `rect`; there at once if `snap`.
-  pub fn retarget(&mut self, rect: &RectF, snap: bool) {
-    for (spring, value) in [
-      (&mut self.x, rect.x),
-      (&mut self.y, rect.y),
-      (&mut self.width, rect.w),
-      (&mut self.height, rect.h),
-    ] {
-      spring.aim(value, snap);
-    }
-  }
-
-  /// Stops it where it is now.
-  pub fn hold(&mut self) {
-    self.retarget(&self.value(), true);
-  }
-
-  /// Knocks it about `dx` and `dy` off where it heads, from where it
-  /// springs back.
-  pub fn kick(&mut self, dx: f32, dy: f32) {
-    self.x.kick(dx);
-    self.y.kick(dy);
-  }
-
-  /// Advances by `dt` seconds. Returns whether it is still moving.
-  pub fn step(&mut self, dt: f32) -> bool {
-    [&mut self.x, &mut self.y, &mut self.width, &mut self.height]
-      .into_iter()
-      .fold(false, |is_moving, spring| spring.step(dt) | is_moving)
-  }
-}
-
 /// Most bounce a `Spring` takes: past it, things wobble more than they
 /// settle.
 pub(crate) const MAX_BOUNCE: f32 = 0.8;
+
+/// How far a `Spring`'s distance to its target has decayed, as a power of
+/// `e`, once it counts as settled: to 1%.
+pub(crate) const SETTLED_DECAY: f32 = 4.6;
 
 /// A number that eases toward its target instead of jumping to it.
 ///
@@ -1431,7 +1352,7 @@ impl Spring {
   }
 
   fn decay(settle_ms: f32) -> Option<f32> {
-    (settle_ms > 0.0).then(|| 4.6 / (settle_ms / 1000.0))
+    (settle_ms > 0.0).then(|| SETTLED_DECAY / (settle_ms / 1000.0))
   }
 
   /// Settles within about `settle_ms` from now on, carrying on from where
@@ -1502,6 +1423,13 @@ impl Spring {
     self.velocity
   }
 
+  /// Puts it at `value`, moving at `velocity`, still heading where it
+  /// did, e.g. taking over from a curve it followed meanwhile.
+  pub fn take_over(&mut self, value: f32, velocity: f32) {
+    self.value = value;
+    self.velocity = velocity;
+  }
+
   #[allow(clippy::float_cmp)]
   pub fn is_settled(&self) -> bool {
     self.value == self.target && self.velocity == 0.0
@@ -1554,7 +1482,7 @@ mod tests {
     activities, cascade_reach, cascaded, chrome_opacity, cover_crop,
     ease_out_back, ease_out_cubic, stack, stack_shift, Camera, CardLook,
     CardMetrics, CardSlot, CardView, Mark, Placement, RectF, SceneChrome,
-    Spring, SpringRect, Targets, Tile, Zoom, LABEL_GAP, LABEL_HEIGHT,
+    Spring, Targets, Tile, Zoom, LABEL_GAP, LABEL_HEIGHT,
     STACK_MAX_WIDTHS,
   };
   use crate::{
@@ -2153,25 +2081,6 @@ mod tests {
     spring.retune(0.0);
     spring.step(1.0 / 60.0);
     assert_close(spring.value, 100.0);
-  }
-
-  /// A rect held mid-flight stays where it was, for a zoom to set off
-  /// from.
-  #[test]
-  fn held_spring_rect_stops_where_it_is() {
-    let mut rect =
-      SpringRect::new(RectF::new(0.0, 0.0, 100.0, 100.0), 300.0);
-    rect.retarget(&RectF::new(500.0, 0.0, 100.0, 100.0), false);
-    rect.step(1.0 / 60.0);
-    rect.step(1.0 / 60.0);
-
-    let held = rect.value();
-    assert!(held.x > 0.0 && held.x < 500.0, "not mid-flight");
-    rect.hold();
-
-    assert!(!rect.step(1.0 / 60.0));
-    assert_eq!(rect.value(), held);
-    assert_eq!(rect.target(), held);
   }
 
   #[test]

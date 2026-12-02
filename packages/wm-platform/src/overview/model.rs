@@ -1,6 +1,9 @@
+use std::sync::Arc;
+
 use serde::{Deserialize, Serialize};
 
 use crate::{
+  overview::layout::{MAX_BOUNCE, SETTLED_DECAY},
   BorderOverlayParams, Color, Direction, ParticleEffects, ParticleLook,
   Point, Rect, TabFrame,
 };
@@ -219,6 +222,10 @@ pub struct OverviewStyle {
   /// 0 (not at all) to 0.8.
   pub bounce: f32,
 
+  /// Pace of what a search moves as its query changes: windows spreading,
+  /// growing and fading, and cards dimming.
+  pub search_pace: OverviewPace,
+
   pub effects: OverviewEffects,
 
   /// How the selected or hovered window is marked.
@@ -247,6 +254,16 @@ pub struct OverviewStyle {
 }
 
 impl OverviewStyle {
+  /// Pace of what moves to a new selection or layout.
+  #[must_use]
+  #[allow(clippy::cast_precision_loss)]
+  pub fn switch_pace(&self) -> OverviewSpringPace {
+    OverviewSpringPace {
+      settle_ms: self.switch_duration_ms as f32,
+      bounce: self.bounce,
+    }
+  }
+
   /// The row of miniatures `layout` shows, and the edge it sits along.
   #[must_use]
   pub fn row(
@@ -886,6 +903,66 @@ impl Default for OverviewCurve {
         .map(|step| 1.0 - (1.0 - f32::from(step) / 32.0).powi(4))
         .collect(),
     )
+  }
+}
+
+/// How cards and windows head where they go next.
+#[derive(Clone, Debug, PartialEq)]
+pub enum OverviewPace {
+  /// On a spring; sent elsewhere mid-way, it keeps its speed.
+  Spring(OverviewSpringPace),
+
+  /// Along `curve` over `duration_ms` (at once for 0); sent elsewhere
+  /// mid-way, it starts the curve over from where it is.
+  Curve {
+    duration_ms: f32,
+    curve: Arc<OverviewCurve>,
+  },
+}
+
+/// A spring settling within about `settle_ms` (at once for 0),
+/// overshooting by `bounce`, from 0 to 0.8.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OverviewSpringPace {
+  pub settle_ms: f32,
+  pub bounce: f32,
+}
+
+impl OverviewSpringPace {
+  /// There on the next frame.
+  pub const INSTANT: Self = Self {
+    settle_ms: 0.0,
+    bounce: 0.0,
+  };
+
+  /// The pace of a spring of unit mass with `damping_ratio` and
+  /// `stiffness`, as near as the overview's springs come: dying away as
+  /// fast, and overshooting as far, up to their most bounce.
+  #[must_use]
+  pub fn of_spring(damping_ratio: f32, stiffness: f32) -> Self {
+    let omega = stiffness.max(0.0).sqrt();
+    let damping = damping_ratio.max(1.0 - MAX_BOUNCE);
+    // Overdamped, it creeps in at the slower of its two rates.
+    let decay = if damping > 1.0 {
+      omega * (damping - (damping * damping - 1.0).sqrt())
+    } else {
+      omega * damping
+    };
+
+    Self {
+      settle_ms: if decay > 0.0 {
+        SETTLED_DECAY * 1000.0 / decay
+      } else {
+        0.0
+      },
+      bounce: 1.0 - damping.min(1.0),
+    }
+  }
+}
+
+impl From<OverviewSpringPace> for OverviewPace {
+  fn from(spring: OverviewSpringPace) -> Self {
+    Self::Spring(spring)
   }
 }
 
