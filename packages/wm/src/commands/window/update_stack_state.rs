@@ -8,7 +8,8 @@ use crate::{
     resize_tiling_container, set_focused_descendant,
   },
   models::{
-    Container, InsertionTarget, StackContainer, WindowContainer, Workspace,
+    slot_beside, Container, InsertionTarget, StackContainer,
+    WindowContainer, Workspace,
   },
   traits::{
     CommonGetters, PositionGetters, TilingSizeGetters, WindowGetters,
@@ -172,16 +173,10 @@ fn tile_stack(
     .as_ref()
     .map(|target| (target.target_parent.clone(), target.target_index))
     .or_else(|| {
-      let focused = workspace
+      workspace
         .descendant_focus_order()
-        .find(Container::is_tiling_window)?;
-
-      let sibling = match focused.parent()?.as_stack() {
-        Some(other_stack) => other_stack.clone().into(),
-        None => focused,
-      };
-
-      Some((sibling.parent()?, sibling.index() + 1))
+        .find(Container::is_tiling_window)
+        .and_then(|focused| slot_beside(&focused))
     })
     .unwrap_or((workspace.clone().into(), workspace.child_count()));
 

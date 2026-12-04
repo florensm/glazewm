@@ -261,6 +261,18 @@ pub fn is_inactive_stack_child(container: &impl CommonGetters) -> bool {
     .is_some_and(|active| active.id() != container.id())
 }
 
+/// Parent and index for a tiling container placed beside `sibling`: right
+/// after it, or after its stack if it is a stack's tab, since a window
+/// only joins a stack on purpose (e.g. `toggle-stack`, a tab bar drop).
+pub fn slot_beside(sibling: &Container) -> Option<(Container, usize)> {
+  let tile: Container = sibling
+    .parent()
+    .and_then(|parent| parent.as_stack().cloned())
+    .map_or_else(|| sibling.clone(), Into::into);
+
+  Some((tile.parent()?, tile.index() + 1))
+}
+
 /// The other windows of the stack `container` is in, one of which is
 /// shown once `container` leaves.
 ///
