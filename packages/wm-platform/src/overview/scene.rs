@@ -7,7 +7,7 @@ use crate::{
   overview::{
     glide::{Glide, GlideRect},
     layout::{RectF, Spring, Tile},
-    thumbnails::Preview,
+    thumbnails::{Preview, Stacking},
   },
   OverviewPace, OverviewSpringPace, OverviewWindow, OverviewWorkspace,
 };
@@ -212,11 +212,8 @@ impl Scene {
     origin: (f32, f32),
     screen_rect: impl Fn(&OverviewWindow) -> RectF,
   ) -> (Self, bool) {
-    let old_order = old
-      .windows
-      .iter()
-      .map(|window| window.preview.hwnd)
-      .collect::<Vec<_>>();
+    let old_stacking =
+      Stacking::of(old.windows.iter().map(|window| &window.preview));
     let mut is_restyled = false;
 
     let windows = workspace
@@ -263,10 +260,8 @@ impl Scene {
       .collect::<Vec<_>>();
 
     let is_changed = is_restyled
-      || windows
-        .iter()
-        .map(|window| window.preview.hwnd)
-        .ne(old_order);
+      || Stacking::of(windows.iter().map(|window| &window.preview))
+        != old_stacking;
 
     (
       Self {

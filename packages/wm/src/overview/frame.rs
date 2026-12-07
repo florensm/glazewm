@@ -408,6 +408,7 @@ fn overview_window(
     // Where the layout puts it, which is also where it sits on a hidden
     // workspace.
     rect: window.to_rect().unwrap_or(properties.frame),
+    is_tiling: window.state() == WindowState::Tiling,
     is_minimized,
     is_hidden_tab,
     is_scrolled_off: !scrolling::is_in_view(&window.as_container()),
@@ -433,8 +434,9 @@ fn shows_overlays(window: &WindowContainer) -> bool {
       .is_some_and(|workspace| workspace.is_displayed())
 }
 
-/// `window`'s overlay among `overlays`, while the WM draws one with
-/// `params` for it, and how far it reaches past the window.
+/// `window`'s overlay among `overlays`, if it has one, shown or not, and
+/// how far it reaches past the window while the WM draws it with
+/// `params`.
 fn window_overlay<O: SyncableOverlay>(
   overlays: &HashMap<Uuid, WindowOverlays>,
   window: &WindowContainer,
@@ -442,18 +444,22 @@ fn window_overlay<O: SyncableOverlay>(
   kind: OverviewOverlayKind,
   config: &UserConfig,
 ) -> Option<OverviewOverlay> {
-  let params = params.filter(|_| !O::suppressed_for(window, config))?;
   let overlay = overlays.get(&window.id()).and_then(O::get)?;
+  let params = params.filter(|_| !O::suppressed_for(window, config));
 
   // Any rect does: an overlay reaches past its window by the same amount
   // wherever the window is.
   let frame = window.to_rect().ok()?;
-  let bounds = O::bounds(&O::overlay_rect(window, &frame), &params);
+  let outset = params.as_ref().map_or([0; 4], |params| {
+    let bounds = O::bounds(&O::overlay_rect(window, &frame), params);
+    outset(&frame, &bounds)
+  });
 
   Some(OverviewOverlay {
     hwnd: overlay.hwnd().0,
     kind,
-    outset: outset(&frame, &bounds),
+    outset,
+    is_shown: params.is_some() && overlay.is_visible(),
   })
 }
 

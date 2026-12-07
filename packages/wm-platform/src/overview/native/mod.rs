@@ -2473,6 +2473,7 @@ mod tests {
       title: String::new(),
       process_name: String::new(),
       rect: Rect::from_xy(x, 0, 960, 1040),
+      is_tiling: true,
       is_minimized: false,
       is_hidden_tab: false,
       is_scrolled_off: false,
@@ -2482,6 +2483,7 @@ mod tests {
           hwnd,
           kind: OverviewOverlayKind::Border,
           outset: [2; 4],
+          is_shown: true,
         })
         .into_iter()
         .collect(),

@@ -2591,6 +2591,7 @@ mod tests {
       title: title.to_string(),
       process_name: format!("{title}.exe"),
       rect,
+      is_tiling: true,
       is_minimized: false,
       is_hidden_tab: false,
       is_scrolled_off: false,

@@ -341,8 +341,8 @@ fn gathered_windows(
 
 impl Screen {
   /// Builds each workspace's scene, keeping the windows still on it.
-  /// Returns whether a window came, went or moved, which calls for
-  /// registering the thumbnails anew.
+  /// Returns whether a window came, went or moved over or under another,
+  /// which calls for registering the thumbnails anew.
   pub(super) fn rebuild_scenes(&mut self) -> bool {
     let Some(frame) = &self.frame else {
       return false;

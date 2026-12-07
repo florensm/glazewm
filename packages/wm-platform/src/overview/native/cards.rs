@@ -11,7 +11,7 @@ use crate::{
     layout::{CardLook, CardSlot, CardView, RectF, Spring},
     state::Mode,
     tab_bars::CardTabBar,
-    thumbnails::{visible_frame_on_screen, Picture, Preview},
+    thumbnails::{visible_frame_on_screen, Picture, Preview, Stacking},
   },
   OverviewStyle, OverviewWindow, OverviewWorkspace, TabFrame,
 };
@@ -100,8 +100,9 @@ fn card_picture_for(
 impl Screen {
   /// Builds a card per workspace, with a preview per visible window,
   /// keeping the previews of windows still there. Returns whether a
-  /// window, its overlays or a tab bar came, went or moved, which calls
-  /// for registering the thumbnails anew.
+  /// window, its overlays or a tab bar came or went, or a window moved
+  /// over or under another, which calls for registering the thumbnails
+  /// anew.
   pub(super) fn rebuild_cards(&mut self) -> bool {
     let Some(frame) = &self.frame else {
       return false;
@@ -121,8 +122,7 @@ impl Screen {
       let mut old = cards
         .get_mut(index)
         .map_or_else(Vec::new, |card| std::mem::take(&mut card.previews));
-      let old_order =
-        old.iter().map(|preview| preview.hwnd).collect::<Vec<_>>();
+      let old_stacking = Stacking::of(&old);
       let mut is_restyled = false;
 
       let previews = workspace
@@ -151,8 +151,7 @@ impl Screen {
           Some(preview)
         })
         .collect::<Vec<_>>();
-      is_changed |= is_restyled
-        || previews.iter().map(|preview| preview.hwnd).ne(old_order);
+      is_changed |= is_restyled || Stacking::of(&previews) != old_stacking;
 
       let old_tab_bars = cards
         .get_mut(index)

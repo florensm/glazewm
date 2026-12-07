@@ -94,6 +94,7 @@ impl OverviewWorkspace {
 
 /// A window shown in the overview.
 #[derive(Clone, Debug, PartialEq)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct OverviewWindow {
   /// Handle of the window, whose live thumbnail is shown.
   pub hwnd: isize,
@@ -104,6 +105,10 @@ pub struct OverviewWindow {
   /// Where the layout puts it, in physical pixels; off screen for a
   /// column scrolled out of view.
   pub rect: Rect,
+
+  /// Tiling: it never overlaps another tiling window, so which of them
+  /// is drawn over which doesn't matter.
+  pub is_tiling: bool,
 
   pub is_minimized: bool,
 
@@ -153,6 +158,11 @@ pub struct OverviewOverlay {
   /// How far it reaches past the window's visible frame on each side
   /// (left, top, right, bottom), in physical pixels.
   pub outset: [i32; 4],
+
+  /// Whether the WM shows it now: it keeps one it hides, e.g. a border
+  /// only the focused window has, so focus moving shows and hides
+  /// overlays the overview already has thumbnails of.
+  pub is_shown: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

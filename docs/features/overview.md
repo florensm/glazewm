@@ -648,8 +648,12 @@ moves things around and never redraws pixels:
   the highlights and the search. Each window and card fades in over
   `highlight_ms` as it comes. A pick or cancel registers what's
   left at once, as the zoom may land on it. A window's title
-  changing redraws its title, nothing else. The thumbnails shown stay up
-  until their replacements are placed, so nothing blinks out in between.
+  changing redraws its title, nothing else. Neither does moving the
+  focus re-register anything, as borders and backdrops the WM hides keep
+  their thumbnails, hidden; nor do tiles trading places, as tiles never
+  overlap, so their order among themselves doesn't show. The thumbnails
+  shown stay up until their replacements are placed, so nothing blinks
+  out in between.
 - Each monitor's overview window covers the whole monitor, the space
   app bars or the taskbar reserve included, while its cards and its
   large view show the working area, where the windows are. The zoom
