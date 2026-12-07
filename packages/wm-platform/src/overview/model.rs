@@ -4,8 +4,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
   overview::layout::{MAX_BOUNCE, SETTLED_DECAY},
-  BorderOverlayParams, Color, Direction, ParticleEffects, ParticleLook,
-  Point, Rect, TabFrame,
+  BorderOverlayParams, Color, ParticleEffects, ParticleLook, Point, Rect,
+  TabFrame,
 };
 
 /// What the window overview shows, sent by the WM as a whole.
@@ -20,6 +20,9 @@ pub struct OverviewFrame {
 
   /// Handle of the focused window, if any.
   pub focused_window: Option<isize>,
+
+  /// Name of the focused workspace, if any.
+  pub focused_workspace: Option<String>,
 
   pub style: OverviewStyle,
 }
@@ -1169,8 +1172,9 @@ impl OverviewLayoutMode {
 /// overview's selection instead.
 #[derive(Clone, Debug, PartialEq)]
 pub enum OverviewInput {
-  /// Move the selection, as an arrow key does.
-  Move(Direction),
+  /// Put the selection on the WM's focus as the latest frame has it,
+  /// after a keybinding of the WM's ran on what is picked.
+  FollowFocus,
 
   /// Switch to the named workspace and close, or drop the carried window
   /// there.
@@ -1226,6 +1230,11 @@ pub enum OverviewAction {
   /// Close the window with this handle. The overview stays open.
   CloseWindow(isize),
 
+  /// What is picked changed: what the WM's own keybindings act on while
+  /// the overview is open. `None` leaves them on the WM's focus. The
+  /// overview stays open.
+  Pick(Option<OverviewPick>),
+
   /// Close the overview, giving focus back to the window that had it.
   Cancel,
 
@@ -1235,4 +1244,15 @@ pub enum OverviewAction {
   /// The overview's windows hid, once it closed (after its zoom into the
   /// pick), so what the WM held off while it was on screen resumes.
   Hidden,
+}
+
+/// What is picked in the overview, which the WM focuses before running a
+/// keybinding of its own: `monitor` is the ID of the screen it is on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OverviewPick {
+  /// The window with this handle.
+  Window { hwnd: isize, monitor: u128 },
+
+  /// The named workspace, browsed: its focused window.
+  Workspace { name: String, monitor: u128 },
 }

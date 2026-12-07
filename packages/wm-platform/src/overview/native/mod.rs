@@ -89,7 +89,7 @@ use crate::{
     scene::Scene,
     state::{
       all_workspaces, ExposeKeys, Hit, Interaction, Key, Modifier,
-      Orientation, ScreenFocus, SearchField, ShortcutGroup,
+      Orientation, ScreenFocus, SearchField, ShortcutGroup, WmFocus,
     },
     tab_bars::CardTabBar,
     thumbnails::{Picture, Preview},
@@ -97,8 +97,9 @@ use crate::{
   platform_impl::{self, composition::OverviewBackdrop},
   window_class::{self, mouse_position},
   window_icons, DxgiVsyncWaiter, FrameClock, OverviewAction,
-  OverviewFrame, OverviewInput, OverviewLayoutMode, OverviewScreen,
-  OverviewStyle, OverviewWorkspace, OverviewZoomStyle, Rect,
+  OverviewFrame, OverviewInput, OverviewLayoutMode, OverviewPick,
+  OverviewScreen, OverviewStyle, OverviewWorkspace, OverviewZoomStyle,
+  Rect,
 };
 
 /// Posted with a `Box<Open>` in `WPARAM`.
@@ -988,6 +989,9 @@ struct Overview {
   /// while a strip scrolls the picked window into view.
   pending_pick: Option<(OverviewAction, Instant)>,
 
+  /// What is picked as last told to the WM, whose keybindings act on it.
+  sent_pick: Option<OverviewPick>,
+
   /// Paces animation frames to the focused monitor.
   vsync: Option<DxgiVsyncWaiter>,
   /// When the frames waited for happen, which animations step by: the
@@ -1020,6 +1024,7 @@ impl Overview {
       is_animating: false,
       is_done: false,
       pending_pick: None,
+      sent_pick: None,
       vsync: None,
       clock: FrameClock::new(FrameClock::DEFAULT_PERIOD),
     }
@@ -1057,8 +1062,11 @@ impl Overview {
       .clone_from(&frame.digit_workspaces);
     self.interaction.orientation = Orientation::of(&frame.style);
     self.interaction.expose_keys = ExposeKeys::of(&frame.style);
+    self.interaction.opened_on(WmFocus::of(&frame));
     // E.g. the `Alt` of an `Alt` + `W` that opened it.
     self.interaction.opened_holding(held_modifier());
+    // The WM's keybindings act on its focus until something is picked.
+    self.sent_pick = self.interaction.pick(&self.workspaces);
 
     if let Err(err) = self.ensure_screens(frame.screens.len()) {
       tracing::warn!("Failed to open the overview: {err}");
@@ -1166,6 +1174,7 @@ impl Overview {
       .clone_from(&frame.digit_workspaces);
     self.interaction.orientation = Orientation::of(&frame.style);
     self.interaction.expose_keys = ExposeKeys::of(&frame.style);
+    self.interaction.wm_focus = WmFocus::of(&frame);
 
     let mut old_screens = std::mem::take(&mut self.screens);
     for screen in &frame.screens {
@@ -1206,6 +1215,7 @@ impl Overview {
     self.frame = Some(frame);
     self.after_layout();
     self.puff_closed();
+    self.sync_pick();
   }
 
   /// Remembers where window `hwnd`, asked to close, shows now, to puff it
@@ -1729,11 +1739,22 @@ impl Overview {
       }
     }
     self.after_layout();
+    self.sync_pick();
   }
 
   fn send(&self, action: OverviewAction) {
     if !self.is_done {
       (self.on_action)(self.session, action);
+    }
+  }
+
+  /// Tells the WM what is picked, if that changed: e.g. a window gone
+  /// to, or a workspace whose window went away.
+  fn sync_pick(&mut self) {
+    let pick = self.interaction.pick(&self.workspaces);
+    if pick != self.sent_pick {
+      self.send(OverviewAction::Pick(pick.clone()));
+      self.sent_pick = pick;
     }
   }
 
@@ -1802,7 +1823,8 @@ impl Overview {
 
   fn on_toggle(&mut self, layout: OverviewLayoutMode) {
     if self.interaction.layout == layout {
-      self.after_input(Some(OverviewAction::Cancel));
+      let cancel = self.interaction.cancel(&self.workspaces);
+      self.after_input(Some(cancel));
     } else {
       self.interaction.layout = layout;
       self.after_input(None);

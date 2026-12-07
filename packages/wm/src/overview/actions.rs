@@ -4,7 +4,7 @@ use anyhow::Context;
 use wm_common::{
   InvokeCommand, InvokeFocusCommand, InvokeMoveCommand, WindowState,
 };
-use wm_platform::OverviewAction;
+use wm_platform::{OverviewAction, OverviewPick};
 
 use crate::{
   commands::{
@@ -43,6 +43,15 @@ impl WindowManager {
     if state.overview.open_session() != Some(session) {
       return Ok(());
     }
+
+    // Kept for the next keybinding; it changes as the cursor moves.
+    let action = match action {
+      OverviewAction::Pick(pick) => {
+        state.overview.pick = pick;
+        return Ok(());
+      }
+      action => action,
+    };
     tracing::debug!("Carrying out overview action {action:?}.");
 
     let focused_workspace = state
@@ -63,23 +72,13 @@ impl WindowManager {
         };
 
         let window = restore_if_minimized(window, state, config)?;
-
-        let workspace = window.workspace().map(|w| w.config().name);
-        let mut commands = Vec::new();
-
-        // A window-level focus doesn't switch the displayed workspace
-        // on its own.
-        if let Some(name) =
-          workspace.filter(|name| Some(name) != focused_workspace.as_ref())
-        {
-          prepare_target(state, config, &name, monitor, true)?;
-          commands.push(focus_workspace_command(name));
-        }
-
-        commands.push(InvokeCommand::Focus(InvokeFocusCommand {
-          container_id: Some(window.id()),
-          ..Default::default()
-        }));
+        let commands = focus_window_commands(
+          &window,
+          monitor,
+          focused_workspace.as_deref(),
+          state,
+          config,
+        )?;
 
         // The overview was the transition; the switch behind it is
         // instant.
@@ -144,7 +143,7 @@ impl WindowManager {
         state.overview.close();
         return platform_sync(state, config);
       }
-      OverviewAction::Hidden => return Ok(()),
+      OverviewAction::Hidden | OverviewAction::Pick(_) => return Ok(()),
     };
 
     self.process_commands(&commands, subject, config)?;
@@ -160,6 +159,85 @@ impl WindowManager {
       None => Ok(()),
     }
   }
+
+  /// Focuses what is picked in the open overview, for a keybinding of the
+  /// WM's to act on: the picked window, or the browsed workspace's focus.
+  pub fn focus_overview_pick(
+    &mut self,
+    config: &mut UserConfig,
+  ) -> anyhow::Result<()> {
+    let state = &mut self.state;
+    let Some(pick) = state.overview.pick.clone() else {
+      return Ok(());
+    };
+
+    let focused = state.focused_container();
+    let focused_workspace = focused
+      .as_ref()
+      .and_then(CommonGetters::workspace)
+      .map(|workspace| workspace.config().name);
+
+    let commands = match pick {
+      OverviewPick::Window { hwnd, monitor } => {
+        let window = window_of(state, hwnd).filter(|window| {
+          focused
+            .as_ref()
+            .is_none_or(|focused| focused.id() != window.id())
+        });
+        let Some(window) = window else {
+          return Ok(());
+        };
+
+        focus_window_commands(
+          &window,
+          monitor,
+          focused_workspace.as_deref(),
+          state,
+          config,
+        )?
+      }
+      OverviewPick::Workspace { name, monitor } => {
+        if Some(&name) == focused_workspace.as_ref()
+          || state.workspace_by_name(&name).is_none()
+        {
+          return Ok(());
+        }
+
+        prepare_target(state, config, &name, monitor, true)?;
+        vec![focus_workspace_command(name)]
+      }
+    };
+
+    self.process_commands(&commands, None, config).map(|_| ())
+  }
+}
+
+/// Commands focusing `window`, picked on the screen of monitor `monitor`:
+/// switching to its workspace first unless that is `focused_workspace`,
+/// since a window-level focus doesn't switch the displayed workspace on
+/// its own.
+fn focus_window_commands(
+  window: &WindowContainer,
+  monitor: u128,
+  focused_workspace: Option<&str>,
+  state: &mut WmState,
+  config: &UserConfig,
+) -> anyhow::Result<Vec<InvokeCommand>> {
+  let workspace = window.workspace().map(|w| w.config().name);
+  let mut commands = Vec::new();
+
+  if let Some(name) =
+    workspace.filter(|name| Some(name.as_str()) != focused_workspace)
+  {
+    prepare_target(state, config, &name, monitor, true)?;
+    commands.push(focus_workspace_command(name));
+  }
+
+  commands.push(InvokeCommand::Focus(InvokeFocusCommand {
+    container_id: Some(window.id()),
+    ..Default::default()
+  }));
+  Ok(commands)
 }
 
 /// Readies workspace `name` for a pick made on the screen of monitor
@@ -205,15 +283,18 @@ fn prepare_target(
 fn window_by_handle(
   state: &WmState,
   action: &OverviewAction,
-) -> Option<crate::models::WindowContainer> {
-  let hwnd = match action {
+) -> Option<WindowContainer> {
+  match action {
     OverviewAction::FocusWindow { hwnd, .. }
     | OverviewAction::CloseWindow(hwnd)
     | OverviewAction::MoveWindow { hwnd, .. }
-    | OverviewAction::PlaceWindow { hwnd, .. } => *hwnd,
-    _ => return None,
-  };
+    | OverviewAction::PlaceWindow { hwnd, .. } => window_of(state, *hwnd),
+    _ => None,
+  }
+}
 
+/// The managed window with handle `hwnd`, if any.
+fn window_of(state: &WmState, hwnd: isize) -> Option<WindowContainer> {
   state
     .windows()
     .into_iter()

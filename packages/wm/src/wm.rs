@@ -432,9 +432,8 @@ impl WindowManager {
   }
 
   /// Runs the commands of the keybinding pressed, unless it is cooling
-  /// down. While the overview is open it has the keyboard, so the
-  /// keybinding acts on it rather than on the workspace behind it (see
-  /// `route_keybinding`).
+  /// down. While the overview is open, it acts on what is picked there,
+  /// or on the overview itself (see `route_keybinding`).
   fn process_keybinding(
     &mut self,
     event: &KeybindingEvent,
@@ -463,6 +462,12 @@ impl WindowManager {
     if self.state.overview.is_open() {
       match crate::overview::route_keybinding(&commands) {
         KeyRoute::Wm => {}
+        KeyRoute::WmOnPick => {
+          self.focus_overview_pick(config)?;
+          self.process_commands(&commands, None, config)?;
+          self.state.overview.follow_focus();
+          return Ok(());
+        }
         KeyRoute::Dropped => return Ok(()),
         KeyRoute::Overview(input) => {
           // One that took no input was closed by that; the WM runs the

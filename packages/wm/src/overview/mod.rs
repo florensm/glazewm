@@ -20,11 +20,10 @@ use frame::overview_frame;
 use hot_corner::CornerVisit;
 pub use hot_corner::{check_hot_corner, process_hot_corner};
 use tokio::sync::mpsc;
-use wm_common::{
-  InvokeCommand, InvokeFocusCommand, InvokeMoveCommand, OverviewLayout,
-};
+use wm_common::{InvokeCommand, OverviewLayout};
 use wm_platform::{
-  Color, NativeOverview, OverviewAction, OverviewInput, OverviewLayoutMode,
+  Color, NativeOverview, OverviewAction, OverviewInput,
+  OverviewLayoutMode, OverviewPick,
 };
 
 use crate::{user_config::UserConfig, wm_state::WmState};
@@ -43,6 +42,10 @@ pub struct Overview {
   /// Whether the native overview is on screen: from its open until it
   /// says it hid, which can be a zoom after its close.
   is_shown: bool,
+
+  /// What is picked in the open overview, which the WM focuses before
+  /// running a keybinding of its own. `None` while it is the focus.
+  pick: Option<OverviewPick>,
 
   /// The cursor's visit to the hot corner, which opens the overview once
   /// per visit.
@@ -70,6 +73,7 @@ impl Overview {
       open: None,
       closing: None,
       is_shown: false,
+      pick: None,
       hot_corner: CornerVisit::Away,
       action_tx,
     }
@@ -133,6 +137,14 @@ impl Overview {
     is_delivered
   }
 
+  /// Has the open overview's selection follow the WM's focus, as the
+  /// frames already sent have it: e.g. after a keybinding ran on its pick.
+  pub fn follow_focus(&mut self) {
+    if self.is_open() {
+      self.input(OverviewInput::FollowFocus);
+    }
+  }
+
   /// Marks the overview closed.
   ///
   /// The native overview stays up until the next [`sync_overview`] (or
@@ -166,24 +178,27 @@ pub enum KeyRoute {
   /// To the WM, which runs its commands as ever.
   Wm,
 
+  /// To the WM, on what is picked in the overview: it focuses that first,
+  /// and the overview's selection then follows its focus.
+  WmOnPick,
+
   /// To the overview, which does this to its selection.
   Overview(OverviewInput),
 
-  /// Nowhere: its commands would act on the desktop behind the
-  /// overview, which has nothing like them.
+  /// Nowhere.
   Dropped,
 }
 
 /// Routes a keybinding running `commands` while the overview is open.
 ///
-/// The overview has the keyboard then, so a keybinding acts on it rather
-/// than on the workspace behind it: `focus`, `move` and `close` do to its
-/// selection what they would do to the focused window, and the rest are
-/// dropped. Only commands on the WM itself, the overview's own toggle and
-/// launching a program still run.
+/// Its commands act on the windows behind the overview, which shows them
+/// change: on what is picked there, which the WM focuses first. Those
+/// switching or moving to a workspace, and `close`, act on the overview's
+/// selection itself instead, as its own keys do: e.g. picking the
+/// workspace and closing the overview, or puffing the window away.
 ///
-/// Enabling a binding mode is dropped too: its keybindings are often on
-/// bare keys (`h`, `escape`), which the hook would then take from the
+/// Enabling a binding mode is dropped: its keybindings are often on bare
+/// keys (`h`, `escape`), which the hook would then take from the
 /// overview's search and its own `Escape`.
 pub fn route_keybinding(commands: &[InvokeCommand]) -> KeyRoute {
   let is_the_wms = |command: &InvokeCommand| {
@@ -205,24 +220,24 @@ pub fn route_keybinding(commands: &[InvokeCommand]) -> KeyRoute {
 
   // The first that means something there, e.g. the `move` of a binding
   // that moves a window to a workspace and follows it.
-  commands
-    .iter()
-    .find_map(overview_input)
-    .map_or(KeyRoute::Dropped, KeyRoute::Overview)
+  if let Some(input) = commands.iter().find_map(overview_input) {
+    return KeyRoute::Overview(input);
+  }
+
+  let enables_binding_mode = commands.iter().any(|command| {
+    matches!(command, InvokeCommand::WmEnableBindingMode { .. })
+  });
+  if enables_binding_mode {
+    KeyRoute::Dropped
+  } else {
+    KeyRoute::WmOnPick
+  }
 }
 
 /// What `command` does in the overview, if anything.
 fn overview_input(command: &InvokeCommand) -> Option<OverviewInput> {
   match command {
     InvokeCommand::Close => Some(OverviewInput::CloseWindow),
-    InvokeCommand::Focus(InvokeFocusCommand {
-      direction: Some(direction),
-      ..
-    })
-    | InvokeCommand::Move(InvokeMoveCommand {
-      direction: Some(direction),
-      ..
-    }) => Some(OverviewInput::Move(direction.clone())),
     InvokeCommand::Focus(focus) => {
       if let Some(name) = &focus.workspace {
         Some(OverviewInput::FocusWorkspace(name.clone()))
@@ -292,6 +307,7 @@ pub fn toggle_overview(
   state.overview.open = Some(open);
   state.overview.closing = None;
   state.overview.is_shown = true;
+  state.overview.pick = None;
   Ok(())
 }
 
@@ -348,7 +364,7 @@ pub fn sync_overview(state: &mut WmState, config: &UserConfig) {
 mod tests {
   use clap::Parser;
   use wm_common::InvokeCommand;
-  use wm_platform::{Direction, OverviewInput};
+  use wm_platform::OverviewInput;
 
   use super::{route_keybinding, KeyRoute};
 
@@ -367,18 +383,19 @@ mod tests {
   }
 
   #[test]
-  fn direction_keybindings_move_the_overview_selection() {
-    for (command, direction) in [
-      ("focus --direction left", Direction::Left),
-      ("focus --direction down", Direction::Down),
-      ("move --direction up", Direction::Up),
-      ("move --direction right", Direction::Right),
+  fn window_keybindings_run_on_the_overview_pick() {
+    for command in [
+      "focus --direction left",
+      "move --direction right",
+      "resize --width +2%",
+      "toggle-floating",
+      "toggle-tiling-direction",
+      "focus --recent-workspace",
+      "move --next-active-workspace",
+      "move-workspace --direction left",
+      "center-column",
     ] {
-      assert_eq!(
-        route(&[command]),
-        KeyRoute::Overview(OverviewInput::Move(direction)),
-        "{command}"
-      );
+      assert_eq!(route(&[command]), KeyRoute::WmOnPick, "{command}");
     }
   }
 
@@ -423,19 +440,11 @@ mod tests {
   }
 
   #[test]
-  fn keybindings_on_the_desktop_behind_the_overview_are_dropped() {
-    for command in [
-      "resize --width +2%",
-      "toggle-floating",
-      "toggle-tiling-direction",
-      "focus --recent-workspace",
-      "move --next-active-workspace",
-      "move-workspace --direction left",
-      "center-column",
-      "wm-enable-binding-mode --name resize",
-    ] {
-      assert_eq!(route(&[command]), KeyRoute::Dropped, "{command}");
-    }
+  fn binding_modes_are_not_entered() {
+    assert_eq!(
+      route(&["wm-enable-binding-mode --name resize"]),
+      KeyRoute::Dropped
+    );
   }
 
   #[test]

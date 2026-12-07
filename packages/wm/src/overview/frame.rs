@@ -62,6 +62,10 @@ pub(super) fn overview_frame(
     (&overview.look, &overview.wallpaper, &overview.animation);
   let colors = &look.colors;
   let open_easing = animation.open_easing();
+  let focused_workspace = focused
+    .as_ref()
+    .and_then(CommonGetters::workspace)
+    .map(|workspace| workspace.config().name);
 
   OverviewFrame {
     screens,
@@ -69,6 +73,7 @@ pub(super) fn overview_frame(
     focused_window: focused
       .and_then(|focused| focused.as_window_container().ok())
       .map(|window| window.native().id().0),
+    focused_workspace,
     style: OverviewStyle {
       wallpaper: OverviewWallpaper {
         style: wallpaper.style,

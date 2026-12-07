@@ -211,7 +211,7 @@ An arrow goes to what lies that way on screen:
 
 | Key | Browsing workspaces | Picking a window | Carrying a window |
 | --- | --- | --- | --- |
-| Arrows, or `Alt`+`H` `J` `K` `L` | Select a workspace, or go in among its windows where an arrow points at them. | Select the nearest window that way, or go back out. | Select a workspace. |
+| Arrows | Select a workspace, or go in among its windows where an arrow points at them. | Select the nearest window that way, or go back out. | Select a workspace. |
 | `Home` / `End` | First / last workspace. | First / last window. | First / last workspace. |
 | `Alt`+`1`–`9`, `0` | Switch to that workspace and close. | Same. | Drop it there. |
 | `Alt`+`Shift`+`1`–`9`, `0` | | Send the selected window there; the next window gets selected. | Drop it there. |
@@ -223,7 +223,7 @@ An arrow goes to what lies that way on screen:
 | `Backspace` | | Back to browsing. | Put the window down. |
 | `Tab` / `Shift`+`Tab` | Switch to the next or previous layout. | Same. | Same. |
 | `F1` | Show the keyboard shortcuts. | Same. | Same. |
-| `Escape` | Close without changing anything. | Same. | Same. |
+| `Escape` | Close, back to the window focused at open (see [Your own keybindings](#your-own-keybindings)). | Same. | Same. |
 | Any letter, digit or symbol | Start or extend a [search](#search). | Same. | Same. |
 
 While a search is on, some of these keys work on it instead: see
@@ -232,9 +232,9 @@ While a search is on, some of these keys work on it instead: see
 Why these keys: with every typed character searching, a command on `x`,
 `s`, `n`, `h` or a digit could never be told from the start of a query.
 Keys that type nothing can, and so can `Alt` chords, which Windows never
-turns into characters. The chords mirror the sample config's `focus` and
-`move` keybindings (`alt+h`, `alt+1`, `alt+shift+1`, ...), so the hands
-stay where they are on the desktop.
+turns into characters. The chords mirror the sample config's workspace
+keybindings (`alt+1`, `alt+shift+1`, `alt+-`), so the hands stay where
+they are on the desktop.
 
 Digits go to the workspace named after them (`0` is `10`), like a
 `focus --workspace` binding would: one with a card on any monitor, or an
@@ -243,29 +243,46 @@ go by the cards' positions instead.
 
 #### Your own keybindings
 
-While the overview is open it has the keyboard, and the WM's keybindings
-act on it instead of on the workspace behind it. They are read from your
-config, whatever keys they are on:
+While the overview is open, the WM's keybindings act on the windows
+themselves, and the overview shows them change. They act on what is
+selected in it: the WM first focuses the selected window, or, while
+browsing, the selected workspace's focused window, switching to its
+workspace behind the overview if need be. The selection then follows the
+WM's focus. So `focus --direction` (`alt+h` `j` `k` `l` in the sample
+config) goes from window to window through the real layout, `move
+--direction`, `resize`, `toggle-floating` or a stack's commands change
+what is shown, and the next keybinding acts on wherever the focus went.
+While a window is carried, or on a workspace yet to be made, they act on
+the WM's focus as it is. They are read from your config, whatever keys
+they are on.
+
+A few act on the overview's selection itself, as its own keys do:
 
 | Command bound | In the overview |
 | --- | --- |
-| `focus --direction <d>`, `move --direction <d>` | The arrow that way. |
 | `focus --workspace <name>` | Switch to it and close (or drop the carried window there). |
 | `move --workspace <name>` | Send the selected window there, or drop the carried one. |
 | `focus --special-workspace`, `move --special-workspace` | The same two, for the special workspace. |
 | `focus --next-workspace`, `--prev-workspace`, and their `-active` forms | Select the next or previous workspace, as the wheel does. |
 | `close` | Close the selected window. |
-| `toggle-overview`, `shell-exec`, and the `wm-*` commands but `wm-enable-binding-mode` | Run as ever. |
+| `toggle-overview`, `shell-exec`, and the `wm-*` commands but `wm-enable-binding-mode` | Run as ever, on the WM's focus as it is. |
 | `wm-enable-binding-mode` | Nothing: a mode's keybindings are often on bare keys, which would then be taken from the search. |
-| Anything else (e.g. `resize`, `toggle-floating`) | Nothing: it would act on the desktop behind the overview. |
 
 A keybinding with several commands does the first of them the overview
 has a use for (`move --workspace 1` of a binding that moves a window and
 follows it), unless one of them runs as ever, in which case they all do.
 The `Alt` chords in the table above are the overview's own, for keys
-your config leaves unbound; a key your config binds goes by this table.
+your config leaves unbound; a key your config binds goes by this section.
 Regular keybindings are back as soon as the overview closes, however it
 closes.
+
+Closing without a pick (`Escape`, a click on nothing, or
+`toggle-overview` again) goes back to the window focused as it opened,
+on its workspace; what the keybindings did to windows stays. A window
+moved off that workspace meanwhile isn't followed there: its workspace
+is gone back to instead. While the overview is open, the cursor doesn't
+jump (`cursor_jump`) to what gets focused, which would move it behind
+the overview.
 
 ### Monitors
 
@@ -675,9 +692,16 @@ dimmed miss fades to a quarter rather than jumping there first.
 
 The WM's keyboard hook takes every key press that matches a keybinding
 before any window sees it, the overview's included. While the overview
-is open, the WM hands such a keybinding to the overview as what it means
-there (see [Your own keybindings](#your-own-keybindings)) instead of
-running its commands. It goes by whether the overview is open, which
+is open, the WM runs such a keybinding on what is selected there, or
+hands it to the overview as what it means there (see
+[Your own keybindings](#your-own-keybindings)). The overview tells the
+WM what is selected whenever that changes, and the WM focuses it right
+before running a keybinding, rather than as it changes: following the
+cursor across windows would otherwise switch workspaces behind the
+overview at every move. Once the keybinding ran, the WM tells the
+overview to follow its focus, after the frames showing what it did, so
+the selection moves on the overview's own thread in order with them.
+It goes by whether the overview is open, which
 every close clears, so nothing can leave the keybindings switched off;
 if the overview can't be reached at all, it is marked closed and the
 keybinding runs.

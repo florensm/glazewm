@@ -9,8 +9,10 @@
 //! Every typed character goes to the search, so no command is on a
 //! letter, digit or symbol: commands are on the keys that type nothing
 //! (arrows, `Tab`, `Delete`, ...) and on `Alt` chords, which mirror the
-//! sample config's `focus` and `move` keybindings. Keybindings the WM
-//! takes before they get here come in as an [`OverviewInput`] instead.
+//! sample config's workspace keybindings. Keybindings the WM takes before
+//! they get here act on what is picked: the WM focuses it and runs them
+//! itself, or, for those on workspaces, hands them over as an
+//! [`OverviewInput`].
 //!
 //! Each monitor has a screen of its own, and the keyboard is on one of
 //! them at a time. Workspaces are indexed across every screen, screen
@@ -20,10 +22,10 @@
 use std::{borrow::Cow, ops::Range};
 
 use crate::{
-  overview::layout::RectF, Direction, OverviewAction, OverviewExposeHints,
-  OverviewInput, OverviewLayoutMode, OverviewPeekKey, OverviewRowSide,
-  OverviewScreen, OverviewStackDirection, OverviewStyle, OverviewWindow,
-  OverviewWorkspace, Point, Rect,
+  overview::layout::RectF, OverviewAction, OverviewExposeHints,
+  OverviewFrame, OverviewInput, OverviewLayoutMode, OverviewPeekKey,
+  OverviewPick, OverviewRowSide, OverviewScreen, OverviewStackDirection,
+  OverviewStyle, OverviewWindow, OverviewWorkspace, Point, Rect,
 };
 
 /// Where the keyboard is in the overview's flow.
@@ -159,10 +161,10 @@ const BINDINGS: &[(Command, &[Key])] = &[
   (Command::Space, &[Key::Space]),
   (Command::Back, &[Key::Backspace]),
   (Command::ClearSearch, &[Key::CtrlBackspace]),
-  (Command::Move(Toward::Left), &[Key::Left, Key::Alt('h')]),
-  (Command::Move(Toward::Right), &[Key::Right, Key::Alt('l')]),
-  (Command::Move(Toward::Up), &[Key::Up, Key::Alt('k')]),
-  (Command::Move(Toward::Down), &[Key::Down, Key::Alt('j')]),
+  (Command::Move(Toward::Left), &[Key::Left]),
+  (Command::Move(Toward::Right), &[Key::Right]),
+  (Command::Move(Toward::Up), &[Key::Up]),
+  (Command::Move(Toward::Down), &[Key::Down]),
   (Command::First, &[Key::Home]),
   (Command::Last, &[Key::End]),
   (Command::Enter, &[Key::Enter]),
@@ -207,8 +209,9 @@ impl Command {
   }
 }
 
-/// How the shortcut sheet shows the `Alt` chords that do as the arrows.
-const ALT_ARROWS: &str = "Alt+H J K L";
+/// How the shortcut sheet shows the WM's own keybindings, which act on
+/// what is picked.
+const WM_KEYBINDINGS: &str = "Keybindings";
 
 /// The labels of `commands`, one after another.
 fn joined_labels(commands: impl IntoIterator<Item = Command>) -> String {
@@ -222,17 +225,6 @@ pub(crate) enum Toward {
   Right,
   Up,
   Down,
-}
-
-impl From<&Direction> for Toward {
-  fn from(direction: &Direction) -> Self {
-    match direction {
-      Direction::Left => Self::Left,
-      Direction::Right => Self::Right,
-      Direction::Up => Self::Up,
-      Direction::Down => Self::Down,
-    }
-  }
 }
 
 impl Toward {
@@ -468,6 +460,37 @@ pub(crate) struct Interaction {
 
   /// Whether `Ctrl` is held to peek at the picked window.
   is_peeking: bool,
+
+  /// Where the WM's focus was as it opened, which closing without a pick
+  /// goes back to.
+  start_focus: WmFocus,
+
+  /// Where the WM's focus is, as of the latest frame.
+  pub wm_focus: WmFocus,
+}
+
+/// Where the WM's focus is, as a frame has it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct WmFocus {
+  pub window: Option<isize>,
+  pub workspace: Option<String>,
+
+  /// Monitor of the focused workspace.
+  pub monitor: Option<u128>,
+}
+
+impl WmFocus {
+  pub fn of(frame: &OverviewFrame) -> Self {
+    Self {
+      window: frame.focused_window,
+      workspace: frame.focused_workspace.clone(),
+      monitor: frame
+        .screens
+        .iter()
+        .find(|screen| screen.is_focused)
+        .map(|screen| screen.id),
+    }
+  }
 }
 
 /// A modifier key, which the overview follows on its own.
@@ -505,7 +528,7 @@ impl ExposeKeys {
 }
 
 /// Letters the exposé's hints take, in order: no `h` `j` `k` `l`, which
-/// `Alt` moves with.
+/// the sample config's `Alt` keybindings take.
 const HINT_LETTERS: &str = "asdfgqwertyuiopzxcvbnm";
 
 /// Which way each layout's workspaces run: the edge the exposé's and the
@@ -563,7 +586,15 @@ impl Interaction {
       opener: None,
       shows_hints: false,
       is_peeking: false,
+      start_focus: WmFocus::default(),
+      wm_focus: WmFocus::default(),
     }
+  }
+
+  /// Notes where the WM's focus is as it opens.
+  pub fn opened_on(&mut self, focus: WmFocus) {
+    self.start_focus = focus.clone();
+    self.wm_focus = focus;
   }
 
   /// Index of the selected workspace: the one shown on the screen with the
@@ -851,7 +882,10 @@ impl Interaction {
     self.shows_shortcuts = false;
 
     let command = match input {
-      OverviewInput::Move(direction) => Command::Move(direction.into()),
+      OverviewInput::FollowFocus => {
+        self.follow_focus(workspaces);
+        return None;
+      }
       OverviewInput::FocusWorkspace(name) => {
         let monitor = self.monitor_for(name, workspaces);
         return self.go_to(name.clone(), monitor, workspaces);
@@ -872,6 +906,122 @@ impl Interaction {
     self.run(command, workspaces)
   }
 
+  /// What the WM's own keybindings act on: the picked window, or else the
+  /// selected workspace. None while carrying a window, or on a workspace
+  /// yet to be made.
+  pub fn pick(
+    &self,
+    workspaces: &[OverviewWorkspace],
+  ) -> Option<OverviewPick> {
+    let selected = self.selected();
+    let monitor = self.monitor_of(Some(selected));
+
+    match (self.mode, self.selected_window) {
+      (Mode::Carrying, _) => None,
+      (Mode::Windows, Some(hwnd)) => {
+        Some(OverviewPick::Window { hwnd, monitor })
+      }
+      _ => workspaces
+        .get(selected)
+        .filter(|workspace| !workspace.is_new)
+        .map(|workspace| OverviewPick::Workspace {
+          name: workspace.name.clone(),
+          monitor,
+        }),
+    }
+  }
+
+  /// Puts the selection on the WM's focus: its window, or else its
+  /// workspace. A window being carried or dragged keeps it.
+  fn follow_focus(&mut self, workspaces: &[OverviewWorkspace]) {
+    if self.mode == Mode::Carrying || self.drag.is_some() {
+      return;
+    }
+
+    let focus = &self.wm_focus;
+    let window = focus.window.and_then(|hwnd| {
+      let card =
+        self.card_where(focus.monitor, workspaces, |workspace| {
+          workspace.window(hwnd).is_some()
+        })?;
+      Some((card, hwnd))
+    });
+    let workspace = || {
+      let name = focus.workspace.as_ref()?;
+      self.card_where(focus.monitor, workspaces, |workspace| {
+        workspace.name == *name
+      })
+    };
+
+    if let Some((card, hwnd)) = window {
+      self.select(card);
+      self.mode = Mode::Windows;
+      self.selected_window = Some(hwnd);
+    } else if let Some(card) = workspace() {
+      self.select(card);
+      self.mode = Mode::Spaces;
+      self.selected_window = None;
+    }
+  }
+
+  /// What closing without a pick does: back to where the WM's focus was
+  /// as it opened, if it moved since (e.g. with a keybinding of the WM's).
+  /// Changes to windows stay: one moved off that workspace or minimized
+  /// meanwhile isn't gone back to, only its workspace.
+  pub fn cancel(
+    &self,
+    workspaces: &[OverviewWorkspace],
+  ) -> OverviewAction {
+    let start = &self.start_focus;
+    let (Some(name), Some(start_monitor)) =
+      (&start.workspace, start.monitor)
+    else {
+      return OverviewAction::Cancel;
+    };
+    if self.wm_focus == *start {
+      return OverviewAction::Cancel;
+    }
+
+    let card = self.card_where(start.monitor, workspaces, |workspace| {
+      workspace.name == *name
+    });
+    let monitor =
+      card.map_or(start_monitor, |card| self.monitor_of(Some(card)));
+    let window = start.window.filter(|hwnd| {
+      card
+        .and_then(|card| workspaces.get(card)?.window(*hwnd))
+        .is_some_and(|window| !window.is_minimized)
+    });
+
+    match window {
+      Some(hwnd) => OverviewAction::FocusWindow { hwnd, monitor },
+      None => OverviewAction::FocusWorkspace {
+        name: name.clone(),
+        monitor,
+      },
+    }
+  }
+
+  /// The first card that `is_it`: on `monitor`'s screen if one is there,
+  /// as the special workspace has a card on every screen.
+  fn card_where(
+    &self,
+    monitor: Option<u128>,
+    workspaces: &[OverviewWorkspace],
+    is_it: impl Fn(&OverviewWorkspace) -> bool,
+  ) -> Option<usize> {
+    let matches =
+      |index: &usize| workspaces.get(*index).is_some_and(&is_it);
+
+    self
+      .screens
+      .iter()
+      .find(|screen| Some(screen.monitor) == monitor)
+      .map_or(0..0, |screen| screen.cards.clone())
+      .find(matches)
+      .or_else(|| (0..workspaces.len()).find(matches))
+  }
+
   /// Carries out `command`. During a search, the keys that move the
   /// cursor go through its matches instead, and those that step back
   /// take the query back first.
@@ -885,7 +1035,7 @@ impl Interaction {
     }
 
     match command {
-      Command::Cancel => return Some(OverviewAction::Cancel),
+      Command::Cancel => return Some(self.cancel(workspaces)),
       Command::ShowShortcuts => self.shows_shortcuts = true,
       Command::CloseWindow => {
         let hwnd =
@@ -1707,7 +1857,7 @@ impl Interaction {
           }
         })
       }
-      Hit { .. } => Some(OverviewAction::Cancel),
+      Hit { .. } => Some(self.cancel(workspaces)),
     }
   }
 
@@ -1913,6 +2063,7 @@ impl Interaction {
       Shortcut::new(&look_inside, "look inside"),
       Shortcut::new(&window_arrows, "pick a window"),
       Shortcut::new(&Command::Enter.label(), "go to it"),
+      Shortcut::new(WM_KEYBINDINGS, "act on it"),
       Shortcut::new(&Command::CloseWindow.label(), "close it"),
       Shortcut::new(&send, "send it there"),
       Shortcut::new(&send_along, "send it along"),
@@ -1924,7 +2075,6 @@ impl Interaction {
         title: "Workspaces",
         shortcuts: vec![
           Shortcut::new(&workspace_arrows, "select"),
-          Shortcut::new(ALT_ARROWS, "as the arrows"),
           Shortcut::new(&Command::Workspace(1).label(), "go to one"),
           Shortcut::new(&Command::Special.label(), "special"),
           Shortcut::new(&Command::Enter.label(), "go there"),
@@ -2389,11 +2539,11 @@ mod tests {
   use super::{
     all_workspaces, find_matches, text_score, Control, ExposeKeys, Hit,
     Interaction, Key, Mode, Modifier, Orientation, SearchField, Toward,
-    BINDINGS, LOOSE_MATCH, MAX_RESULTS,
+    WmFocus, BINDINGS, LOOSE_MATCH, MAX_RESULTS,
   };
   use crate::{
-    overview::layout::RectF, Direction, OverviewAction, OverviewInput,
-    OverviewLayoutMode, OverviewRowSide, OverviewScreen,
+    overview::layout::RectF, OverviewAction, OverviewInput,
+    OverviewLayoutMode, OverviewPick, OverviewRowSide, OverviewScreen,
     OverviewStackDirection, OverviewWindow, OverviewWorkspace, Point,
     Rect,
   };
@@ -2560,7 +2710,6 @@ mod tests {
       [
         vec![
           "\u{2190}\u{2192}",
-          "Alt+H J K L",
           "Alt+1\u{2013}9",
           "Alt+-",
           "\u{23ce}",
@@ -2571,8 +2720,10 @@ mod tests {
           "Space\u{2193}",
           "\u{2190}\u{2191}\u{2193}\u{2192}",
           "\u{23ce}",
+          "Keybindings",
           "Del",
           "Alt+\u{21e7}1\u{2013}9 Alt+\u{21e7}-",
+          "\u{21e7}\u{2190} \u{21e7}\u{2192}",
           "\u{232b}",
         ],
         vec![
@@ -2586,7 +2737,8 @@ mod tests {
           "Tab \u{21e7}Tab",
           "\u{23ce}",
           "\u{232b}",
-          "Esc"
+          "Esc",
+          "Ctrl+\u{232b}"
         ],
       ]
     );
@@ -2599,7 +2751,7 @@ mod tests {
     press(&mut state, &[Key::Left, Key::Left]);
     assert_eq!(state.selected(), 0);
 
-    press(&mut state, &[Key::Alt('l'), Key::Right, Key::Right]);
+    press(&mut state, &[Key::Right, Key::Right, Key::Right]);
     assert_eq!(state.selected(), 2);
 
     press(&mut state, &[Key::Home]);
@@ -3387,21 +3539,16 @@ mod tests {
   }
 
   #[test]
-  fn the_wm_keybindings_do_as_the_overview_keys() {
+  fn the_wm_workspace_keybindings_do_as_the_overview_keys() {
     let workspaces = workspaces();
     let named = |name: &str| name.to_string();
 
-    // `focus --direction` and `move --direction` are the arrows.
     let mut state = interaction();
-    state.input(&OverviewInput::Move(Direction::Left), &workspaces);
-    assert_eq!(state.selected(), 0);
-    state.input(&OverviewInput::Move(Direction::Down), &workspaces);
+    press(&mut state, &[Key::Left, Key::Down, Key::Right]);
     assert_eq!(
       (state.mode, state.selected_window),
-      (Mode::Windows, Some(11))
+      (Mode::Windows, Some(12))
     );
-    state.input(&OverviewInput::Move(Direction::Right), &workspaces);
-    assert_eq!(state.selected_window, Some(12));
 
     // `move --workspace` sends what is picked, `close` closes it, and
     // `focus --workspace` goes there.
@@ -3432,13 +3579,115 @@ mod tests {
     assert_eq!(state.selected(), 2);
     state.input(&OverviewInput::PreviousWorkspace, &workspaces);
     assert_eq!(state.selected(), 1);
+  }
 
-    // During a search, a direction steps through its matches.
-    press(&mut state, &typed("e"));
-    let first = state.selected_window;
-    state.input(&OverviewInput::Move(Direction::Down), &workspaces);
-    assert_ne!(state.selected_window, first);
-    assert_eq!(state.query, "e");
+  #[test]
+  fn the_wm_keybindings_act_on_what_is_picked() {
+    let mut workspaces = workspaces();
+    workspaces.push(OverviewWorkspace {
+      is_new: true,
+      ..card("4")
+    });
+    let mut state = single(&workspaces, OverviewLayoutMode::Activities);
+
+    assert_eq!(
+      state.pick(&workspaces),
+      Some(OverviewPick::Workspace {
+        name: "2".to_string(),
+        monitor: MONITOR,
+      }),
+      "the browsed workspace"
+    );
+
+    state.key(Key::Space, &workspaces);
+    assert_eq!(
+      state.pick(&workspaces),
+      Some(OverviewPick::Window {
+        hwnd: 21,
+        monitor: MONITOR,
+      })
+    );
+
+    state.key(Key::Space, &workspaces);
+    assert_eq!(state.pick(&workspaces), None, "carrying it");
+
+    let mut state = single(&workspaces, OverviewLayoutMode::Activities);
+    state.key(Key::End, &workspaces);
+    assert_eq!(
+      state.pick(&workspaces),
+      None,
+      "a workspace yet to be made"
+    );
+  }
+
+  #[test]
+  fn the_selection_follows_the_wm_focus() {
+    let workspaces = workspaces();
+    let mut state = interaction();
+    let focus = |window: Option<isize>, workspace: &str| WmFocus {
+      window,
+      workspace: Some(workspace.to_string()),
+      monitor: Some(MONITOR),
+    };
+    let at = |state: &Interaction| {
+      (state.selected(), state.mode, state.selected_window)
+    };
+
+    // E.g. `focus --direction` went on to another workspace's window.
+    state.wm_focus = focus(Some(12), "1");
+    assert_eq!(
+      state.input(&OverviewInput::FollowFocus, &workspaces),
+      None
+    );
+    assert_eq!(at(&state), (0, Mode::Windows, Some(12)));
+
+    // On an empty workspace, it browses that.
+    state.wm_focus = focus(None, "3");
+    state.input(&OverviewInput::FollowFocus, &workspaces);
+    assert_eq!(at(&state), (2, Mode::Spaces, None));
+
+    // A carried window stays carried.
+    press(&mut state, &[Key::Left, Key::Space, Key::Space]);
+    state.wm_focus = focus(Some(12), "1");
+    state.input(&OverviewInput::FollowFocus, &workspaces);
+    assert_eq!(at(&state), (1, Mode::Carrying, Some(21)));
+  }
+
+  #[test]
+  fn closing_without_a_pick_goes_back_to_where_the_focus_was() {
+    let mut workspaces = workspaces();
+    let start = WmFocus {
+      window: Some(21),
+      workspace: Some("2".to_string()),
+      monitor: Some(MONITOR),
+    };
+    let mut state = interaction();
+    state.opened_on(start.clone());
+
+    assert_eq!(
+      state.key(Key::Escape, &workspaces),
+      Some(OverviewAction::Cancel),
+      "the focus never moved"
+    );
+
+    // A keybinding of the WM's moved it.
+    state.wm_focus = WmFocus {
+      window: Some(12),
+      workspace: Some("1".to_string()),
+      ..start
+    };
+    assert_eq!(
+      state.key(Key::Escape, &workspaces),
+      Some(focus_window(21))
+    );
+
+    // Moved off its workspace meanwhile, the window isn't followed.
+    let moved = workspaces[1].windows.remove(0);
+    workspaces[2].windows.push(moved);
+    assert_eq!(
+      state.key(Key::Escape, &workspaces),
+      Some(focus_workspace("2"))
+    );
   }
 
   #[test]
@@ -3611,7 +3860,7 @@ mod tests {
       ([Key::Tab], (Some(11), Some(1))),
       ([Key::Down], (Some(21), Some(2))),
       ([Key::Right], (Some(12), Some(0))),
-      ([Key::Alt('k')], (Some(21), Some(2))),
+      ([Key::Up], (Some(21), Some(2))),
       ([Key::BackTab], (Some(11), Some(1))),
       ([Key::Left], (Some(12), Some(0))),
       ([Key::Up], (Some(21), Some(2))),
