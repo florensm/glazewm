@@ -1,4 +1,4 @@
-# Niri column: every workspace stacked top to bottom over a dark, heavy
+# Stacked: every workspace stacked top to bottom over a dark, heavy
 # blur, fading in and out instead of zooming, without any bounce.
 overview:
   layout: "stack"

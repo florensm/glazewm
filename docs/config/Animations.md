@@ -1,0 +1,323 @@
+# Animations
+
+Options in `animations.yaml`. Each kind of animation has its own section. The overview's
+animations are on [Overview](Overview.md).
+
+```yaml
+animations:
+  window_move:
+    # ...
+  workspace_switch:
+    # ...
+```
+
+## Common options
+
+Every section takes these three.
+
+### Enabled
+
+Whether the animation plays. Off, the change happens at once.
+
+```yaml
+animations:
+  window_open:
+    enabled: false
+```
+
+### Duration
+
+`duration_ms`: how long it plays, in milliseconds. A [spring](#spring) ignores it.
+
+```yaml
+animations:
+  window_move:
+    duration_ms: 150
+```
+
+### Easing
+
+The pace of the animation. One of:
+
+- A named curve: `linear`, `ease_in`, `ease_out`, `ease_in_out`, `ease_in_cubic`,
+  `ease_out_cubic`, `ease_in_out_cubic`, or `ease_out_spring` (overshoots and wobbles back).
+- `cubic_bezier(x1, y1, x2, y2)`: a custom curve, as in CSS. `x` values are 0 to 1; a `y` past 1
+  overshoots the target before settling. [cubic-bezier.com](https://cubic-bezier.com) draws them.
+- `spring(...)`: see [Spring](#spring).
+
+```yaml
+animations:
+  window_move:
+    easing: "cubic_bezier(0.2, 0.0, 0.0, 1.0)"
+```
+
+#### Spring
+
+A physical spring. It lasts as long as it takes to settle, so `duration_ms` is ignored (except
+`0`, which turns it off).
+
+- `damping_ratio`: `1` settles without bouncing; below `1` bounces, lower bounces more.
+  Default: `1`.
+- `stiffness`: higher is faster. Default: `800`.
+- `epsilon`: how close to the end counts as settled, between 0 and 1. Default: `0.0001`.
+
+Give them in order, by name, or not at all:
+
+```yaml
+animations:
+  window_move:
+    easing: "spring(damping_ratio=0.6, stiffness=400)"  # By name; bouncy.
+    # easing: "spring(1.0, 800, 0.0001)"                # In order.
+    # easing: "spring"                                  # All defaults.
+```
+
+## Window move
+
+A window changing position.
+
+- `threshold_px`: the smallest move, in pixels, that animates. Raise it on high-DPI monitors.
+
+```yaml
+animations:
+  window_move:
+    enabled: true
+    duration_ms: 150
+    easing: "cubic_bezier(0.2, 0.0, 0.0, 1.0)"
+    threshold_px: 10
+```
+
+## Scroll
+
+The columns of a [scrolling layout](Workspaces.md#scrolling-layout) moving and resizing, the
+strip scrolling included. Takes `threshold_px` as above.
+
+```yaml
+animations:
+  scroll:
+    enabled: true
+    duration_ms: 220
+    easing: "spring(1.0, 800, 0.0001)"
+    threshold_px: 10
+```
+
+## Window resize
+
+A window changing size.
+
+- `threshold_px`: as above.
+- `style`: what the window shows while its size changes.
+  - `fill`: the content stays its size; a growing window shows its edge color where the app
+    hasn't drawn yet, a shrinking one is cut off. Default.
+  - `stretch`: the content is scaled to the moving size.
+
+```yaml
+animations:
+  window_resize:
+    enabled: true
+    duration_ms: 150
+    easing: "cubic_bezier(0.2, 0.0, 0.0, 1.0)"
+    threshold_px: 10
+    style: "fill"
+```
+
+## Window fullscreen
+
+A window going in or out of fullscreen with `toggle-fullscreen`. Windows it covers stay put
+meanwhile.
+
+- `style`: as `window_resize`'s. Default: `stretch`, since `fill` would show the edge color over
+  most of the monitor until the app has redrawn.
+
+```yaml
+animations:
+  window_fullscreen:
+    enabled: true
+    duration_ms: 220
+    easing: "cubic_bezier(0.16, 1.0, 0.3, 1.0)"
+    style: "stretch"
+```
+
+## Window open
+
+A new window appearing. Windows moving aside to make room take the same duration and easing.
+
+- `style`:
+  - `zoom`: grows from its center. Default.
+  - `slide_left`, `slide_right`, `slide_top`, `slide_bottom`: slides in from that edge.
+  - `none`: no movement; use with `opacity_from` for a plain fade-in.
+- `opacity_from`: opacity it starts at, `0.0` to `1.0`. `1.0` doesn't fade. Default: `0.0`.
+- `zoom_from`: for `zoom`, the size it grows from, `0.0` to `1.0`. Default: `0.85`.
+
+```yaml
+animations:
+  window_open:
+    enabled: true
+    duration_ms: 250
+    easing: "cubic_bezier(0.05, 0.9, 0.1, 1.05)"
+    style: "zoom"
+    opacity_from: 0.0
+    zoom_from: 0.85
+```
+
+An easing that overshoots, like the default's, grows the window a little past its size before it
+settles.
+
+## Window close
+
+A window closing. Windows filling the gap take the same duration, with `window_resize`'s easing.
+
+- `style`: as `window_open`'s, played outwards: `zoom` shrinks, `slide_*` slides off that edge.
+  Default: `zoom`.
+- `opacity_to`: opacity it ends at. Default: `0.0`.
+- `zoom_to`: for `zoom`, the size it shrinks to. Default: `0.85`.
+
+```yaml
+animations:
+  window_close:
+    enabled: true
+    duration_ms: 180
+    easing: "ease_in_cubic"
+    style: "zoom"
+    opacity_to: 0.0
+    zoom_to: 0.85
+```
+
+## Window minimize
+
+A window minimizing, played backwards when it is restored (easing included, so an `ease_in`
+minimize restores easing out). Only for minimizes the WM does itself, e.g. `toggle-minimized`
+(`alt+m`), not the title bar's button.
+
+- `style`, `opacity_to`, `zoom_to`: as `window_close`'s.
+
+Default: off.
+
+```yaml
+animations:
+  window_minimize:
+    enabled: true
+    duration_ms: 150
+    easing: "ease_in_cubic"
+    style: "zoom"
+    opacity_to: 0.0
+    zoom_to: 0.85
+```
+
+## Workspace switch
+
+Going from one workspace to another.
+
+- `style`:
+  - `slide`: the workspaces slide past each other. Default.
+  - `fade`: one fades into the other. Set both opacities below to `0.0`; at `1.0` nothing fades.
+  - `zoom`: outgoing windows shrink into their centers, incoming ones grow out of theirs.
+  - `drift`: a short slide while fading. Ignores the opacities. Suits about `150` ms.
+  - `soft_zoom`: a slight scale while fading. Ignores the opacities. Suits about `150` ms.
+  - `cut`: swaps them in one frame. Ignores duration, easing and opacities.
+- `direction`: for `slide`, `horizontal` (default) or `vertical`. The special workspace always
+  slides vertically.
+- `opacity_outgoing`: opacity the old workspace ends at, `0.0` to `1.0`. Default: `1.0`.
+- `opacity_incoming`: opacity the new workspace starts at. Default: `1.0`.
+- `zoom_factor`: for `slide`, how far the workspaces shrink while sliding, `0.0` to `1.0`.
+  `0.05` to `0.15` gives a subtle depth. Default: `0.0`.
+
+```yaml
+animations:
+  workspace_switch:
+    enabled: true
+    duration_ms: 350
+    easing: "ease_out_cubic"
+    style: "slide"
+    direction: "horizontal"
+    opacity_outgoing: 1.0
+    opacity_incoming: 1.0
+    zoom_factor: 0.0
+```
+
+```yaml
+# A crossfade.
+animations:
+  workspace_switch:
+    style: "fade"
+    duration_ms: 200
+    opacity_outgoing: 0.0
+    opacity_incoming: 0.0
+```
+
+## Focus change
+
+Borders and backdrops blending between their focused and unfocused looks as focus moves.
+Transparency still switches at once.
+
+```yaml
+animations:
+  focus_change:
+    enabled: true
+    duration_ms: 150
+    easing: "ease_out"
+```
+
+## Particles
+
+Bursts of particles on events. Each event takes `"none"`, a style, or a list of styles that
+burst together. Styles: `sparks`, `dust`, `embers`, `confetti`, `glints`, `bubbles`.
+
+```yaml
+animations:
+  particles:
+    on_open: ["confetti", "glints"]
+    on_close: "dust"
+```
+
+### Events
+
+- `on_resize`: off the edges a resize moved, as it lands.
+- `on_move`: off the side of a moved window facing the way it went, as it lands.
+- `on_open`: off a new window's edges, once it is in place.
+- `on_close`: off a window's edges where it closed.
+- `on_focus`: off the edges of the window that gets focus.
+- `on_workspace_switch`: off the windows of the new workspace (or the middle of an empty one), as
+  the switch lands.
+
+All default to `"none"`.
+
+### Color
+
+A hex [color](Colors.md) for every burst, the overview's too. Default: each window's border
+color.
+
+```yaml
+animations:
+  particles:
+    color: "#ffd27f"
+```
+
+### Size
+
+Diameter of a particle, as a length. Default: `"5px"`.
+
+```yaml
+animations:
+  particles:
+    size: "5px"
+```
+
+### Density
+
+How many particles, as a multiple of each style's own amount, up to `4`. Default: `1.0`.
+
+```yaml
+animations:
+  particles:
+    density: 2.0
+```
+
+### Duration
+
+`duration_ms`: about how long a particle lasts. Default: `650`.
+
+```yaml
+animations:
+  particles:
+    duration_ms: 650
+```

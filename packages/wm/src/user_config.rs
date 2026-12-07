@@ -663,9 +663,9 @@ mod tests {
     preset!("macos.yaml"),
     preset!("mission-control.yaml"),
     preset!("native.yaml"),
-    preset!("niri-column.yaml"),
     preset!("paper.yaml"),
     preset!("playful.yaml"),
+    preset!("stacked.yaml"),
     preset!("windows.yaml"),
   ];
 
