@@ -26,7 +26,7 @@ mod stats;
 
 use std::{
   cell::RefCell,
-  collections::HashMap,
+  collections::{HashMap, VecDeque},
   sync::{mpsc, OnceLock},
   thread,
   time::{Duration, Instant},
@@ -69,8 +69,12 @@ use windows::{
 };
 
 use self::{
-  effects::Effects, ghost::Ghost, overlays::Overlays, pacing::FrameTime,
-  scene_badges::SceneBadges, scene_borders::SceneBorders,
+  effects::Effects,
+  ghost::Ghost,
+  overlays::Overlays,
+  pacing::{FrameTime, Registration},
+  scene_badges::SceneBadges,
+  scene_borders::SceneBorders,
   stats::MotionStats,
 };
 use crate::{
@@ -516,6 +520,10 @@ struct Card {
   scale: Spring,
   alpha: Glide,
 
+  /// How far it has faded in since its thumbnails were registered, which
+  /// an open does for cards but the shown one over its first frames.
+  arrival: Spring,
+
   /// Its size, wider than normal for a wide workspace.
   metrics: CardMetrics,
 
@@ -642,7 +650,7 @@ fn place_card(card: &mut Card, index: usize, context: &PlaceContext) {
   } else {
     (1.0, placement.opacity)
   };
-  let alpha = alpha * presence;
+  let alpha = alpha * presence * card.arrival.value;
 
   for preview in &mut card.previews {
     let dest = camera.apply(&placement.map(&metrics, &preview.tile.rect));
@@ -734,9 +742,9 @@ struct Screen {
   /// Layout whose thumbnails are registered, if any are.
   registered_for: Option<OverviewLayoutMode>,
 
-  /// Workspace whose previews alone an open registered before its first
-  /// frame, the rest waiting for the next.
-  pending_registration: Option<usize>,
+  /// What an open left to register after the shown workspace's previews,
+  /// bottom to top, a few steps a frame from its second on.
+  pending_registration: VecDeque<Registration>,
 
   /// The scene window picked to close on, registered above everything
   /// else so it flies home over the windows around it.

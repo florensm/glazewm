@@ -6,7 +6,7 @@
 use crate::{
   overview::{
     glide::{Glide, GlideRect},
-    layout::{RectF, Tile},
+    layout::{RectF, Spring, Tile},
     thumbnails::Preview,
   },
   OverviewPace, OverviewSpringPace, OverviewWindow, OverviewWorkspace,
@@ -40,6 +40,11 @@ pub(crate) struct SceneWindow {
   /// Seconds it still holds still before it moves, e.g. flying out after
   /// the windows nearer the focused one, and the pace it pops at then.
   hold: Option<(f32, OverviewSpringPace)>,
+
+  /// How far it has faded in since its thumbnails were registered, which
+  /// an open does for windows but the shown workspace's over its first
+  /// frames.
+  arrival: Spring,
 }
 
 impl SceneWindow {
@@ -55,6 +60,7 @@ impl SceneWindow {
       is_hidden_tab: false,
       is_minimized: false,
       hold: None,
+      arrival: Spring::new(1.0, 0.0, 0.002),
     }
   }
 
@@ -71,6 +77,20 @@ impl SceneWindow {
   /// How strongly it shows now.
   pub fn alpha(&self) -> f32 {
     self.alpha.value()
+  }
+
+  /// How far it has faded in since its thumbnails were registered, which
+  /// its placement takes on top of `alpha`.
+  pub fn arrival(&self) -> f32 {
+    self.arrival.value
+  }
+
+  /// Fades it in over `settle_ms` from unseen, as its thumbnails were
+  /// just registered.
+  pub fn arrive(&mut self, settle_ms: f32) {
+    self.arrival.retune(settle_ms);
+    self.arrival.snap(0.0);
+    self.arrival.target = 1.0;
   }
 
   /// How strongly it shows once settled.
@@ -160,7 +180,10 @@ impl SceneWindow {
       self.hold = None;
       self.lift.push(POP_LIFT, pace);
     }
-    self.rect.step(dt) | self.alpha.step(dt) | self.lift.step(dt)
+    self.rect.step(dt)
+      | self.alpha.step(dt)
+      | self.lift.step(dt)
+      | self.arrival.step(dt)
   }
 }
 

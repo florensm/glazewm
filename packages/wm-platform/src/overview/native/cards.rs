@@ -191,6 +191,7 @@ impl Screen {
         cy: Spring::new(0.0, settle_ms, 0.25).with_bounce(bounce),
         scale: Spring::new(1.0, settle_ms, 0.001).with_bounce(bounce),
         alpha: Glide::steady(1.0, 0.002),
+        arrival: Spring::new(1.0, 0.0, 0.002),
         metrics,
         view,
         previews,

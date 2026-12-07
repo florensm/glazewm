@@ -622,7 +622,12 @@ moves things around and never redraws pixels:
 - Thumbnails are registered on open and on switching layouts, and
   otherwise only again when windows come, go or move. On open, only the
   shown workspace's previews, which are what zooms, register before the
-  first frame; the rest follow on the next. A window's title
+  first frame. The rest follow from the next on, about 2 ms of
+  registering a frame, bottom to top, as DWM stacks thumbnails in the
+  order they're registered: the other scenes' windows, the cards, then
+  the highlights and the search. Each window and card fades in over
+  `highlight_ms` as it comes. A pick or cancel registers what's
+  left at once, as the zoom may land on it. A window's title
   changing redraws its title, nothing else. The thumbnails shown stay up
   until their replacements are placed, so nothing blinks out in between.
 - Each monitor's overview window covers the whole monitor, the space

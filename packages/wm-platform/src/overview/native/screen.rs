@@ -2,8 +2,9 @@
 //! drawing and animating what it shows.
 
 use std::{
+  collections::VecDeque,
   sync::atomic::{AtomicU64, Ordering},
-  time::Instant,
+  time::{Duration, Instant},
 };
 
 use windows::Win32::{
@@ -19,7 +20,10 @@ use super::{
   effects::Effects,
   elapsed_ms,
   overlays::Overlays,
-  pacing::{draw_order, DrawBudget, FrameTime},
+  pacing::{
+    draw_order, registrations, DrawBudget, FrameTime, Registration,
+    REGISTRATION_BUDGET,
+  },
   place_card,
   scene_badges::{BadgeContent, SceneBadge, SceneBadges},
   scene_borders::{SceneBorder, SceneBorders},
@@ -142,7 +146,7 @@ impl Screen {
       ),
       drawn_for: layout,
       registered_for: None,
-      pending_registration: None,
+      pending_registration: VecDeque::new(),
       raised: None,
       registration: 0,
       area: RectF::default(),
@@ -466,7 +470,7 @@ impl Screen {
     self.pointer = None;
     self.entrance = None;
     self.registered_for = None;
-    self.pending_registration = None;
+    self.pending_registration.clear();
     self.raised = None;
     self.nav.clear();
     self.pan = None;
@@ -591,14 +595,16 @@ impl Screen {
     // nothing blinks out in between.
     let retired = self.retire_thumbnails();
     self.retired.extend(retired);
-    self.pending_registration = None;
-    self.register_rest(None);
+    self.registered_for = Some(self.focus.layout);
+    self.pending_registration = self.registrations(None);
+    self.register_pending(None, false);
   }
 
   /// Registers, on open, only what zooms before the first frame: the
   /// shown workspace's previews (its scene's windows, or its card in the
-  /// stack). The rest follows on the next frame (see `tick`), so the
-  /// first frame comes a round trip to DWM per thumbnail sooner. Its
+  /// stack). The rest follows from the next frame on, a few steps a frame
+  /// (see `tick`), each fading in as it comes, so neither the first frame
+  /// nor any after waits on a round trip to DWM per thumbnail. Its
   /// thumbnails then sit under the rest, other scenes' windows included,
   /// which only meet it sliding in.
   fn register_shown_first(&mut self) {
@@ -615,82 +621,132 @@ impl Screen {
     } else if let Some(card) = self.cards.get_mut(shown) {
       register_card(card, host);
     }
-    self.pending_registration = Some(shown);
+    self.pending_registration = self.registrations(Some(shown));
     self.registered_for = Some(self.focus.layout);
     self.registration = NEXT_REGISTRATION.fetch_add(1, Ordering::Relaxed);
   }
 
-  /// Registers every thumbnail, but those of workspace `registered`
-  /// registered already, above everything registered so far.
-  fn register_rest(&mut self, registered: Option<usize>) {
-    let host = self.hwnd;
-    let layout = self.focus.layout;
-    let raised = self.raised;
-    if layout.has_scene() {
-      for window in self
-        .scenes
-        .iter_mut()
-        .enumerate()
-        .filter(|(index, _)| Some(*index) != registered)
-        .flat_map(|(_, scene)| &mut scene.windows)
-        .filter(|window| Some(window.preview.hwnd) != raised)
-      {
-        window.preview.register(host);
-      }
-      let bordered = self
-        .workspaces()
-        .iter()
-        .zip(&self.scenes)
-        .flat_map(|(workspace, scene)| {
-          scene
-            .windows
-            .iter()
-            .filter(|window| drawn_border(workspace, window).is_some())
-        })
-        .count();
-      self.scene_borders.register(host, bordered);
-
-      let windows = self
+  /// Every step of registering the layout's thumbnails, but those of
+  /// workspace `shown`, registered already.
+  fn registrations(&self, shown: Option<usize>) -> VecDeque<Registration> {
+    let scenes = self.focus.layout.has_scene().then(|| {
+      self
         .scenes
         .iter()
         .map(|scene| scene.windows.len())
-        .sum::<usize>();
-      let badges = self.badges_per_window() * windows;
-      self.scene_badges.register(host, badges);
+        .collect::<Vec<_>>()
+    });
+    registrations(scenes.as_deref(), self.cards.len(), shown)
+  }
+
+  /// Takes pending registration steps in order until `budget` is spent,
+  /// at least one, or all of them without one. With `arrive`, what they
+  /// register fades in, as it comes after the open's first frame.
+  fn register_pending(&mut self, budget: Option<Duration>, arrive: bool) {
+    // Left for another layout, they're moot: a change of layout registers
+    // everything anew.
+    if self.registered_for != Some(self.focus.layout) {
+      self.pending_registration.clear();
+    }
+    if self.pending_registration.is_empty() {
+      return;
     }
 
-    let is_card_registered = !layout.has_scene();
-    for (index, card) in self.cards.iter_mut().enumerate() {
-      if !(is_card_registered && Some(index) == registered) {
-        register_card(card, host);
+    let started = Instant::now();
+    while let Some(step) = self.pending_registration.pop_front() {
+      self.register_step(step, arrive);
+      if budget.is_some_and(|budget| started.elapsed() >= budget) {
+        break;
       }
     }
 
-    // Over the cards, under the highlights.
-    self.register_effects();
-    if let Some(overlays) = &mut self.overlays {
-      overlays.register(host, layout);
-    }
-
-    // Over everything else, the search box over the search line, and the
-    // sheet over both.
-    for picture in [&mut self.search, &mut self.spotlight, &mut self.sheet]
-    {
-      if picture.is_none() {
-        *picture = Picture::new();
-      }
-      if let Some(picture) = picture {
-        picture.register(host);
-      }
-    }
-
-    // The window zoomed into on close, over everything else.
-    if let Some(window) = self.raised_window() {
-      window.preview.register(host);
-    }
-
-    self.registered_for = Some(layout);
     self.registration = NEXT_REGISTRATION.fetch_add(1, Ordering::Relaxed);
+    self.is_dirty = true;
+  }
+
+  /// Registers what `step` stands for, above everything registered so
+  /// far, fading it in from unseen if `arrive`.
+  fn register_step(&mut self, step: Registration, arrive: bool) {
+    let host = self.hwnd;
+    let arrival_ms = self
+      .style()
+      .map_or(0.0, |style| to_ms(style.highlight_duration_ms));
+
+    match step {
+      Registration::SceneWindow { scene, window } => {
+        let raised = self.raised;
+        let Some(window) = self
+          .scenes
+          .get_mut(scene)
+          .and_then(|scene| scene.windows.get_mut(window))
+          .filter(|window| Some(window.preview.hwnd) != raised)
+        else {
+          return;
+        };
+        window.preview.register(host);
+        if arrive {
+          window.arrive(arrival_ms);
+        }
+      }
+      Registration::SceneMarks => {
+        let bordered = self
+          .workspaces()
+          .iter()
+          .zip(&self.scenes)
+          .flat_map(|(workspace, scene)| {
+            scene
+              .windows
+              .iter()
+              .filter(|window| drawn_border(workspace, window).is_some())
+          })
+          .count();
+        self.scene_borders.register(host, bordered);
+
+        let windows = self
+          .scenes
+          .iter()
+          .map(|scene| scene.windows.len())
+          .sum::<usize>();
+        let badges = self.badges_per_window() * windows;
+        self.scene_badges.register(host, badges);
+      }
+      Registration::Card(index) => {
+        let Some(card) = self.cards.get_mut(index) else {
+          return;
+        };
+        register_card(card, host);
+        if arrive {
+          card.arrival.retune(arrival_ms);
+          card.arrival.snap(0.0);
+          card.arrival.target = 1.0;
+        }
+      }
+      Registration::Top => {
+        // Over the cards, under the highlights.
+        self.register_effects();
+        if let Some(overlays) = &mut self.overlays {
+          overlays.register(host, self.focus.layout);
+        }
+
+        // Over everything else, the search box over the search line, and
+        // the sheet over both.
+        for picture in
+          [&mut self.search, &mut self.spotlight, &mut self.sheet]
+        {
+          if picture.is_none() {
+            *picture = Picture::new();
+          }
+          if let Some(picture) = picture {
+            picture.register(host);
+          }
+        }
+
+        // The window zoomed into on close, over everything else.
+        if let Some(window) = self.raised_window() {
+          window.preview.register(host);
+        }
+      }
+    }
   }
 
   pub(super) fn unregister_thumbnails(&mut self) {
@@ -1502,6 +1558,8 @@ impl Screen {
     focus: ScreenFocus,
     duration_ms: u32,
   ) {
+    // What the open has yet to register, at once: the zoom may land on it.
+    self.register_pending(None, false);
     let is_switching =
       focus.layout.has_scene() && index != self.focus.selected;
     self.focus = focus;
@@ -1565,6 +1623,8 @@ impl Screen {
   /// drawing goes at once, the picked window rises, and what won't land
   /// fades where it is, while the WM carries the pick out.
   pub(super) fn commit_pick(&mut self, card: Option<usize>) {
+    // What the open has yet to register, at once: the zoom may land on it.
+    self.register_pending(None, false);
     self.is_picked = true;
     self.picked_card = card;
     self.dismiss.aim(0.0, false);
@@ -1580,6 +1640,8 @@ impl Screen {
 
   /// Raises scene window `hwnd` over everything else, if any.
   fn raise(&mut self, hwnd: Option<isize>) {
+    // Above whatever the open has yet to register, too.
+    self.register_pending(None, true);
     self.raised = hwnd;
     let host = self.hwnd;
     let mut retired = Vec::new();
@@ -1653,18 +1715,15 @@ impl Screen {
     }
     self.frame_time.advance(now);
 
-    // The thumbnails an open left for its second frame.
-    let mut is_moving = false;
-    if let Some(shown) = self.pending_registration.take() {
-      self.register_rest(Some(shown));
-      self.is_dirty = true;
-      is_moving = true;
-    }
+    // What an open left for after its first frame, a few steps a frame.
+    let mut is_moving = !self.pending_registration.is_empty();
+    self.register_pending(Some(REGISTRATION_BUDGET), true);
     for card in &mut self.cards {
       is_moving |= card.cx.step(dt);
       is_moving |= card.cy.step(dt);
       is_moving |= card.scale.step(dt);
       is_moving |= card.alpha.step(dt);
+      is_moving |= card.arrival.step(dt);
     }
     for scene in &mut self.scenes {
       is_moving |= scene.step(dt);
@@ -1896,7 +1955,10 @@ impl Screen {
           (landing == Some(index)).then_some(fade),
         );
         let rect = context.camera.apply(&rect);
-        let opacity = alpha * window.preview.opacity * context.presence;
+        let opacity = alpha
+          * window.preview.opacity
+          * window.arrival()
+          * context.presence;
 
         if opacity > 0.002 {
           window.preview.place_faded(

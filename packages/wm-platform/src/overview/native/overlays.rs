@@ -767,7 +767,10 @@ impl Screen {
           });
         Some((
           RectF::new(x, y, width, height),
-          context.chrome * card.alpha.value() * appear,
+          context.chrome
+            * card.alpha.value()
+            * card.arrival.value
+            * appear,
         ))
       })
       .collect()

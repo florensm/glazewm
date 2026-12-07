@@ -1,7 +1,10 @@
-//! What a screen times its animations by, and how many cards it draws a
-//! frame.
+//! What a screen times its animations by, and how many cards it draws
+//! and thumbnails it registers a frame.
 
-use std::time::Instant;
+use std::{
+  collections::VecDeque,
+  time::{Duration, Instant},
+};
 
 /// When the frame being drawn shows, which the zoom and the entrance are
 /// timed by: the vblank estimate while animating, so they advance evenly
@@ -86,11 +89,68 @@ impl DrawBudget {
   }
 }
 
+/// Longest a frame spends registering what an open left for later. Each
+/// registration is a round trip to DWM; at least one step is taken a
+/// frame, however long it takes.
+pub(super) const REGISTRATION_BUDGET: Duration = Duration::from_millis(2);
+
+/// A step of registering a screen's thumbnails.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Registration {
+  /// Window `window` of scene `scene`, with its overlays.
+  SceneWindow { scene: usize, window: usize },
+  /// The scenes' drawn borders and badges.
+  SceneMarks,
+  /// Card `index`'s tab bars, previews and picture.
+  Card(usize),
+  /// What shows over the cards: effects, highlights, the search line, the
+  /// sheet, and the window raised over everything.
+  Top,
+}
+
+/// Every step of registering a screen's thumbnails, bottom to top, as
+/// DWM stacks a host's thumbnails in the order they're registered.
+///
+/// `scenes` holds each scene's window count, when the layout has scenes.
+/// The workspace `shown`, registered already, is left out: its scene, or
+/// its card when there are no scenes.
+pub(super) fn registrations(
+  scenes: Option<&[usize]>,
+  cards: usize,
+  shown: Option<usize>,
+) -> VecDeque<Registration> {
+  let mut steps = VecDeque::new();
+
+  if let Some(scenes) = scenes {
+    for (scene, &count) in scenes.iter().enumerate() {
+      if Some(scene) != shown {
+        steps.extend(
+          (0..count)
+            .map(|window| Registration::SceneWindow { scene, window }),
+        );
+      }
+    }
+    steps.push_back(Registration::SceneMarks);
+  }
+
+  let shown_card = shown.filter(|_| scenes.is_none());
+  steps.extend(
+    (0..cards)
+      .filter(|card| Some(*card) != shown_card)
+      .map(Registration::Card),
+  );
+  steps.push_back(Registration::Top);
+  steps
+}
+
 #[cfg(test)]
 mod tests {
   use std::time::{Duration, Instant};
 
-  use super::{draw_order, DrawBudget, FrameTime, CARD_DRAWS_PER_FRAME};
+  use super::{
+    draw_order, registrations, DrawBudget, FrameTime, Registration,
+    CARD_DRAWS_PER_FRAME,
+  };
 
   /// A start after a pause counts from then, not from the last frame, and
   /// an earlier vblank estimate after it doesn't take the time back.
@@ -133,5 +193,50 @@ mod tests {
     let mut forced = DrawBudget::new(true);
     assert!((0..20).all(|_| forced.take()));
     assert!(!forced.is_behind());
+  }
+
+  /// Scenes' windows, then their marks, then cards, then what's on top,
+  /// the shown workspace's scene left out.
+  #[test]
+  fn registers_bottom_to_top_but_the_shown_scene() {
+    use Registration::{Card, SceneMarks, SceneWindow, Top};
+
+    let steps = registrations(Some(&[1, 2, 1]), 3, Some(1));
+    assert_eq!(
+      steps.into_iter().collect::<Vec<_>>(),
+      vec![
+        SceneWindow {
+          scene: 0,
+          window: 0
+        },
+        SceneWindow {
+          scene: 2,
+          window: 0
+        },
+        SceneMarks,
+        Card(0),
+        Card(1),
+        Card(2),
+        Top,
+      ]
+    );
+  }
+
+  /// Without scenes, the shown workspace's card is what's left out.
+  #[test]
+  fn registers_the_cards_but_the_shown_one_without_scenes() {
+    use Registration::{Card, Top};
+
+    let steps = registrations(None, 3, Some(1));
+    assert_eq!(
+      steps.into_iter().collect::<Vec<_>>(),
+      vec![Card(0), Card(2), Top]
+    );
+
+    let all = registrations(None, 2, None);
+    assert_eq!(
+      all.into_iter().collect::<Vec<_>>(),
+      vec![Card(0), Card(1), Top]
+    );
   }
 }
