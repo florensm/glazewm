@@ -9,7 +9,8 @@ use crate::{
     layout::{RectF, Spring, Tile},
     thumbnails::{Preview, Stacking},
   },
-  OverviewPace, OverviewSpringPace, OverviewWindow, OverviewWorkspace,
+  OverviewOnScreen, OverviewPace, OverviewSpringPace, OverviewWindow,
+  OverviewWorkspace,
 };
 
 /// How much larger a window grows for a moment as it sets off after
@@ -249,7 +250,8 @@ impl Scene {
         };
 
         scene_window.preview.screen_rect = rect;
-        scene_window.preview.is_scrolled_off = window.is_scrolled_off;
+        scene_window.preview.is_scrolled_off =
+          window.on_screen == OverviewOnScreen::Off;
         scene_window.is_hidden_tab = window.is_hidden_tab;
         scene_window.is_minimized = window.is_minimized;
         is_restyled |= scene_window.preview.restyle(window);

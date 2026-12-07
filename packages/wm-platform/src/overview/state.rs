@@ -23,9 +23,10 @@ use std::{borrow::Cow, ops::Range};
 
 use crate::{
   overview::layout::RectF, OverviewAction, OverviewExposeHints,
-  OverviewFrame, OverviewInput, OverviewLayoutMode, OverviewPeekKey,
-  OverviewPick, OverviewRowSide, OverviewScreen, OverviewStackDirection,
-  OverviewStyle, OverviewWindow, OverviewWorkspace, Point, Rect,
+  OverviewFrame, OverviewInput, OverviewLayoutMode, OverviewOnScreen,
+  OverviewPeekKey, OverviewPick, OverviewRowSide, OverviewScreen,
+  OverviewStackDirection, OverviewStyle, OverviewWindow,
+  OverviewWorkspace, Point, Rect,
 };
 
 /// Where the keyboard is in the overview's flow.
@@ -1583,8 +1584,8 @@ impl Interaction {
 
   /// Looks inside the selected workspace: at the window picked there
   /// last, else the WM's focused window if it is there, else its first
-  /// window in view (a scrolling strip's first column may be far off
-  /// screen), else its first.
+  /// window wholly in view (a scrolling strip's first column may be far
+  /// off screen), else its first.
   fn enter_windows(&mut self, workspaces: &[OverviewWorkspace]) {
     let nav = self.nav(workspaces);
     let is_there =
@@ -1592,9 +1593,9 @@ impl Interaction {
     let first_in_view = || {
       let workspace = workspaces.get(self.selected())?;
       nav.iter().map(|(hwnd, _)| *hwnd).find(|hwnd| {
-        workspace
-          .window(*hwnd)
-          .is_some_and(|window| !window.is_scrolled_off)
+        workspace.window(*hwnd).is_some_and(|window| {
+          window.on_screen == OverviewOnScreen::Whole
+        })
       })
     };
     let hwnd = self
@@ -2580,9 +2581,9 @@ mod tests {
   };
   use crate::{
     overview::layout::RectF, OverviewAction, OverviewInput,
-    OverviewLayoutMode, OverviewPick, OverviewRowSide, OverviewScreen,
-    OverviewStackDirection, OverviewWindow, OverviewWorkspace, Point,
-    Rect,
+    OverviewLayoutMode, OverviewOnScreen, OverviewPick, OverviewRowSide,
+    OverviewScreen, OverviewStackDirection, OverviewWindow,
+    OverviewWorkspace, Point, Rect,
   };
 
   /// ID of the monitor of the screen most tests have.
@@ -2631,7 +2632,7 @@ mod tests {
       is_tiling: true,
       is_minimized: false,
       is_hidden_tab: false,
-      is_scrolled_off: false,
+      on_screen: OverviewOnScreen::Whole,
       opacity: u8::MAX,
       overlays: Vec::new(),
       border: None,
@@ -3330,8 +3331,9 @@ mod tests {
       "onto the WM's focus"
     );
 
-    // A strip's first column scrolled out of view is passed over.
-    workspaces[0].windows[1].is_scrolled_off = true;
+    // A strip's first column, cut off at the screen's edge, is passed
+    // over.
+    workspaces[0].windows[1].on_screen = OverviewOnScreen::Cut;
     let mut state = single(&workspaces, OverviewLayoutMode::Stack);
     for key in [Key::Up, Key::Left] {
       state.key(key, &workspaces);

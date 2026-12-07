@@ -13,7 +13,8 @@ use crate::{
     tab_bars::CardTabBar,
     thumbnails::{visible_frame_on_screen, Picture, Preview, Stacking},
   },
-  OverviewStyle, OverviewWindow, OverviewWorkspace, TabFrame,
+  OverviewOnScreen, OverviewStyle, OverviewWindow, OverviewWorkspace,
+  TabFrame,
 };
 
 /// Width, in logical pixels, a window's own border is drawn at on a card,
@@ -24,8 +25,8 @@ const CARD_BORDER_WIDTH: f32 = 1.5;
 pub(super) const SEARCH_MISS_OPACITY: f32 = 0.25;
 
 /// Where window `hwnd` of `workspace` is on screen: measured for the
-/// displayed workspace's windows in view, so a zoom starts and ends
-/// exactly on them.
+/// displayed workspace's windows where they show, so a zoom starts and
+/// ends exactly on them.
 pub(super) fn screen_rect(
   workspace: &OverviewWorkspace,
   window: &OverviewWindow,
@@ -37,7 +38,11 @@ pub(super) fn screen_rect(
     );
   }
 
-  if workspace.is_displayed && !window.is_scrolled_off {
+  let is_own_window_shown = matches!(
+    window.on_screen,
+    OverviewOnScreen::Whole | OverviewOnScreen::Cut
+  );
+  if workspace.is_displayed && is_own_window_shown {
     visible_frame_on_screen(HWND(window.hwnd))
       .unwrap_or_else(|| RectF::from_rect(&window.rect))
   } else {
@@ -146,7 +151,8 @@ impl Screen {
           };
           preview.tile = tile;
           preview.screen_rect = rect;
-          preview.is_scrolled_off = window.is_scrolled_off;
+          preview.is_scrolled_off =
+            window.on_screen == OverviewOnScreen::Off;
           is_restyled |= preview.restyle(window);
           Some(preview)
         })

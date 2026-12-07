@@ -17,8 +17,8 @@ use crate::{
     layout::{CardMetrics, RectF},
     overlays::{Highlight, NineSlice},
   },
-  OverviewEffects, OverviewStyle, ParticleEdges, ParticleEffects,
-  ParticleSource,
+  OverviewEffects, OverviewOnScreen, OverviewStyle, ParticleEdges,
+  ParticleEffects, ParticleSource,
 };
 
 /// How far the glow reaches past the selection's ring, in logical pixels.
@@ -262,7 +262,7 @@ impl Screen {
       .filter(|window| {
         !window.is_minimized
           && !window.is_hidden_tab
-          && !window.is_scrolled_off
+          && window.on_screen != OverviewOnScreen::Off
       })
       .map(|window| window.rect.clone())
       .collect::<Vec<_>>();

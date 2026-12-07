@@ -92,9 +92,31 @@ impl OverviewWorkspace {
   }
 }
 
+/// How much of a window its workspace's view shows, which only a
+/// scrolling layout cuts short.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OverviewOnScreen {
+  /// All of it.
+  #[default]
+  Whole,
+
+  /// Part of it: its column runs off the workspace's edge, and its window
+  /// with it.
+  Cut,
+
+  /// Part of it, drawn by a peek: the rest would reach onto another
+  /// monitor, so the WM keeps its real window elsewhere, and only its
+  /// `rect` says where it shows.
+  Peeked,
+
+  /// None of it: its column is scrolled out of view. It shows on its
+  /// card, but the zoom fades it in and out, with nowhere on screen to
+  /// move it from.
+  Off,
+}
+
 /// A window shown in the overview.
 #[derive(Clone, Debug, PartialEq)]
-#[allow(clippy::struct_excessive_bools)]
 pub struct OverviewWindow {
   /// Handle of the window, whose live thumbnail is shown.
   pub hwnd: isize,
@@ -116,9 +138,8 @@ pub struct OverviewWindow {
   /// own, and shows as a tab in its stack's tab bar.
   pub is_hidden_tab: bool,
 
-  /// In a column scrolled out of view: shown on its card, but faded in
-  /// and out by the zoom rather than moved from where it sits.
-  pub is_scrolled_off: bool,
+  /// How much of it its workspace's view shows.
+  pub on_screen: OverviewOnScreen,
 
   /// Opacity its `transparency` effect gives it, from 0 to 255; DWM's
   /// thumbnails of it don't carry it.

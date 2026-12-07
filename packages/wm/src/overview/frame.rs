@@ -9,9 +9,10 @@ use wm_common::{
 };
 use wm_platform::{
   NativeBackdropOverlay, NativeBorderOverlay, OverlayParams,
-  OverviewCurve, OverviewFrame, OverviewOverlay, OverviewOverlayKind,
-  OverviewPace, OverviewScreen, OverviewSpringPace, OverviewStyle,
-  OverviewWallpaper, OverviewWindow, OverviewWorkspace, Rect, TabFrame,
+  OverviewCurve, OverviewFrame, OverviewOnScreen, OverviewOverlay,
+  OverviewOverlayKind, OverviewPace, OverviewScreen, OverviewSpringPace,
+  OverviewStyle, OverviewWallpaper, OverviewWindow, OverviewWorkspace,
+  Rect, TabFrame,
 };
 
 use super::OpenOverview;
@@ -411,13 +412,26 @@ fn overview_window(
     is_tiling: window.state() == WindowState::Tiling,
     is_minimized,
     is_hidden_tab,
-    is_scrolled_off: !scrolling::is_in_view(&window.as_container()),
+    on_screen: on_screen(&window.as_container()),
     opacity: look.opacity,
     overlays,
     border: look.overlays.border.filter(|params| {
       params.opacity > 0.0
         && !NativeBorderOverlay::suppressed_for(window, config)
     }),
+  }
+}
+
+/// How much of `container` its workspace's view shows.
+fn on_screen(container: &Container) -> OverviewOnScreen {
+  if scrolling::is_in_view(container) {
+    OverviewOnScreen::Whole
+  } else if scrolling::is_out_of_view(container) {
+    OverviewOnScreen::Off
+  } else if scrolling::shows_real_window(container) {
+    OverviewOnScreen::Cut
+  } else {
+    OverviewOnScreen::Peeked
   }
 }
 

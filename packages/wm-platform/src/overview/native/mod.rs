@@ -2386,8 +2386,9 @@ mod tests {
 
   use super::{is_strip_scrolled, restyle_windows, to_alt_key, to_key};
   use crate::{
-    overview::state::Key, OverviewOverlay, OverviewOverlayKind,
-    OverviewScreen, OverviewWindow, OverviewWorkspace, Rect,
+    overview::state::Key, OverviewOnScreen, OverviewOverlay,
+    OverviewOverlayKind, OverviewScreen, OverviewWindow,
+    OverviewWorkspace, Rect,
   };
 
   #[test]
@@ -2476,7 +2477,7 @@ mod tests {
       is_tiling: true,
       is_minimized: false,
       is_hidden_tab: false,
-      is_scrolled_off: false,
+      on_screen: OverviewOnScreen::Whole,
       opacity: if border.is_some() { 255 } else { 200 },
       overlays: border
         .map(|hwnd| OverviewOverlay {

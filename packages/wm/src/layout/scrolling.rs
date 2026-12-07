@@ -969,6 +969,16 @@ pub fn is_in_view(container: &Container) -> bool {
   })
 }
 
+/// Whether `container`'s column lies wholly outside its workspace
+/// horizontally, none of it on screen.
+///
+/// Containers outside a scrolling workspace are never out of view.
+pub fn is_out_of_view(container: &Container) -> bool {
+  column_rects(container).is_some_and(|(rect, workspace_rect, _)| {
+    rect.right <= workspace_rect.left || rect.left >= workspace_rect.right
+  })
+}
+
 /// Whether `container`'s column is shown by its real window.
 ///
 /// That is unless the part of it past the workspace would reach onto
@@ -1082,9 +1092,9 @@ mod tests {
 
   use super::{
     click_to_scroll_windows, focus_target_after_removal,
-    is_focusable_by_hover, is_in_view, min_width, real_window_rect,
-    shows_real_window, sync_view, view_rect, ColumnHold, Strip, StripView,
-    ViewRequest,
+    is_focusable_by_hover, is_in_view, is_out_of_view, min_width,
+    real_window_rect, shows_real_window, sync_view, view_rect, ColumnHold,
+    Strip, StripView, ViewRequest,
   };
   use crate::{
     commands::container::{
@@ -1149,6 +1159,8 @@ mod tests {
 
     assert!(is_in_view(&first.clone().into()));
     assert!(!is_in_view(&third.clone().into()));
+    assert!(is_out_of_view(&third.clone().into()));
+    assert!(!is_out_of_view(&first.clone().into()));
     // No monitor lies past the edge, so it stays a live window off screen.
     assert!(shows_real_window(&third.clone().into()));
   }
@@ -1331,6 +1343,9 @@ mod tests {
     let first_rect = first.to_rect().unwrap();
     let first_right = first_rect.x() + first_rect.width();
     assert!(first_right > left && first_right <= left + 100);
+    // Peeking out: neither in view nor out of it.
+    assert!(!is_in_view(&first.clone().into()));
+    assert!(!is_out_of_view(&first.clone().into()));
   }
 
   #[test]

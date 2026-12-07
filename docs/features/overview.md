@@ -206,8 +206,8 @@ An arrow goes to what lies that way on screen:
   (`stack.direction: horizontal`), they swap: `←` `→` go along the stack
   and `↑` `↓` go in.
 - Going in, the cursor lands on the window picked there last, else the
-  WM's focused window if it is there, else the first window in view (not
-  a column scrolled out of it).
+  WM's focused window if it is there, else the first window wholly in
+  view (not a column cut off at the screen's edge).
 - With nothing that way on the monitor, an arrow goes on to the monitor
   that way (see [Monitors](#monitors)), or bumps when there is none.
 
@@ -458,7 +458,10 @@ by default, so the mouse and arrows don't reach them there; search,
 their miniature, the stack and the exposé still do.
 
 The zoom on open and close starts and ends on the columns that are on
-screen, the others reaching off its sides as they do on the desktop.
+screen, those cut off at its edges too, the others reaching off its sides
+as they do on the desktop, fading. A column the WM draws by a peek, as it
+would reach onto another monitor, zooms to where the layout puts it, not
+to its real window, which the WM keeps elsewhere.
 Picking a column out of view zooms into where the strip has scrolled to
 show it.
 
