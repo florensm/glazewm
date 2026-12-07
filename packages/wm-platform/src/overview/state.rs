@@ -3301,7 +3301,7 @@ mod tests {
   #[test]
   fn pointing_at_a_match_anywhere_puts_the_list_on_it() {
     let mut state = interaction();
-    press(&mut state, &typed("er"));
+    press(&mut state, &typed("e"));
     let selected = (state.selected(), state.selected_window);
 
     for hwnd in [11, 12] {
@@ -4313,9 +4313,9 @@ mod tests {
       "on every screen"
     );
 
-    // Typing alone took the keyboard to its screen.
-    assert_eq!((state.active, state.selected()), (1, 3));
-    assert_eq!(state.selected_window, Some(31));
+    // Typing alone leaves the view where it is; going to the match takes
+    // it there.
+    assert_eq!((state.active, state.selected_window), (0, None));
     assert_eq!(
       press_on(&mut state, &workspaces, &[Key::Enter]),
       Some(OverviewAction::FocusWindow {
