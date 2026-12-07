@@ -85,6 +85,8 @@ small while the machine still works hard.
    cheaper. Measure before changing: this is a guess about DWM's
    internals.
    *Where:* `platform_impl/windows/composition.rs` `set_layout`.
+   *Done for the shadow:* it is gradients around a core now
+   (`PanelShadow`), which a resize only moves.
 
 6. **Keep card pictures between opens.** Cards, names and search are
    drawn with DirectWrite into layered windows each time they're needed.
