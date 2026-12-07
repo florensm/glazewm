@@ -523,13 +523,12 @@ impl Screen {
     let scene_area = self.scene_area;
     let spread_as = self.spread_as(frame);
 
-    // Opening, they fly out one after another, out from the focused one.
-    let stagger = flies_out.then(|| {
-      (
-        to_ms(frame.style.effects.stagger_ms),
-        to_ms(frame.style.open_duration_ms) / 2.0,
-      )
-    });
+    // Opening, they fly out one after another, out from the focused one,
+    // each popping as its turn comes. Flying out as one, none pops: all
+    // growing at once only pushes each into its neighbours' gaps.
+    let stagger_ms = to_ms(frame.style.effects.stagger_ms);
+    let stagger = (flies_out && stagger_ms > 0.0)
+      .then(|| (stagger_ms, to_ms(frame.style.open_duration_ms) / 2.0));
 
     for (index, (scene, workspace)) in
       self.scenes.iter_mut().zip(&frame.workspaces).enumerate()

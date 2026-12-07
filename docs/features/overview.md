@@ -738,7 +738,7 @@ the overview's settled look and may change. All are off but
 | `open_particles` | `"none"` | Off the shown workspace as the overview settles open. |
 | `exit_particles` | `"none"` | Off the windows of each workspace zoomed into on close. |
 | `jelly` | `false` | A card wobbling as a window lands on it. |
-| `stagger_ms` | `0` | Delay between cards popping in on open, and between the exposé's windows flying out from the focused one, each popping as it goes. All start within half of `animation.open_ms`. |
+| `stagger_ms` | `0` | Delay between cards popping in on open, and between the exposé's windows flying out from the focused one, each popping as it goes. All start within half of `animation.open_ms`. At `0` they fly out as one, and none pops. |
 | `lean` | `0` | How far a hovered card leans toward the cursor, in logical pixels. |
 | `dim` | `0.12` | How much other cards dim while one is hovered: `0` to `1`. |
 | `squash` | `0` | How much a dragged window stretches with its speed: `0` to `1`. |
