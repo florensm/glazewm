@@ -486,6 +486,9 @@ past its windows, sliding with it; in the stack, under the
 selected card, whose background then covers it. It starts out over the
 whole screen and shrinks with the zoom, its corners rounding off and its
 shadow fading in as it does, so nothing jumps as it opens or closes.
+The color around it fades in over the plain wallpaper, never over the
+desktop, so windows and their borders don't show through it, standing
+still while their previews zoom away.
 
 ## Config
 

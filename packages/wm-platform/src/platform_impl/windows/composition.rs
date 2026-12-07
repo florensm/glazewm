@@ -2385,7 +2385,7 @@ fn build_particle_tree(
 ///   copy of it fading in on top.
 /// - `Framed`: the wallpaper, kept sharp, on a rounded panel that the
 ///   overview places on the shown workspace every frame, over a plain
-///   color.
+///   color fading in over the plain wallpaper.
 ///
 /// Either starts out showing the plain wallpaper, which is what lets the
 /// overview cover the real windows from its first frame without anything
@@ -2935,13 +2935,18 @@ impl OverviewBackdrop {
   }
 
   /// Shows the blurred backdrop's layers or the framed one's.
+  ///
+  /// The plain wallpaper stays under a framed panel too: as the panel
+  /// shrinks off the screen's edges, the color around it fades in over
+  /// the wallpaper rather than over the desktop, whose windows and
+  /// borders showed through it, standing still while their previews
+  /// zoomed away.
   fn set_framed(
     &mut self,
     framed: Option<crate::OverviewWallpaper>,
   ) -> crate::Result<()> {
-    for sprite in
-      [&self.sharp_sprite, &self.blurred_sprite, &self.tint_sprite]
-    {
+    self.sharp_sprite.SetIsVisible(true)?;
+    for sprite in [&self.blurred_sprite, &self.tint_sprite] {
       sprite.SetIsVisible(framed.is_none())?;
     }
     self.frame.show(framed)?;
