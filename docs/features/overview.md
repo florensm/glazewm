@@ -700,8 +700,8 @@ move as one, and the pointer is mapped back through it. The overview only hides 
 zoom ends, so the OS never picks a window to activate in between, and the
 real windows are already where their previews end up.
 
-With `GLAZEWM_PERF` set, each open and close logs one line, e.g.
-`Overview open perf: first frame 9.8 ms, 31 frames, work p50 0.42 ms /
+With `GLAZEWM_PERF` set, each open and close logs one line to
+`~/.glzr/glazewm/perf.log`, e.g. `Overview open perf: first frame 9.8 ms, 31 frames, work p50 0.42 ms /
 p95 1.10 ms / max 2.30 ms, 0 missed (period 6.9 ms).`: how soon its
 first frame showed, how long each frame's work took, and how many frames
 came over 1.5 periods apart. Open and close the overview by hand a few

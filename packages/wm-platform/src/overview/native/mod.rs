@@ -1131,7 +1131,7 @@ impl Overview {
   /// before if it hadn't ended.
   fn start_motion(&mut self, label: &'static str, at: Instant) {
     if let Some(motion) = self.motion.take() {
-      tracing::info!("{}", motion.summary());
+      tracing::info!(target: crate::perf::LOG_TARGET, "{}", motion.summary());
     }
     if crate::perf::is_enabled() {
       self.motion = Some(MotionStats::new(label, at, self.clock.period()));
@@ -1541,7 +1541,7 @@ impl Overview {
     }
     if !is_moving {
       if let Some(motion) = self.motion.take() {
-        tracing::info!("{}", motion.summary());
+        tracing::info!(target: crate::perf::LOG_TARGET, "{}", motion.summary());
       }
     }
     is_moving
