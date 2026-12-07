@@ -580,6 +580,9 @@ struct PlaceContext {
   /// focused one, which a pick makes the picked one, so its border and
   /// backdrop ride with it.
   active: Option<isize>,
+  /// Workspace whose windows' overlays show in full regardless, zooms
+  /// included: the one zoomed out of or into.
+  riding: Option<usize>,
   /// How strongly the overview shows over the desktop as a whole: the
   /// openness while it fades in or out, else fully.
   presence: f32,
@@ -592,9 +595,10 @@ struct PlaceContext {
 }
 
 impl PlaceContext {
-  /// How strongly window `hwnd`'s border and backdrop overlays show.
-  fn overlays_of(&self, hwnd: isize) -> f32 {
-    if self.active == Some(hwnd) {
+  /// How strongly the border and backdrop overlays of window `hwnd`, on
+  /// workspace `index`, show.
+  fn overlays_of(&self, index: usize, hwnd: isize) -> f32 {
+    if self.active == Some(hwnd) || self.riding == Some(index) {
       1.0
     } else {
       self.overlays
@@ -610,6 +614,7 @@ fn place_card(card: &mut Card, index: usize, context: &PlaceContext) {
     chrome: _,
     overlays: _,
     active: _,
+    riding: _,
     presence,
     view,
     zoom_card,
@@ -646,7 +651,7 @@ fn place_card(card: &mut Card, index: usize, context: &PlaceContext) {
         &dest,
         view,
         preview.zoomed_opacity(openness) * alpha,
-        context.overlays_of(preview.hwnd),
+        context.overlays_of(index, preview.hwnd),
       );
     } else {
       preview.hide();
@@ -825,6 +830,11 @@ struct Screen {
   /// How strongly windows' border and backdrop overlays show: not while
   /// a zoom moves them, fading in once it rests.
   overlays_alpha: Spring,
+
+  /// Workspace the last zoom zoomed out of or into, whose windows'
+  /// overlays show in full through it and after, while the others fade
+  /// in.
+  zoomed: Option<usize>,
 
   /// How strongly its own drawing (the search, highlights, names) shows
   /// once a pick is sent: it goes at once, not over the zoom into it.

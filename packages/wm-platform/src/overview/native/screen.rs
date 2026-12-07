@@ -174,6 +174,7 @@ impl Screen {
       spotlight_y: Spring::new(0.0, 0.0, 0.25),
       spotlight_alpha: Spring::new(0.0, 0.0, 0.002),
       overlays_alpha: Spring::new(1.0, 0.0, 0.002),
+      zoomed: None,
       dismiss: Spring::new(1.0, DISMISS_MS, 0.002),
       picked_card: None,
       sheet: None,
@@ -272,6 +273,7 @@ impl Screen {
     self.frame_time = FrameTime::new(started);
     self.zoom = animate
       .then(|| (Zoom::open(self.focus.selected, open_duration), started));
+    self.zoomed = self.zoom.map(|(zoom, _)| zoom.card);
     self.entrance = (animate && stagger_ms > 0).then(|| {
       let entrance = Entrance::new(
         self.focus.selected,
@@ -471,6 +473,7 @@ impl Screen {
     self.scroll = 0.0;
     self.scrolled_at = None;
     self.zoom = None;
+    self.zoomed = None;
     self.sheet_drawn = None;
     self.sheet_alpha.snap(0.0);
     self.is_tracking_leave = false;
@@ -1507,6 +1510,7 @@ impl Screen {
     let zoom =
       self.trimmed(Zoom::close(index, self.openness(), duration_ms));
     self.zoom = Some((zoom, self.frame_time.start(Instant::now())));
+    self.zoomed = Some(zoom.card);
 
     // Once zooming, so the workspace closed on comes in where it lands.
     if is_switching {
@@ -1631,6 +1635,7 @@ impl Screen {
         self.overlays_alpha.value
       },
       active: self.frame.as_ref().and_then(|frame| frame.focused_window),
+      riding: self.zoomed,
       presence: self.presence(),
       entrance: self
         .entrance
@@ -1745,6 +1750,7 @@ impl Screen {
     // zoom sets off from is the scene.
     let cards = PlaceContext {
       zoom_card: context.zoom_card.filter(|_| !layout.has_scene()),
+      riding: context.riding.filter(|_| !layout.has_scene()),
       ..context
     };
     let cameras = self.cascade_cameras();
@@ -1897,7 +1903,7 @@ impl Screen {
             &rect,
             &view,
             opacity,
-            context.overlays_of(window.preview.hwnd),
+            context.overlays_of(index, window.preview.hwnd),
           );
         } else {
           window.preview.hide();
