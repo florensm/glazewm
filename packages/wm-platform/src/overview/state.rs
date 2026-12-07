@@ -1509,14 +1509,13 @@ impl Interaction {
     }
   }
 
-  /// Moves the cursor to what lies `toward` on screen: a window, a
-  /// workspace, the selected workspace's windows where the layout shows
-  /// them apart, or else the screen that way. With nothing that way, it
-  /// bumps.
   fn geometry(&self) -> Geometry {
     geometry(self.layout, self.orientation)
   }
 
+  /// Moves the cursor to what lies `toward` on screen: a window, a
+  /// workspace, in among the selected workspace's windows, or else the
+  /// screen that way. With nothing that way, it bumps.
   fn arrow(&mut self, toward: Toward, workspaces: &[OverviewWorkspace]) {
     let before = (self.selected(), self.mode, self.selected_window);
     let geometry = self.geometry();
@@ -1525,8 +1524,7 @@ impl Interaction {
       self.move_window_cursor(toward, workspaces);
     } else if let Some(delta) = geometry.step(toward) {
       self.step(delta, workspaces);
-    } else if geometry.windows == Some(toward) && self.mode == Mode::Spaces
-    {
+    } else if self.mode == Mode::Spaces && geometry.enters(toward) {
       self.enter_windows(workspaces);
     }
 
@@ -1573,22 +1571,37 @@ impl Interaction {
     let geometry = self.geometry();
     if let Some(hwnd) = next {
       self.selected_window = Some(hwnd);
-    } else if geometry.windows == Some(toward.opposite()) {
+    } else if geometry.windows == Windows::Apart(toward.opposite()) {
       self.mode = Mode::Spaces;
-    } else if let Some(delta) =
-      geometry.step(toward).filter(|_| geometry.windows.is_none())
+    } else if let Some(delta) = geometry
+      .step(toward)
+      .filter(|_| geometry.windows == Windows::OnCard)
     {
       self.step(delta, workspaces);
     }
   }
 
-  /// Looks inside the selected workspace, at the window picked there
-  /// last, or else its first.
+  /// Looks inside the selected workspace: at the window picked there
+  /// last, else the WM's focused window if it is there, else its first
+  /// window in view (a scrolling strip's first column may be far off
+  /// screen), else its first.
   fn enter_windows(&mut self, workspaces: &[OverviewWorkspace]) {
     let nav = self.nav(workspaces);
+    let is_there =
+      |hwnd: &isize| nav.iter().any(|(other, _)| other == hwnd);
+    let first_in_view = || {
+      let workspace = workspaces.get(self.selected())?;
+      nav.iter().map(|(hwnd, _)| *hwnd).find(|hwnd| {
+        workspace
+          .window(*hwnd)
+          .is_some_and(|window| !window.is_scrolled_off)
+      })
+    };
     let hwnd = self
       .selected_window
-      .filter(|hwnd| nav.iter().any(|(other, _)| other == hwnd))
+      .filter(is_there)
+      .or_else(|| self.wm_focus.window.filter(is_there))
+      .or_else(first_in_view)
       .or_else(|| nav.first().map(|(hwnd, _)| *hwnd));
 
     let Some(hwnd) = hwnd else {
@@ -2041,10 +2054,14 @@ impl Interaction {
       [geometry.forward.opposite(), geometry.forward].map(Command::Move),
     );
     let window_arrows = joined_labels(Toward::ALL.map(Command::Move));
-    // The arrow into the windows too, where one points at them.
+    // The arrows into the windows too.
     let look_inside = joined_labels(
-      std::iter::once(Command::Space)
-        .chain(geometry.windows.map(Command::Move)),
+      std::iter::once(Command::Space).chain(
+        Toward::ALL
+          .into_iter()
+          .filter(|toward| geometry.enters(*toward))
+          .map(Command::Move),
+      ),
     );
     let send = format!(
       "{} {}",
@@ -2302,10 +2319,21 @@ struct Geometry {
   /// Way its workspaces run, first to last.
   forward: Toward,
 
-  /// Way from the workspaces to the selected one's windows, where those
-  /// show apart from them. `None` where they show on its card, which no
-  /// arrow points into.
-  windows: Option<Toward>,
+  /// Where the selected workspace's windows show.
+  windows: Windows,
+}
+
+/// Where a layout shows the selected workspace's windows, for the arrows
+/// to go in among them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Windows {
+  /// Apart from the workspaces, that way from them: that arrow goes in,
+  /// and the opposite one off their edge goes back out.
+  Apart(Toward),
+
+  /// On the workspace's card: either arrow across the workspaces goes in,
+  /// and one along them off the windows' edge goes on to the next.
+  OnCard,
 }
 
 impl Geometry {
@@ -2318,6 +2346,15 @@ impl Geometry {
       Some(-1)
     } else {
       None
+    }
+  }
+
+  /// Whether an arrow `toward` goes from the selected workspace in among
+  /// its windows.
+  fn enters(self, toward: Toward) -> bool {
+    match self.windows {
+      Windows::Apart(way) => toward == way,
+      Windows::OnCard => self.step(toward).is_none(),
     }
   }
 }
@@ -2335,7 +2372,7 @@ fn geometry(layout: OverviewLayoutMode, sides: Orientation) -> Geometry {
       };
       return Geometry {
         forward,
-        windows: None,
+        windows: Windows::OnCard,
       };
     }
   };
@@ -2347,7 +2384,7 @@ fn geometry(layout: OverviewLayoutMode, sides: Orientation) -> Geometry {
   };
   Geometry {
     forward,
-    windows: Some(windows),
+    windows: Windows::Apart(windows),
   }
 }
 
@@ -3246,8 +3283,8 @@ mod tests {
     }
   }
 
-  /// Side by side, the stack goes along with `←` `→`; `↑` `↓` go to no
-  /// workspace.
+  /// Side by side, the stack goes along with `←` `→`, and `↑` `↓` go in
+  /// among the selected workspace's windows.
   #[test]
   fn a_horizontal_stack_goes_along_with_left_and_right() {
     let mut state = single(&workspaces(), OverviewLayoutMode::Stack);
@@ -3256,12 +3293,62 @@ mod tests {
     assert_eq!(state.selected(), 2);
     press(&mut state, &[Key::Left, Key::Left]);
     assert_eq!(state.selected(), 0);
-    press(&mut state, &[Key::Down, Key::Up]);
-    assert_eq!((state.selected(), state.mode), (0, Mode::Spaces));
+    press(&mut state, &[Key::Up]);
+    assert_eq!((state.selected(), state.mode), (0, Mode::Windows));
+
+    // Off the windows' edge along the stack, on to the next workspace.
+    press(&mut state, &[Key::Right, Key::Right]);
+    assert_eq!((state.selected(), state.mode), (1, Mode::Spaces));
+  }
+
+  /// The stack shows the windows on the cards, so the arrows across it go
+  /// in among them: onto the WM's focus there, or else the first in view.
+  #[test]
+  fn arrows_across_the_stack_go_in_among_the_windows() {
+    let mut workspaces = workspaces();
+    let mut state = single(&workspaces, OverviewLayoutMode::Stack);
+    let press = |state: &mut Interaction, keys: &[Key]| {
+      for key in keys {
+        state.key(*key, &workspaces);
+      }
+      (state.selected(), state.mode, state.selected_window)
+    };
+
+    assert_eq!(
+      press(&mut state, &[Key::Up, Key::Right]),
+      (0, Mode::Windows, Some(11))
+    );
+    assert_eq!(
+      press(&mut state, &[Key::Right]),
+      (0, Mode::Windows, Some(12))
+    );
+
+    state.wm_focus.window = Some(12);
+    assert_eq!(
+      press(&mut state, &[Key::Backspace, Key::Left]),
+      (0, Mode::Windows, Some(12)),
+      "onto the WM's focus"
+    );
+
+    // A strip's first column scrolled out of view is passed over.
+    workspaces[0].windows[1].is_scrolled_off = true;
+    let mut state = single(&workspaces, OverviewLayoutMode::Stack);
+    for key in [Key::Up, Key::Left] {
+      state.key(key, &workspaces);
+    }
+    assert_eq!(state.selected_window, Some(12), "the first in view");
+
+    let look_inside = state
+      .shortcuts()
+      .into_iter()
+      .find(|group| group.title == "Windows")
+      .and_then(|group| group.shortcuts.into_iter().next())
+      .map(|shortcut| shortcut.key);
+    assert_eq!(look_inside.as_deref(), Some("Space\u{2190}\u{2192}"));
   }
 
   #[test]
-  fn the_stack_steps_down_its_column_and_only_space_goes_inside() {
+  fn the_stack_steps_down_its_column_and_sideways_goes_inside() {
     let workspaces = workspaces();
     let mut state = single(&workspaces, OverviewLayoutMode::Stack);
     let mut press = |keys: &[Key]| {
@@ -3274,9 +3361,11 @@ mod tests {
     assert_eq!(press(&[Key::Down]), (2, Mode::Spaces, None));
     assert_eq!(press(&[Key::Up, Key::Up]), (0, Mode::Spaces, None));
 
-    // No arrow points into a card's windows: sideways only bumps.
-    assert_eq!(press(&[Key::Right]), (0, Mode::Spaces, None));
-    assert_eq!(press(&[Key::Left]), (0, Mode::Spaces, None));
+    // Sideways goes in among a card's windows, as `Space` does.
+    assert_eq!(press(&[Key::Right]), (0, Mode::Windows, Some(11)));
+    assert_eq!(press(&[Key::Backspace]), (0, Mode::Spaces, None));
+    assert_eq!(press(&[Key::Left]), (0, Mode::Windows, Some(11)));
+    assert_eq!(press(&[Key::Backspace]), (0, Mode::Spaces, None));
 
     assert_eq!(press(&[Key::Space]), (0, Mode::Windows, Some(11)));
     assert_eq!(press(&[Key::Right]), (0, Mode::Windows, Some(12)));
@@ -3316,19 +3405,27 @@ mod tests {
     for layout in OverviewLayoutMode::ALL {
       let workspaces = workspaces();
       let mut state = single(&workspaces, layout);
-      let across = match layout {
+      // In the stack, across it first goes in among the windows.
+      let (across, mode) = match layout {
         OverviewLayoutMode::Activities | OverviewLayoutMode::Expose => {
-          [Key::Up, Key::Up]
+          ([(Key::Up, Toward::Up), (Key::Up, Toward::Up)], Mode::Spaces)
         }
-        OverviewLayoutMode::Stack => [Key::Left, Key::Right],
+        OverviewLayoutMode::Stack => {
+          state.key(Key::Left, &workspaces);
+          (
+            [(Key::Left, Toward::Left), (Key::Right, Toward::Right)],
+            Mode::Windows,
+          )
+        }
       };
 
-      for (key, toward) in across.into_iter().zip(
-        [[Toward::Up, Toward::Up], [Toward::Left, Toward::Right]]
-          [usize::from(layout == OverviewLayoutMode::Stack)],
-      ) {
+      for (key, toward) in across {
         state.key(key, &workspaces);
-        assert_eq!((state.selected(), state.mode), (1, Mode::Spaces));
+        assert_eq!(
+          (state.selected(), state.mode),
+          (1, mode),
+          "{layout:?}"
+        );
         assert_eq!(state.take_nudge(), Some(toward), "{layout:?}");
       }
     }
@@ -4454,8 +4551,11 @@ mod tests {
     let mut state =
       Interaction::new(&screens, OverviewLayoutMode::Stack, 6.0);
 
-    // Sideways is the next screen, whether browsing or among windows.
+    // Sideways goes in among the windows, then off their edge onto the
+    // next screen.
     press_on(&mut state, &workspaces, &[Key::Down, Key::Up, Key::Right]);
+    assert_eq!((state.active, state.mode), (0, Mode::Windows));
+    press_on(&mut state, &workspaces, &[Key::Right]);
     assert_eq!((state.active, state.selected()), (1, 3));
     assert_eq!(state.mode, Mode::Spaces);
 

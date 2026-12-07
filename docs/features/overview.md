@@ -198,16 +198,18 @@ An arrow goes to what lies that way on screen:
   `↑` goes into the windows; along a column on the left, `↑` `↓` go
   through the workspaces, `→` goes into the windows and `←` off their
   left edge comes back (mirrored on the right).
-- **Stack**: `↑` `↓` go up and down the stack of workspaces. Their
-  windows show on the cards themselves, so no arrow points into them:
-  `Space` goes in. Among the windows, the arrows go to the nearest window
-  that way, and `↑` or `↓` off their edge goes to the workspace above or
-  below. Side by side (`stack.direction: horizontal`), `←` `→` do all
-  this instead, and `↑` `↓` cross to the monitor that way.
+- **Stack**: `↑` `↓` go up and down the stack of workspaces, and `←` `→`
+  go in among the selected one's windows, on its card, as `Space` does.
+  Among the windows, the arrows go to the nearest window that way, `↑`
+  or `↓` off their edge goes to the workspace above or below, and `←` or
+  `→` off it to the monitor that way. Side by side
+  (`stack.direction: horizontal`), they swap: `←` `→` go along the stack
+  and `↑` `↓` go in.
+- Going in, the cursor lands on the window picked there last, else the
+  WM's focused window if it is there, else the first window in view (not
+  a column scrolled out of it).
 - With nothing that way on the monitor, an arrow goes on to the monitor
   that way (see [Monitors](#monitors)), or bumps when there is none.
-  `←` and `→` in the stack therefore never go into a workspace: they
-  cross to the monitor beside this one or bump, both alike.
 
 | Key | Browsing workspaces | Picking a window | Carrying a window |
 | --- | --- | --- | --- |
@@ -292,9 +294,9 @@ around its edges shows which.
 
 - An arrow with nothing that way on a monitor goes on to the nearest
   monitor that way that lines up with it: past either end of its row or
-  stack, across it (e.g. `↑` in the activities, `←` `→` in the stack),
-  or off an edge of the windows that doesn't lead back to the
-  workspaces. Along the row or stack, it lands on the nearer end of the
+  stack, across it (e.g. `↑` in the activities, or `←` `→` in the stack
+  from a workspace with no windows), or off an edge of the windows that
+  doesn't lead back to the workspaces. Along the row or stack, it lands on the nearer end of the
   next monitor's; across it, on the workspace that monitor shows. With no
   monitor that way, it bumps. `Home`, `End` and the wheel stay on the
   monitor.
