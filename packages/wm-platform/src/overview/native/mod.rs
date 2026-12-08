@@ -17,12 +17,16 @@ mod cards;
 mod effects;
 mod ghost;
 mod overlays;
+mod pacing;
+mod scene_badges;
 mod scene_borders;
 mod scenes;
 mod screen;
+mod stats;
 
 use std::{
   cell::RefCell,
+  collections::{HashMap, VecDeque},
   sync::{mpsc, OnceLock},
   thread,
   time::{Duration, Instant},
@@ -39,10 +43,12 @@ use windows::{
     UI::{
       Controls::WM_MOUSELEAVE,
       Input::KeyboardAndMouse::{
-        GetKeyState, ReleaseCapture, SetCapture, TrackMouseEvent,
-        TME_LEAVE, TRACKMOUSEEVENT, VIRTUAL_KEY, VK_0, VK_9, VK_A,
-        VK_BACK, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_F1, VK_HOME,
-        VK_LEFT, VK_OEM_MINUS, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE,
+        GetAsyncKeyState, GetKeyState, ReleaseCapture, SetCapture,
+        TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VIRTUAL_KEY, VK_0,
+        VK_9, VK_A, VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END,
+        VK_ESCAPE, VK_F1, VK_HOME, VK_LCONTROL, VK_LEFT, VK_LMENU,
+        VK_LSHIFT, VK_LWIN, VK_MENU, VK_OEM_MINUS, VK_RCONTROL, VK_RETURN,
+        VK_RIGHT, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT, VK_SPACE,
         VK_TAB, VK_UP, VK_Z,
       },
       WindowsAndMessaging::{
@@ -52,32 +58,38 @@ use windows::{
         WaitMessage, HTCLIENT, HWND_MESSAGE, IDC_ARROW, IDC_HAND,
         IDC_SIZEALL, MSG, PM_REMOVE, SC_KEYMENU, WA_INACTIVE, WHEEL_DELTA,
         WINDOW_EX_STYLE, WINDOW_STYLE, WM_ACTIVATE, WM_APP, WM_CHAR,
-        WM_CLOSE, WM_DESTROY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
-        WM_MBUTTONDOWN, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-        WM_QUIT, WM_SETCURSOR, WM_SYSCOMMAND, WM_SYSKEYDOWN,
-        WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
-        WS_EX_TOPMOST,
+        WM_CLOSE, WM_DESTROY, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN,
+        WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MOUSEHWHEEL, WM_MOUSEMOVE,
+        WM_MOUSEWHEEL, WM_QUIT, WM_SETCURSOR, WM_SYSCOMMAND,
+        WM_SYSKEYDOWN, WM_SYSKEYUP, WS_EX_NOACTIVATE,
+        WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
       },
     },
   },
 };
 
 use self::{
-  effects::Effects, ghost::Ghost, overlays::Overlays,
+  effects::Effects,
+  ghost::Ghost,
+  overlays::Overlays,
+  pacing::{FrameTime, Registration},
+  scene_badges::SceneBadges,
   scene_borders::SceneBorders,
+  stats::MotionStats,
 };
 use crate::{
   dwm_thumbnail::Thumbnail,
   overview::{
     chrome::{picture_rect, CardPicture, SearchControls},
     effects::Entrance,
+    glide::Glide,
     layout::{
       Camera, CardMetrics, CardView, Placement, RectF, Spring, Zoom,
     },
     scene::Scene,
     state::{
-      all_workspaces, Hit, Interaction, Key, ScreenFocus, SearchField,
-      ShortcutGroup,
+      all_workspaces, ExposeKeys, Hit, Interaction, Key, Modifier,
+      Orientation, ScreenFocus, SearchField, ShortcutGroup, WmFocus,
     },
     tab_bars::CardTabBar,
     thumbnails::{Picture, Preview},
@@ -85,8 +97,9 @@ use crate::{
   platform_impl::{self, composition::OverviewBackdrop},
   window_class::{self, mouse_position},
   window_icons, DxgiVsyncWaiter, FrameClock, OverviewAction,
-  OverviewFrame, OverviewInput, OverviewLayoutMode, OverviewScreen,
-  OverviewStyle, OverviewWorkspace, OverviewZoomStyle, Rect,
+  OverviewFrame, OverviewInput, OverviewLayoutMode, OverviewPick,
+  OverviewScreen, OverviewStyle, OverviewWorkspace, OverviewZoomStyle,
+  Rect,
 };
 
 /// Posted with a `Box<Open>` in `WPARAM`.
@@ -226,14 +239,22 @@ impl NativeOverview {
   ///
   /// `frame` is shown first if it scrolled a workspace's strip (e.g. to
   /// bring the picked window into view), so the zoom lands on the columns
-  /// now on screen.
+  /// now on screen. Otherwise only its windows' looks are, so the zoom
+  /// shows the borders where the pick moved them, laid out as before.
   pub fn hide_on(&mut self, frame: OverviewFrame) {
-    let is_scrolled = self.last_frame.as_ref().is_some_and(|last| {
-      is_strip_scrolled(&last.screens, &frame.screens)
+    let shown = self.last_frame.as_ref().map(|last| {
+      if is_strip_scrolled(&last.screens, &frame.screens) {
+        frame
+      } else {
+        let mut restyled = last.clone();
+        restyled.focused_window = frame.focused_window;
+        restyle_windows(&mut restyled.screens, &frame.screens);
+        restyled
+      }
     });
 
-    if is_scrolled {
-      self.update(frame);
+    if let Some(shown) = shown {
+      self.update(shown);
     }
     self.hide();
   }
@@ -270,6 +291,32 @@ impl NativeOverview {
     // `post_boxed`.
     unsafe {
       PostMessageW(HWND(self.hwnd), msg, WPARAM(wparam), LPARAM(0)).is_ok()
+    }
+  }
+}
+
+/// Gives the windows of `screens` the looks they have in `new`: their
+/// opacity, overlays and border, which a change of focus moves.
+fn restyle_windows(
+  screens: &mut [OverviewScreen],
+  new: &[OverviewScreen],
+) {
+  let looks = new
+    .iter()
+    .flat_map(|screen| &screen.workspaces)
+    .flat_map(|workspace| &workspace.windows)
+    .map(|window| (window.hwnd, window))
+    .collect::<HashMap<_, _>>();
+
+  for window in screens
+    .iter_mut()
+    .flat_map(|screen| &mut screen.workspaces)
+    .flat_map(|workspace| &mut workspace.windows)
+  {
+    if let Some(look) = looks.get(&window.hwnd) {
+      window.opacity = look.opacity;
+      window.overlays.clone_from(&look.overlays);
+      window.border = look.border;
     }
   }
 }
@@ -331,6 +378,11 @@ fn run(
   });
   let _ = ready.send(Ok(control.0));
 
+  // Scheduled as the WM's animation thread is, so a busy machine doesn't
+  // hold up its frames. While closed it waits for messages, costing
+  // nothing.
+  let _mmcss = crate::try_set_thread_mmcss();
+
   let mut msg = MSG::default();
   loop {
     // SAFETY: `msg` outlives each call and is only read after a message
@@ -346,16 +398,15 @@ fn run(
     }
 
     let vsync = with_overview(|overview| {
-      overview.tick().then(|| overview.vsync.clone())
+      overview.is_animating = overview.tick();
+      overview.is_animating.then(|| overview.vsync.clone())
     })
     .flatten();
 
     match vsync {
       Some(waiter) => {
         wait_for_frame(waiter.as_ref());
-        with_overview(|overview| {
-          overview.clock.note_vblank(Instant::now());
-        });
+        with_overview(|overview| overview.note_vblank(Instant::now()));
       }
       // SAFETY: No preconditions.
       None => unsafe {
@@ -452,12 +503,27 @@ fn create_screen_window() -> crate::Result<HWND> {
   )
 }
 
+/// A card's picture kept from one open to the next.
+struct KeptCard {
+  name: String,
+  picture: Picture,
+  drawn: CardPicture,
+}
+
+/// Most cards' pictures kept between opens: up to a strip wide each, and
+/// twice over with DWM's copy.
+const MAX_KEPT_CARDS: usize = 12;
+
 /// A workspace's card.
 struct Card {
   cx: Spring,
   cy: Spring,
   scale: Spring,
-  alpha: Spring,
+  alpha: Glide,
+
+  /// How far it has faded in since its thumbnails were registered, which
+  /// an open does for cards but the shown one over its first frames.
+  arrival: Spring,
 
   /// Its size, wider than normal for a wide workspace.
   metrics: CardMetrics,
@@ -474,16 +540,20 @@ struct Card {
 
   /// What `picture` shows, to skip redrawing it unchanged.
   drawn: Option<CardPicture>,
+
+  /// Bumped as icons of its windows arrive, so it and its tab bars
+  /// redraw, and no other card.
+  icons: u64,
 }
 
 impl Card {
-  /// Settles within about `settle_ms` from now on, moving with `bounce`.
+  /// Moves within about `settle_ms` from now on, with `bounce`; it fades
+  /// at the pace it is aimed with.
   fn retune(&mut self, settle_ms: f32, bounce: f32) {
     for spring in [&mut self.cx, &mut self.cy, &mut self.scale] {
       spring.retune(settle_ms);
       spring.set_bounce(bounce);
     }
-    self.alpha.retune(settle_ms);
   }
 
   /// Its pictures, unregistered, for reuse.
@@ -501,7 +571,7 @@ impl Card {
       cx: self.cx.value,
       cy: self.cy.value,
       scale: self.scale.value,
-      opacity: self.alpha.value,
+      opacity: self.alpha.value(),
     }
   }
 }
@@ -511,6 +581,17 @@ struct PlaceContext {
   camera: Camera,
   /// How far the overview is open.
   fade: f32,
+  /// How strongly names and highlights show at that openness.
+  chrome: f32,
+  /// How strongly windows' border and backdrop overlays show.
+  overlays: f32,
+  /// Window whose overlays show in full regardless, zooms included: the
+  /// focused one, which a pick makes the picked one, so its border and
+  /// backdrop ride with it.
+  active: Option<isize>,
+  /// Workspace whose windows' overlays show in full regardless, zooms
+  /// included: the one zoomed out of or into.
+  riding: Option<usize>,
   /// How strongly the overview shows over the desktop as a whole: the
   /// openness while it fades in or out, else fully.
   presence: f32,
@@ -522,11 +603,27 @@ struct PlaceContext {
   entrance: Option<(Entrance, f32)>,
 }
 
+impl PlaceContext {
+  /// How strongly the border and backdrop overlays of window `hwnd`, on
+  /// workspace `index`, show.
+  fn overlays_of(&self, index: usize, hwnd: isize) -> f32 {
+    if self.active == Some(hwnd) || self.riding == Some(index) {
+      1.0
+    } else {
+      self.overlays
+    }
+  }
+}
+
 /// Places card `index`'s thumbnails where its animation has it now.
 fn place_card(card: &mut Card, index: usize, context: &PlaceContext) {
   let PlaceContext {
     camera,
     fade,
+    chrome: _,
+    overlays: _,
+    active: _,
+    riding: _,
     presence,
     view,
     zoom_card,
@@ -554,12 +651,17 @@ fn place_card(card: &mut Card, index: usize, context: &PlaceContext) {
   } else {
     (1.0, placement.opacity)
   };
-  let alpha = alpha * presence;
+  let alpha = alpha * presence * card.arrival.value;
 
   for preview in &mut card.previews {
     let dest = camera.apply(&placement.map(&metrics, &preview.tile.rect));
     if is_visible {
-      preview.place(&dest, view, preview.zoomed_opacity(openness) * alpha);
+      preview.place_faded(
+        &dest,
+        view,
+        preview.zoomed_opacity(openness) * alpha,
+        context.overlays_of(index, preview.hwnd),
+      );
     } else {
       preview.hide();
     }
@@ -641,6 +743,10 @@ struct Screen {
   /// Layout whose thumbnails are registered, if any are.
   registered_for: Option<OverviewLayoutMode>,
 
+  /// What an open left to register after the shown workspace's previews,
+  /// bottom to top, a few steps a frame from its second on.
+  pending_registration: VecDeque<Registration>,
+
   /// The scene window picked to close on, registered above everything
   /// else so it flies home over the windows around it.
   raised: Option<isize>,
@@ -668,6 +774,9 @@ struct Screen {
   /// own.
   scene_borders: SceneBorders,
 
+  /// Titles and app icons on the exposé's windows.
+  scene_badges: SceneBadges,
+
   /// Where the activities show the selected workspace large.
   scene_area: RectF,
 
@@ -684,6 +793,14 @@ struct Screen {
   /// newly selected one's out of its card.
   scene_shown: Option<usize>,
 
+  /// Name of the workspace whose room a search's matches from every
+  /// workspace gather in, while they do (`expose.search_scope: all`).
+  gather_home: Option<String>,
+
+  /// The search's query and matches as last laid out, to move what a
+  /// change to them moves at the search's pace.
+  laid_out_search: (String, Vec<isize>),
+
   /// Whether a pick was sent, after which a workspace shown anew shows in
   /// its scene at once rather than flying out of its card, for the zoom
   /// into it to set off from there.
@@ -691,6 +808,10 @@ struct Screen {
 
   /// Pictures of cards no longer shown, kept for reuse.
   spare: Vec<Picture>,
+
+  /// Cards' pictures as the last open left them, by workspace name, for
+  /// the next open to show again without drawing them anew.
+  kept: Vec<KeptCard>,
 
   /// `None` if their pictures couldn't be created.
   overlays: Option<Overlays>,
@@ -715,6 +836,22 @@ struct Screen {
   spotlight_y: Spring,
   spotlight_alpha: Spring,
 
+  /// How strongly windows' border and backdrop overlays show: not while
+  /// a zoom moves them, fading in once it rests.
+  overlays_alpha: Spring,
+
+  /// Workspace the last zoom zoomed out of or into, whose windows'
+  /// overlays show in full through it and after, while the others fade
+  /// in.
+  zoomed: Option<usize>,
+
+  /// How strongly its own drawing (the search, highlights, names) shows
+  /// once a pick is sent: it goes at once, not over the zoom into it.
+  dismiss: Spring,
+
+  /// Card a sent pick lands on, while the WM carries it out.
+  picked_card: Option<usize>,
+
   /// The sheet of keyboard shortcuts, what it lists while open, and how
   /// far it is faded in.
   sheet: Option<Picture>,
@@ -730,6 +867,12 @@ struct Screen {
   /// in view.
   pan: Option<(usize, f32)>,
 
+  /// How far the stack is scrolled past the selected workspace, toward
+  /// the next for a positive one, in workspaces; and when the wheel last
+  /// turned, to settle once it rests.
+  scroll: f32,
+  scrolled_at: Option<Instant>,
+
   /// Where the shown workspace's windows show once settled, first to
   /// last, for the arrows to go between them.
   nav: Vec<(isize, RectF)>,
@@ -738,11 +881,22 @@ struct Screen {
   /// while it runs.
   zoom: Option<(Zoom, Instant)>,
 
+  /// When the frame being drawn shows.
+  frame_time: FrameTime,
+
   /// Whether something changed that the next tick has to place.
   is_dirty: bool,
 
   /// Whether a highlight was still gliding when last placed.
   is_gliding: bool,
+
+  /// Its cards drawn plainly, as from opening until the zoom lands:
+  /// drawing them in full would hold up the zoom's first frame.
+  plain_cards: bool,
+
+  /// Whether cards are left to draw in full, a few a frame, so the
+  /// frame the zoom lands on isn't held up drawing them all.
+  cards_behind: bool,
 
   is_tracking_leave: bool,
 
@@ -816,6 +970,16 @@ struct Overview {
 
   last_tick: Instant,
 
+  /// When the overview started opening, until its first frame shows.
+  first_frame: Option<Instant>,
+
+  /// Timing of the open or close under way, while `GLAZEWM_PERF` is set.
+  motion: Option<MotionStats>,
+
+  /// Whether the last tick left something moving, so the next is meant
+  /// to come a frame later.
+  is_animating: bool,
+
   /// Set once a pick or cancel is sent, after which input is ignored
   /// until the WM closes the overview.
   is_done: bool,
@@ -824,6 +988,9 @@ struct Overview {
   /// carried it out: until then, where its windows land isn't known, e.g.
   /// while a strip scrolls the picked window into view.
   pending_pick: Option<(OverviewAction, Instant)>,
+
+  /// What is picked as last told to the WM, whose keybindings act on it.
+  sent_pick: Option<OverviewPick>,
 
   /// Paces animation frames to the focused monitor.
   vsync: Option<DxgiVsyncWaiter>,
@@ -852,8 +1019,12 @@ impl Overview {
       closing: Vec::new(),
       open_cursor: (0, 0),
       last_tick: Instant::now(),
+      first_frame: None,
+      motion: None,
+      is_animating: false,
       is_done: false,
       pending_pick: None,
+      sent_pick: None,
       vsync: None,
       clock: FrameClock::new(FrameClock::DEFAULT_PERIOD),
     }
@@ -867,6 +1038,7 @@ impl Overview {
     layout: OverviewLayoutMode,
   ) {
     tracing::debug!("Overview opening, session {session}.");
+    let opening = Instant::now();
     self.close();
     self.session = session;
     self.is_done = false;
@@ -888,6 +1060,13 @@ impl Overview {
       .interaction
       .digit_workspaces
       .clone_from(&frame.digit_workspaces);
+    self.interaction.orientation = Orientation::of(&frame.style);
+    self.interaction.expose_keys = ExposeKeys::of(&frame.style);
+    self.interaction.opened_on(WmFocus::of(&frame));
+    // E.g. the `Alt` of an `Alt` + `W` that opened it.
+    self.interaction.opened_holding(held_modifier());
+    // The WM's keybindings act on its focus until something is picked.
+    self.sent_pick = self.interaction.pick(&self.workspaces);
 
     if let Err(err) = self.ensure_screens(frame.screens.len()) {
       tracing::warn!("Failed to open the overview: {err}");
@@ -899,7 +1078,7 @@ impl Overview {
     window_icons::forget_closed();
 
     let animate = frame.style.open_duration_ms > 0
-      && frame.style.zoom_style != OverviewZoomStyle::None;
+      && frame.style.zoom_style_of(layout).0 != OverviewZoomStyle::None;
     for (index, screen) in self.screens.iter_mut().enumerate() {
       let focus = self.interaction.focus(index, &self.workspaces);
       screen.open(
@@ -946,6 +1125,33 @@ impl Overview {
           Duration::from_micros(waiter.frame_period_us())
         }),
     );
+
+    // Timed from here rather than from each screen's `open`, so setting
+    // every screen up doesn't eat into the zoom: its first frame shows
+    // it barely open, on every monitor alike.
+    let started = Instant::now();
+    for screen in &mut self.screens {
+      screen.start_clocks(started);
+    }
+    self.last_tick = started;
+    self.is_animating = false;
+    tracing::debug!(
+      "Overview set up in {:.1} ms.",
+      started.saturating_duration_since(opening).as_secs_f64() * 1000.0
+    );
+    self.first_frame = Some(opening);
+    self.start_motion("open", opening);
+  }
+
+  /// Starts timing a motion from `at`, if profiling, logging the one
+  /// before if it hadn't ended.
+  fn start_motion(&mut self, label: &'static str, at: Instant) {
+    if let Some(motion) = self.motion.take() {
+      tracing::info!(target: crate::perf::LOG_TARGET, "{}", motion.summary());
+    }
+    if crate::perf::is_enabled() {
+      self.motion = Some(MotionStats::new(label, at, self.clock.period()));
+    }
   }
 
   /// Shows a new `frame` in the open overview, keeping the selection.
@@ -966,6 +1172,9 @@ impl Overview {
       .interaction
       .digit_workspaces
       .clone_from(&frame.digit_workspaces);
+    self.interaction.orientation = Orientation::of(&frame.style);
+    self.interaction.expose_keys = ExposeKeys::of(&frame.style);
+    self.interaction.wm_focus = WmFocus::of(&frame);
 
     let mut old_screens = std::mem::take(&mut self.screens);
     for screen in &frame.screens {
@@ -1006,6 +1215,7 @@ impl Overview {
     self.frame = Some(frame);
     self.after_layout();
     self.puff_closed();
+    self.sync_pick();
   }
 
   /// Remembers where window `hwnd`, asked to close, shows now, to puff it
@@ -1146,9 +1356,14 @@ impl Overview {
       .workspaces
       .iter()
       .find_map(|workspace| workspace.window(ghost.hwnd))
-      .map(|window| window.title.clone());
+      .map(crate::OverviewWindow::display_title);
     if let (Some(title), Some(style)) = (title, screen.style()) {
-      ghost.draw(&title, screen.metrics.scale_factor, style);
+      ghost.draw(
+        &title,
+        screen.metrics.scale_factor,
+        style,
+        screen.notify,
+      );
     }
   }
 
@@ -1235,10 +1450,14 @@ impl Overview {
   /// pick, the overview stays up until the WM hides it once focus has
   /// moved on.
   fn start_closing(&mut self, action: &OverviewAction) {
+    self.start_motion("close", Instant::now());
     let duration = self
       .frame
       .as_ref()
-      .filter(|frame| frame.style.zoom_style != OverviewZoomStyle::None)
+      .filter(|frame| {
+        frame.style.zoom_style_of(self.interaction.layout).0
+          != OverviewZoomStyle::None
+      })
       .map_or(0, |frame| frame.style.close_duration_ms);
     let cards = (0..self.screens.len())
       .map(|index| self.closing_card(index, action))
@@ -1312,9 +1531,43 @@ impl Overview {
     }
   }
 
+  /// Records a wake-up for a vblank at `wake`, the first after an open
+  /// being when its first frame shows.
+  fn note_vblank(&mut self, wake: Instant) {
+    self.clock.note_vblank(wake);
+    if let Some(motion) = &mut self.motion {
+      motion.shown(wake);
+    }
+    if let Some(opening) = self.first_frame.take() {
+      tracing::debug!(
+        "Overview's first frame shown {:.1} ms after the open.",
+        wake.saturating_duration_since(opening).as_secs_f64() * 1000.0
+      );
+    }
+  }
+
+  /// Steps animations and places everything, timing it while an open or
+  /// close is. Returns whether anything is still moving.
+  fn tick(&mut self) -> bool {
+    let started = Instant::now();
+    let was_animating = self.is_animating;
+    let since_last = started.saturating_duration_since(self.last_tick);
+    let is_moving = self.step_frame();
+
+    if let Some(motion) = &mut self.motion {
+      motion.frame(started.elapsed(), was_animating.then_some(since_last));
+    }
+    if !is_moving {
+      if let Some(motion) = self.motion.take() {
+        tracing::info!(target: crate::perf::LOG_TARGET, "{}", motion.summary());
+      }
+    }
+    is_moving
+  }
+
   /// Steps animations and places everything. Returns whether anything is
   /// still moving.
-  fn tick(&mut self) -> bool {
+  fn step_frame(&mut self) -> bool {
     if self.frame.is_none() {
       return false;
     }
@@ -1323,10 +1576,16 @@ impl Overview {
     // after input.
     let now = Instant::now();
     let now = self.clock.vblank_at(now).unwrap_or(now);
-    let dt = now
-      .saturating_duration_since(self.last_tick)
-      .as_secs_f32()
-      .min(1.0 / 30.0);
+    let since_last = now.saturating_duration_since(self.last_tick);
+    // Only between frames of an animation: a tick on input after a pause
+    // comes as late as the pause is long.
+    if self.is_animating && since_last > self.clock.period().mul_f32(1.5) {
+      tracing::debug!(
+        "Overview missed a frame: {:.1} ms since the last.",
+        since_last.as_secs_f64() * 1000.0
+      );
+    }
+    let dt = since_last.as_secs_f32().min(1.0 / 30.0);
     self.last_tick = self.last_tick.max(now);
 
     // The WM hasn't carried out the pick in time: zoom anyway, so the
@@ -1343,7 +1602,7 @@ impl Overview {
     let was_closing = self.is_closing();
     let mut is_moving = self.pending_pick.is_some();
     for screen in &mut self.screens {
-      is_moving |= screen.tick(dt);
+      is_moving |= screen.tick(dt, now);
     }
 
     if was_closing
@@ -1458,8 +1717,11 @@ impl Overview {
             "Overview picked {action:?}; waiting for the WM."
           );
           self.pending_pick = Some((action.clone(), Instant::now()));
-          for screen in &mut self.screens {
-            screen.is_picked = true;
+          let cards = (0..self.screens.len())
+            .map(|index| self.closing_card(index, &action))
+            .collect::<Vec<_>>();
+          for (screen, card) in self.screens.iter_mut().zip(cards) {
+            screen.commit_pick(card);
           }
         }
       }
@@ -1477,6 +1739,7 @@ impl Overview {
       }
     }
     self.after_layout();
+    self.sync_pick();
   }
 
   fn send(&self, action: OverviewAction) {
@@ -1485,8 +1748,71 @@ impl Overview {
     }
   }
 
+  /// Tells the WM what is picked, if that changed: e.g. a window gone
+  /// to, or a workspace whose window went away.
+  fn sync_pick(&mut self) {
+    let pick = self.interaction.pick(&self.workspaces);
+    if pick != self.sent_pick {
+      self.send(OverviewAction::Pick(pick.clone()));
+      self.sent_pick = pick;
+    }
+  }
+
   fn on_key(&mut self, key: Key) {
     let action = self.interaction.key(key, &self.workspaces);
+    self.after_input(action);
+  }
+
+  /// Handles key message `msg` for virtual key `wparam`. `None` leaves
+  /// it its default handling.
+  ///
+  /// Modifiers alone drive hints, peeking, and picking on letting go of
+  /// the one that opened the overview; `Win` keeps its default handling.
+  /// A key pressed with `Alt` held types nothing: those that aren't the
+  /// overview's keep their default handling too, e.g. `Alt` + `F4`.
+  fn on_key_message(
+    &mut self,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+  ) -> Option<LRESULT> {
+    #[allow(clippy::cast_possible_truncation)]
+    let vk = VIRTUAL_KEY(wparam.0 as u16);
+    let is_down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
+
+    if let Some(modifier) = to_modifier(vk) {
+      // Bit 30 of `lparam` is set on a key down that repeats one held.
+      let is_fresh = is_down && lparam.0 & (1 << 30) == 0;
+      self.on_modifier(modifier, is_down, is_fresh);
+      return (modifier != Modifier::Win).then_some(LRESULT(0));
+    }
+    if !is_down {
+      return None;
+    }
+
+    let key = if msg == WM_KEYDOWN {
+      to_key(vk, is_shifted(), is_ctrl_held())
+    } else {
+      Some(to_alt_key(vk, is_shifted())?)
+    };
+    if let Some(key) = key {
+      self.on_key(key);
+    }
+    Some(LRESULT(0))
+  }
+
+  fn on_modifier(
+    &mut self,
+    modifier: Modifier,
+    is_down: bool,
+    is_fresh: bool,
+  ) {
+    let action = self.interaction.modifier(
+      modifier,
+      is_down,
+      is_fresh,
+      &self.workspaces,
+    );
     self.after_input(action);
   }
 
@@ -1497,7 +1823,8 @@ impl Overview {
 
   fn on_toggle(&mut self, layout: OverviewLayoutMode) {
     if self.interaction.layout == layout {
-      self.after_input(Some(OverviewAction::Cancel));
+      let cancel = self.interaction.cancel(&self.workspaces);
+      self.after_input(Some(cancel));
     } else {
       self.interaction.layout = layout;
       self.after_input(None);
@@ -1633,14 +1960,46 @@ impl Overview {
     self.after_input(action);
   }
 
-  /// Steps through the workspaces of the screen at screen point `point`.
+  /// Goes through the workspaces of the screen at screen point `point`
+  /// by `delta` wheel units: scrolling the stack, a notch
+  /// (`WHEEL_DELTA`) of them a workspace, so a touchpad glides it; in the
+  /// other layouts, a workspace a turn.
   #[allow(clippy::cast_precision_loss)]
-  fn on_wheel(&mut self, (x, y): (i32, i32), is_down: bool) {
+  fn on_wheel(&mut self, (x, y): (i32, i32), delta: f32) {
     if let Some((screen, _)) = self.locate((x as f32, y as f32)) {
       self.interaction.activate(screen);
     }
 
-    self.interaction.wheel(is_down, &self.workspaces);
+    let active = self.interaction.active;
+    let Some(screen) = self
+      .screens
+      .get_mut(active)
+      .filter(|screen| screen.scrolls_smoothly())
+    else {
+      self.interaction.wheel(delta < 0.0, &self.workspaces);
+      self.after_input(None);
+      return;
+    };
+
+    // Turned down, toward the next workspace.
+    let mut step = screen.scroll_by(-delta / WHEEL_DELTA as f32);
+    while let Some(is_down) = step {
+      let selected =
+        |interaction: &Interaction, workspaces: &[OverviewWorkspace]| {
+          interaction.focus(active, workspaces).selected
+        };
+      let before = selected(&self.interaction, &self.workspaces);
+      self.interaction.wheel(is_down, &self.workspaces);
+      let is_selected =
+        selected(&self.interaction, &self.workspaces) != before;
+      self.after_input(None);
+
+      let Some(screen) = self.screens.get_mut(active) else {
+        break;
+      };
+      screen.scrolled_onto(is_down, is_selected);
+      step = screen.scroll_step().filter(|_| is_selected);
+    }
     self.after_input(None);
   }
 
@@ -1760,9 +2119,10 @@ impl Overview {
       }
       WM_HIDE_OVERVIEW => self.on_hide(),
       WM_ICON_READY => {
+        // Posted with the window whose icon arrived.
+        let window = wparam.0.cast_signed();
         for screen in &mut self.screens {
-          screen.icons += 1;
-          screen.refresh_pictures(false);
+          screen.icon_ready(window);
         }
       }
       WM_ACTIVATE => {
@@ -1774,21 +2134,8 @@ impl Overview {
       // would otherwise enter menu mode, swallowing the next key
       // press.
       WM_SYSCOMMAND if (wparam.0 & 0xfff0) == SC_KEYMENU as usize => {}
-      WM_KEYDOWN if is_open => {
-        #[allow(clippy::cast_possible_truncation)]
-        if let Some(key) =
-          to_key(VIRTUAL_KEY(wparam.0 as u16), is_shifted())
-        {
-          self.on_key(key);
-        }
-      }
-      // A key pressed with `Alt` held, which types nothing. Those that
-      // aren't the overview's keep their default handling, e.g.
-      // `Alt` + `F4`.
-      WM_SYSKEYDOWN if is_open => {
-        #[allow(clippy::cast_possible_truncation)]
-        let key = to_alt_key(VIRTUAL_KEY(wparam.0 as u16), is_shifted())?;
-        self.on_key(key);
+      WM_KEYDOWN | WM_SYSKEYDOWN | WM_KEYUP | WM_SYSKEYUP if is_open => {
+        return self.on_key_message(msg, wparam, lparam);
       }
       WM_CHAR if is_open => {
         let text = u32::try_from(wparam.0).ok().and_then(char::from_u32);
@@ -1832,7 +2179,7 @@ impl Overview {
         match (msg == WM_MOUSEHWHEEL, is_shifted) {
           (true, _) => self.on_pan(position, f32::from(delta)),
           (false, true) => self.on_pan(position, -f32::from(delta)),
-          (false, false) => self.on_wheel(position, delta < 0),
+          (false, false) => self.on_wheel(position, f32::from(delta)),
         }
       }
       WM_SETCURSOR if u32::try_from(lparam.0 & 0xffff) == Ok(HTCLIENT) => {
@@ -1851,16 +2198,67 @@ impl Overview {
   }
 }
 
+/// The modifier `key` is, if it is one.
+fn to_modifier(key: VIRTUAL_KEY) -> Option<Modifier> {
+  match key {
+    VK_MENU | VK_LMENU | VK_RMENU => Some(Modifier::Alt),
+    VK_CONTROL | VK_LCONTROL | VK_RCONTROL => Some(Modifier::Ctrl),
+    VK_SHIFT | VK_LSHIFT | VK_RSHIFT => Some(Modifier::Shift),
+    VK_LWIN | VK_RWIN => Some(Modifier::Win),
+    _ => None,
+  }
+}
+
+/// Whether `modifier` is held down now, wherever the keyboard focus is.
+fn is_held(modifier: Modifier) -> bool {
+  let keys: &[VIRTUAL_KEY] = match modifier {
+    Modifier::Alt => &[VK_MENU],
+    Modifier::Ctrl => &[VK_CONTROL],
+    Modifier::Shift => &[VK_SHIFT],
+    Modifier::Win => &[VK_LWIN, VK_RWIN],
+  };
+  keys.iter().any(|key| {
+    // SAFETY: No preconditions.
+    unsafe { GetAsyncKeyState(i32::from(key.0)) < 0 }
+  })
+}
+
+/// The modifier held now, `Alt` first, as the keybinding that opened the
+/// overview would still hold it.
+fn held_modifier() -> Option<Modifier> {
+  [
+    Modifier::Alt,
+    Modifier::Ctrl,
+    Modifier::Win,
+    Modifier::Shift,
+  ]
+  .into_iter()
+  .find(|modifier| is_held(*modifier))
+}
+
 /// Whether a `Shift` key is held, as of the message being handled.
 fn is_shifted() -> bool {
   // SAFETY: No preconditions.
   unsafe { GetKeyState(i32::from(VK_SHIFT.0)) < 0 }
 }
 
+/// Whether a `Ctrl` key is held, as of the message being handled.
+fn is_ctrl_held() -> bool {
+  // SAFETY: No preconditions.
+  unsafe { GetKeyState(i32::from(VK_CONTROL.0)) < 0 }
+}
+
 /// The overview's key for a key press that types nothing, if it acts on
 /// it. Typed characters arrive as `WM_CHAR` instead.
-fn to_key(key: VIRTUAL_KEY, is_shifted: bool) -> Option<Key> {
+fn to_key(
+  key: VIRTUAL_KEY,
+  is_shifted: bool,
+  is_ctrl: bool,
+) -> Option<Key> {
   match key {
+    VK_BACK if is_ctrl => Some(Key::CtrlBackspace),
+    VK_LEFT if is_shifted => Some(Key::ShiftLeft),
+    VK_RIGHT if is_shifted => Some(Key::ShiftRight),
     VK_LEFT => Some(Key::Left),
     VK_RIGHT => Some(Key::Right),
     VK_UP => Some(Key::Up),
@@ -1898,7 +2296,7 @@ fn to_alt_key(key: VIRTUAL_KEY, is_shifted: bool) -> Option<Key> {
   match chord {
     Some(chord) if is_shifted => Some(Key::AltShift(chord)),
     Some(chord) => Some(Key::Alt(chord)),
-    None => to_key(key, is_shifted),
+    None => to_key(key, is_shifted, false),
   }
 }
 
@@ -1982,23 +2380,29 @@ unsafe extern "system" fn screen_proc(
 #[cfg(test)]
 mod tests {
   use windows::Win32::UI::Input::KeyboardAndMouse::{
-    VK_1, VK_DELETE, VK_F4, VK_H, VK_LEFT, VK_MENU, VK_OEM_MINUS, VK_TAB,
+    VK_1, VK_BACK, VK_DELETE, VK_F4, VK_H, VK_LEFT, VK_MENU, VK_OEM_MINUS,
+    VK_TAB,
   };
 
-  use super::{is_strip_scrolled, to_alt_key, to_key};
+  use super::{is_strip_scrolled, restyle_windows, to_alt_key, to_key};
   use crate::{
-    overview::state::Key, OverviewScreen, OverviewWorkspace, Rect,
+    overview::state::Key, OverviewOnScreen, OverviewOverlay,
+    OverviewOverlayKind, OverviewScreen, OverviewWindow,
+    OverviewWorkspace, Rect,
   };
 
   #[test]
   fn keys_that_type_are_left_to_their_characters() {
-    assert_eq!(to_key(VK_H, false), None);
-    assert_eq!(to_key(VK_1, false), None);
-    assert_eq!(to_key(VK_OEM_MINUS, false), None);
+    assert_eq!(to_key(VK_H, false, false), None);
+    assert_eq!(to_key(VK_1, false, false), None);
+    assert_eq!(to_key(VK_OEM_MINUS, false, false), None);
 
-    assert_eq!(to_key(VK_DELETE, false), Some(Key::Delete));
-    assert_eq!(to_key(VK_TAB, false), Some(Key::Tab));
-    assert_eq!(to_key(VK_TAB, true), Some(Key::BackTab));
+    assert_eq!(to_key(VK_DELETE, false, false), Some(Key::Delete));
+    assert_eq!(to_key(VK_TAB, false, false), Some(Key::Tab));
+    assert_eq!(to_key(VK_TAB, true, false), Some(Key::BackTab));
+
+    assert_eq!(to_key(VK_BACK, false, false), Some(Key::Backspace));
+    assert_eq!(to_key(VK_BACK, false, true), Some(Key::CtrlBackspace));
   }
 
   #[test]
@@ -2062,5 +2466,59 @@ mod tests {
     let elsewhere =
       [old[0].clone(), screen(2, vec![workspace("2", strip(1920))])];
     assert!(!is_strip_scrolled(&old, &elsewhere));
+  }
+
+  fn window(hwnd: isize, x: i32, border: Option<isize>) -> OverviewWindow {
+    OverviewWindow {
+      hwnd,
+      title: String::new(),
+      process_name: String::new(),
+      rect: Rect::from_xy(x, 0, 960, 1040),
+      is_tiling: true,
+      is_minimized: false,
+      is_hidden_tab: false,
+      on_screen: OverviewOnScreen::Whole,
+      opacity: if border.is_some() { 255 } else { 200 },
+      overlays: border
+        .map(|hwnd| OverviewOverlay {
+          hwnd,
+          kind: OverviewOverlayKind::Border,
+          outset: [2; 4],
+          is_shown: true,
+        })
+        .into_iter()
+        .collect(),
+      border: None,
+    }
+  }
+
+  #[test]
+  fn restyling_takes_the_new_looks_and_keeps_the_layout() {
+    let area = Rect::from_xy(0, 0, 1920, 1040);
+    let with = |windows| OverviewWorkspace {
+      windows,
+      ..workspace("1", area.clone())
+    };
+    let mut shown = [screen(
+      1,
+      vec![with(vec![window(1, 0, Some(11)), window(2, 960, None)])],
+    )];
+
+    // Focus moved from window 1 to window 2, which the WM also moved, and
+    // a window came.
+    let picked = [screen(
+      1,
+      vec![with(vec![
+        window(1, 0, None),
+        window(2, 480, Some(12)),
+        window(3, 1440, None),
+      ])],
+    )];
+    restyle_windows(&mut shown, &picked);
+
+    let windows = &shown[0].workspaces[0].windows;
+    assert_eq!(windows.len(), 2, "no window comes mid-zoom");
+    assert_eq!(windows[0], window(1, 0, None));
+    assert_eq!(windows[1], window(2, 960, Some(12)), "laid out as before");
   }
 }

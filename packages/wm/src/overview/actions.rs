@@ -1,14 +1,18 @@
 //! Carrying out what is picked in the overview.
 
 use anyhow::Context;
-use wm_common::{InvokeCommand, InvokeFocusCommand, InvokeMoveCommand};
-use wm_platform::OverviewAction;
+use wm_common::{
+  InvokeCommand, InvokeFocusCommand, InvokeMoveCommand, WindowState,
+};
+use wm_platform::{OverviewAction, OverviewPick};
 
 use crate::{
   commands::{
     general::platform_sync,
+    window::update_window_state,
     workspace::{activate_workspace, summon_special_workspace},
   },
+  models::WindowContainer,
   traits::{CommonGetters, WindowGetters},
   user_config::UserConfig,
   wm::WindowManager,
@@ -39,6 +43,15 @@ impl WindowManager {
     if state.overview.open_session() != Some(session) {
       return Ok(());
     }
+
+    // Kept for the next keybinding; it changes as the cursor moves.
+    let action = match action {
+      OverviewAction::Pick(pick) => {
+        state.overview.pick = pick;
+        return Ok(());
+      }
+      action => action,
+    };
     tracing::debug!("Carrying out overview action {action:?}.");
 
     let focused_workspace = state
@@ -58,22 +71,14 @@ impl WindowManager {
           return platform_sync(state, config);
         };
 
-        let workspace = window.workspace().map(|w| w.config().name);
-        let mut commands = Vec::new();
-
-        // A window-level focus doesn't switch the displayed workspace
-        // on its own.
-        if let Some(name) =
-          workspace.filter(|name| Some(name) != focused_workspace.as_ref())
-        {
-          prepare_target(state, config, &name, monitor, true)?;
-          commands.push(focus_workspace_command(name));
-        }
-
-        commands.push(InvokeCommand::Focus(InvokeFocusCommand {
-          container_id: Some(window.id()),
-          ..Default::default()
-        }));
+        let window = restore_if_minimized(window, state, config)?;
+        let commands = focus_window_commands(
+          &window,
+          monitor,
+          focused_workspace.as_deref(),
+          state,
+          config,
+        )?;
 
         // The overview was the transition; the switch behind it is
         // instant.
@@ -138,7 +143,7 @@ impl WindowManager {
         state.overview.close();
         return platform_sync(state, config);
       }
-      OverviewAction::Hidden => return Ok(()),
+      OverviewAction::Hidden | OverviewAction::Pick(_) => return Ok(()),
     };
 
     self.process_commands(&commands, subject, config)?;
@@ -154,6 +159,85 @@ impl WindowManager {
       None => Ok(()),
     }
   }
+
+  /// Focuses what is picked in the open overview, for a keybinding of the
+  /// WM's to act on: the picked window, or the browsed workspace's focus.
+  pub fn focus_overview_pick(
+    &mut self,
+    config: &mut UserConfig,
+  ) -> anyhow::Result<()> {
+    let state = &mut self.state;
+    let Some(pick) = state.overview.pick.clone() else {
+      return Ok(());
+    };
+
+    let focused = state.focused_container();
+    let focused_workspace = focused
+      .as_ref()
+      .and_then(CommonGetters::workspace)
+      .map(|workspace| workspace.config().name);
+
+    let commands = match pick {
+      OverviewPick::Window { hwnd, monitor } => {
+        let window = window_of(state, hwnd).filter(|window| {
+          focused
+            .as_ref()
+            .is_none_or(|focused| focused.id() != window.id())
+        });
+        let Some(window) = window else {
+          return Ok(());
+        };
+
+        focus_window_commands(
+          &window,
+          monitor,
+          focused_workspace.as_deref(),
+          state,
+          config,
+        )?
+      }
+      OverviewPick::Workspace { name, monitor } => {
+        if Some(&name) == focused_workspace.as_ref()
+          || state.workspace_by_name(&name).is_none()
+        {
+          return Ok(());
+        }
+
+        prepare_target(state, config, &name, monitor, true)?;
+        vec![focus_workspace_command(name)]
+      }
+    };
+
+    self.process_commands(&commands, None, config).map(|_| ())
+  }
+}
+
+/// Commands focusing `window`, picked on the screen of monitor `monitor`:
+/// switching to its workspace first unless that is `focused_workspace`,
+/// since a window-level focus doesn't switch the displayed workspace on
+/// its own.
+fn focus_window_commands(
+  window: &WindowContainer,
+  monitor: u128,
+  focused_workspace: Option<&str>,
+  state: &mut WmState,
+  config: &UserConfig,
+) -> anyhow::Result<Vec<InvokeCommand>> {
+  let workspace = window.workspace().map(|w| w.config().name);
+  let mut commands = Vec::new();
+
+  if let Some(name) =
+    workspace.filter(|name| Some(name.as_str()) != focused_workspace)
+  {
+    prepare_target(state, config, &name, monitor, true)?;
+    commands.push(focus_workspace_command(name));
+  }
+
+  commands.push(InvokeCommand::Focus(InvokeFocusCommand {
+    container_id: Some(window.id()),
+    ..Default::default()
+  }));
+  Ok(commands)
 }
 
 /// Readies workspace `name` for a pick made on the screen of monitor
@@ -199,15 +283,18 @@ fn prepare_target(
 fn window_by_handle(
   state: &WmState,
   action: &OverviewAction,
-) -> Option<crate::models::WindowContainer> {
-  let hwnd = match action {
+) -> Option<WindowContainer> {
+  match action {
     OverviewAction::FocusWindow { hwnd, .. }
     | OverviewAction::CloseWindow(hwnd)
     | OverviewAction::MoveWindow { hwnd, .. }
-    | OverviewAction::PlaceWindow { hwnd, .. } => *hwnd,
-    _ => return None,
-  };
+    | OverviewAction::PlaceWindow { hwnd, .. } => window_of(state, *hwnd),
+    _ => None,
+  }
+}
 
+/// The managed window with handle `hwnd`, if any.
+fn window_of(state: &WmState, hwnd: isize) -> Option<WindowContainer> {
   state
     .windows()
     .into_iter()
@@ -216,6 +303,21 @@ fn window_by_handle(
 
 /// `focus --workspace <name>`, for a workspace readied by
 /// `prepare_target`; the special workspace too, which it has summoned.
+/// Brings a picked minimized window back, as `toggle-minimized` does:
+/// focusing it alone leaves it minimized. Others are returned as they are.
+fn restore_if_minimized(
+  window: WindowContainer,
+  state: &mut WmState,
+  config: &UserConfig,
+) -> anyhow::Result<WindowContainer> {
+  if window.state() != WindowState::Minimized {
+    return Ok(window);
+  }
+
+  let restored = window.toggled_state(WindowState::Minimized, config);
+  update_window_state(window, restored, state, config)
+}
+
 fn focus_workspace_command(name: String) -> InvokeCommand {
   InvokeCommand::Focus(InvokeFocusCommand {
     workspace: Some(name),
@@ -316,6 +418,40 @@ mod tests {
       .workspace_by_name(name)?
       .monitor()
       .map(|monitor| monitor.id().as_u128())
+  }
+
+  #[test]
+  fn a_picked_minimized_window_is_restored_and_others_are_left_alone() {
+    use wm_common::WindowState;
+
+    use super::restore_if_minimized;
+    use crate::{
+      models::{Monitor, NonTilingWindow},
+      traits::WindowGetters,
+    };
+
+    let config = mock_config_with(|_| {});
+    let minimized =
+      NonTilingWindow::mock().state(WindowState::Minimized).call();
+    let floating = NonTilingWindow::mock().call();
+    let workspace = Workspace::mock()
+      .name("1".to_string())
+      .non_tiling_windows(vec![minimized.clone(), floating.clone()])
+      .call();
+    let mut state = crate::wm_state::WmState::mock(vec![Monitor::mock()
+      .workspaces(vec![workspace])
+      .call()]);
+
+    let restored =
+      restore_if_minimized(minimized.clone().into(), &mut state, &config)
+        .unwrap();
+    assert_ne!(restored.state(), WindowState::Minimized);
+    assert_eq!(restored.id(), minimized.id());
+
+    let untouched =
+      restore_if_minimized(floating.clone().into(), &mut state, &config)
+        .unwrap();
+    assert_eq!(untouched.state(), floating.state());
   }
 
   #[test]

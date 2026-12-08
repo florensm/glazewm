@@ -54,9 +54,9 @@ use windows::{
       CompositionPropertySet, CompositionRadialGradientBrush,
       CompositionRoundedRectangleGeometry, CompositionSpriteShape,
       CompositionSurfaceBrush, Compositor, ContainerVisual,
-      Desktop::DesktopWindowTarget, DropShadow, InsetClip,
-      KeyFrameAnimation, LayerVisual, ScalarKeyFrameAnimation,
-      ShapeVisual, SpriteVisual, Vector2KeyFrameAnimation,
+      Desktop::DesktopWindowTarget, InsetClip, KeyFrameAnimation,
+      ScalarKeyFrameAnimation, ShapeVisual, SpriteVisual,
+      Vector2KeyFrameAnimation,
     },
   },
 };
@@ -973,24 +973,30 @@ pub(crate) struct BorderVisual {
   ring: Cell<Ring>,
 }
 
-/// A border's glow: four corner and four edge sprites around the ring,
-/// painted by three gradients holding its fade, so the glow costs the same
+/// A fade out from around a rounded rectangle: four corner and four edge
+/// sprites, painted by three gradients holding it, so it costs the same
 /// at any reach and a resize only moves and sizes the sprites.
 ///
 /// One brush serves both sprites of each kind of edge, and one all four
 /// corners: each sprite is laid out as its kind's top or left one, the
 /// rest mirrored onto their sides by a negative scale (see
-/// [`glow_pieces`]).
-struct Glow {
+/// [`fade_pieces`]).
+struct Fade {
   container: ContainerVisual,
-  /// In [`glow_pieces`]' order.
+  /// In [`fade_pieces`]' order.
   pieces: [SpriteVisual; 8],
   /// Centered on the corner's arc, so the fade rounds the corner.
   corners: GlowGradient,
-  /// From the ring's top edge up, for the top and bottom edges.
+  /// From the rectangle's top edge up, for the top and bottom edges.
   rows: GlowGradient,
-  /// From the ring's left edge to the left, for the left and right edges.
+  /// From the rectangle's left edge to the left, for the left and right
+  /// edges.
   columns: GlowGradient,
+}
+
+/// A border's glow around its ring.
+struct Glow {
+  fade: Fade,
   /// The ring's color the glow was last colored in.
   color: Cell<crate::Color>,
   /// Each band's opacity, outward from the ring (see
@@ -1063,16 +1069,15 @@ fn create_stops(
     .collect()
 }
 
-impl Glow {
-  /// Builds the glow's sprites and gradients, with stops for `bands`
-  /// bands, under `parent`. Runs on the composition thread.
+impl Fade {
+  /// Builds its sprites and gradients, hidden, with `stop_count` stops
+  /// each. Runs on the composition thread.
   fn create(
     compositor: &Compositor,
-    parent: &ContainerVisual,
-    bands: usize,
+    stop_count: usize,
   ) -> windows::core::Result<Self> {
     let gradient = |collection: CompositionColorGradientStopCollection| {
-      let stops = create_stops(compositor, glow_stop_count(bands))?;
+      let stops = create_stops(compositor, stop_count)?;
       for stop in &stops {
         collection.Append(stop)?;
       }
@@ -1130,14 +1135,47 @@ impl Glow {
       sprite(&column)?,
     ];
 
-    parent.Children()?.InsertAtTop(&container)?;
-
     Ok(Self {
       container,
       pieces,
       corners,
       rows,
       columns,
+    })
+  }
+
+  /// Puts its sprites where `pieces` has them.
+  fn place(&self, pieces: [GlowPiece; 8]) -> windows::core::Result<()> {
+    for (sprite, piece) in self.pieces.iter().zip(pieces) {
+      sprite.SetOffset(Vector3 {
+        X: piece.offset.X,
+        Y: piece.offset.Y,
+        Z: 0.0,
+      })?;
+      sprite.SetSize(piece.size)?;
+      sprite.SetScale(Vector3 {
+        X: piece.scale.X,
+        Y: piece.scale.Y,
+        Z: 1.0,
+      })?;
+    }
+    Ok(())
+  }
+}
+
+impl Glow {
+  /// Builds the glow's sprites and gradients, with stops for `bands`
+  /// bands, under `parent`. Runs on the composition thread.
+  fn create(
+    compositor: &Compositor,
+    parent: &ContainerVisual,
+    bands: usize,
+  ) -> windows::core::Result<Self> {
+    let fade = Fade::create(compositor, glow_stop_count(bands))?;
+    parent.Children()?.InsertAtTop(&fade.container)?;
+
+    Ok(Self {
+      fade,
       color: Cell::new(crate::Color {
         r: 0,
         g: 0,
@@ -1155,7 +1193,7 @@ impl Glow {
   /// further.
   fn reserve(&self, bands: usize) -> crate::Result<()> {
     let missing = glow_stop_count(bands)
-      .saturating_sub(self.corners.stops.borrow().len());
+      .saturating_sub(self.fade.corners.stops.borrow().len());
     if missing == 0 {
       return Ok(());
     }
@@ -1169,9 +1207,9 @@ impl Glow {
         ])
       })?;
 
-    self.corners.extend(corners)?;
-    self.rows.extend(rows)?;
-    self.columns.extend(columns)?;
+    self.fade.corners.extend(corners)?;
+    self.fade.rows.extend(rows)?;
+    self.fade.columns.extend(columns)?;
     Ok(())
   }
 
@@ -1179,24 +1217,11 @@ impl Glow {
   /// anew if its reach or corner radius changed.
   fn layout(&self, ring: Ring) -> windows::core::Result<()> {
     let reach = ring.glow_reach.max(0.0);
-    self.container.SetIsVisible(reach > 0.0)?;
+    self.fade.container.SetIsVisible(reach > 0.0)?;
     if reach <= 0.0 {
       return Ok(());
     }
-
-    for (sprite, piece) in self.pieces.iter().zip(glow_pieces(ring)) {
-      sprite.SetOffset(Vector3 {
-        X: piece.offset.X,
-        Y: piece.offset.Y,
-        Z: 0.0,
-      })?;
-      sprite.SetSize(piece.size)?;
-      sprite.SetScale(Vector3 {
-        X: piece.scale.X,
-        Y: piece.scale.Y,
-        Z: 1.0,
-      })?;
-    }
+    self.fade.place(glow_pieces(ring))?;
 
     let shape = (reach, glow_corner_radius(ring));
     if self.laid_out.get() != shape {
@@ -1233,11 +1258,12 @@ impl Glow {
     let color = self.color.get();
     let opacities = self.opacities.borrow();
     self
+      .fade
       .corners
       .write(color, &glow_stops(reach, radius, &opacities))?;
     let edge = glow_stops(reach, 0.0, &opacities);
-    self.rows.write(color, &edge)?;
-    self.columns.write(color, &edge)
+    self.fade.rows.write(color, &edge)?;
+    self.fade.columns.write(color, &edge)
   }
 }
 
@@ -1361,19 +1387,33 @@ fn glow_corner_radius(ring: Ring) -> f32 {
     .min(size.Y / 2.0)
 }
 
-/// The glow's sprites around `ring`: the top-left, top-right, bottom-left
-/// and bottom-right corners, then the top, bottom, left and right edges.
+/// The glow's sprites around `ring` (see [`fade_pieces`]).
+fn glow_pieces(ring: Ring) -> [GlowPiece; 8] {
+  let (outer, size, _) = inset_path(ring.size, ring.inset(), 0.0);
+  fade_pieces(
+    outer,
+    size,
+    glow_corner_radius(ring),
+    ring.glow_reach.max(0.0),
+  )
+}
+
+/// The sprites of a fade `reach` out from around the rectangle at `outer`
+/// of `size`, its corners rounded by `radius`: the top-left, top-right,
+/// bottom-left and bottom-right corners, then the top, bottom, left and
+/// right edges.
 ///
 /// Each is laid out as the top-left corner, top edge or left edge its
 /// gradient is made for, then mirrored by a scale of `-1` about its
 /// offset, which is therefore its far side. A corner reaches from its
-/// arc's center out past the ring by the glow's reach, so its fade rounds
-/// the corner concentric with the ring, as the glow's old stroked bands
-/// did.
-fn glow_pieces(ring: Ring) -> [GlowPiece; 8] {
-  let (outer, size, _) = inset_path(ring.size, ring.inset(), 0.0);
-  let reach = ring.glow_reach.max(0.0);
-  let radius = glow_corner_radius(ring);
+/// arc's center out past the rectangle by the reach, so its fade rounds
+/// the corner concentric with it, as the glow's old stroked bands did.
+fn fade_pieces(
+  outer: Vector2,
+  size: Vector2,
+  radius: f32,
+  reach: f32,
+) -> [GlowPiece; 8] {
   let corner = radius + reach;
 
   let (left, top) = (outer.X - reach, outer.Y - reach);
@@ -2339,13 +2379,13 @@ fn build_particle_tree(
   })
 }
 
-/// The window overview's background, as `OverviewBackdropStyle` has it:
+/// The window overview's background, as `OverviewWallpaperStyle` has it:
 ///
-/// - `Blur`: the monitor's wallpaper as it is, with a blurred, tinted copy
-///   of it fading in on top.
+/// - `Blurred`: the monitor's wallpaper as it is, with a blurred, tinted
+///   copy of it fading in on top.
 /// - `Framed`: the wallpaper, kept sharp, on a rounded panel that the
 ///   overview places on the shown workspace every frame, over a plain
-///   color.
+///   color fading in over the plain wallpaper.
 ///
 /// Either starts out showing the plain wallpaper, which is what lets the
 /// overview cover the real windows from its first frame without anything
@@ -2381,7 +2421,7 @@ pub(crate) struct OverviewBackdrop {
   generation: u64,
 
   blur: f32,
-  framed: Option<crate::OverviewBackdropFrame>,
+  framed: Option<crate::OverviewWallpaper>,
 }
 
 /// The `framed` backdrop's layers: a plain color, over it the shadow of
@@ -2389,10 +2429,7 @@ pub(crate) struct OverviewBackdrop {
 struct FramedPanel {
   surround_brush: CompositionColorBrush,
   surround_sprite: SpriteVisual,
-  /// A layer of a plain rounded panel under the wallpaper's, casting the
-  /// shadow: cast by the wallpaper's own layer, it left the panel black.
-  shadow_layer: LayerVisual,
-  shadow: DropShadow,
+  shadow: PanelShadow,
   panel: ContainerVisual,
   geometry: CompositionRoundedRectangleGeometry,
   /// The whole monitor's wallpaper, scaled as the panel shows it.
@@ -2429,30 +2466,10 @@ impl FramedPanel {
     panel.Children()?.InsertAtTop(&sprite)?;
     panel.SetIsVisible(false)?;
 
-    let black = Color {
-      A: 255,
-      R: 0,
-      G: 0,
-      B: 0,
-    };
-    let caster = compositor.CreateSpriteVisual()?;
-    caster.SetBrush(&compositor.CreateColorBrushWithColor(black)?)?;
-    caster.SetRelativeSizeAdjustment(FILL_PARENT)?;
-    caster
-      .SetClip(&compositor.CreateGeometricClipWithGeometry(&geometry)?)?;
-    let shadow = compositor.CreateDropShadow()?;
-    shadow.SetColor(black)?;
-    shadow.SetOpacity(0.0)?;
-    let shadow_layer = compositor.CreateLayerVisual()?;
-    shadow_layer.Children()?.InsertAtTop(&caster)?;
-    shadow_layer.SetShadow(&shadow)?;
-    shadow_layer.SetIsVisible(false)?;
-
     Ok(Self {
       surround_brush,
       surround_sprite,
-      shadow_layer,
-      shadow,
+      shadow: PanelShadow::create(compositor)?,
       panel,
       geometry,
       wallpaper,
@@ -2463,12 +2480,13 @@ impl FramedPanel {
   /// Shows it styled by `frame`, or hides it for `None`.
   fn show(
     &self,
-    frame: Option<crate::OverviewBackdropFrame>,
+    frame: Option<crate::OverviewWallpaper>,
   ) -> windows::core::Result<()> {
     self.surround_sprite.SetIsVisible(frame.is_some())?;
     self.panel.SetIsVisible(frame.is_some())?;
     self
-      .shadow_layer
+      .shadow
+      .container
       .SetIsVisible(frame.is_some_and(|frame| frame.shadow))?;
 
     if let Some(frame) = frame {
@@ -2502,8 +2520,6 @@ impl FramedPanel {
     };
     self.panel.SetOffset(offset)?;
     self.panel.SetSize(size)?;
-    self.shadow_layer.SetOffset(offset)?;
-    self.shadow_layer.SetSize(size)?;
     self.geometry.SetSize(size)?;
     let radius = corner_radius.clamp(0.0, size.X.min(size.Y) / 2.0);
     self.geometry.SetCornerRadius(Vector2 {
@@ -2522,15 +2538,209 @@ impl FramedPanel {
       Y: wallpaper.h,
     })?;
 
-    self
-      .shadow
-      .SetBlurRadius(PANEL_SHADOW_BLUR * scale_factor)?;
-    self.shadow.SetOffset(Vector3 {
-      X: 0.0,
-      Y: PANEL_SHADOW_DROP * scale_factor,
-      Z: 0.0,
+    self.shadow.place(&shadow_layout(
+      &panel,
+      radius,
+      PANEL_SHADOW_BLUR * scale_factor,
+      PANEL_SHADOW_DROP * scale_factor,
+    ))
+  }
+}
+
+/// The framed panel's shadow: a black rounded rectangle under it, its
+/// edge softened as a Gaussian blur's, made of a core and a [`Fade`]
+/// around it.
+///
+/// A `DropShadow` on a `LayerVisual` drew it before, but DWM draws such a
+/// layer offscreen and blurs it anew whenever its size changes: about a
+/// whole screen, every frame of a zoom. This only moves nine sprites.
+struct PanelShadow {
+  /// Holds the core and the fade, and the shadow's opacity.
+  container: ContainerVisual,
+  core: SpriteVisual,
+  core_geometry: CompositionRoundedRectangleGeometry,
+  fade: Fade,
+  /// Layout the gradients' stops were last laid out for: their reach,
+  /// corner radius and inset (see [`ShadowLayout`]).
+  laid_out: Cell<(f32, f32, f32)>,
+}
+
+impl PanelShadow {
+  /// Builds it, hidden and clear. Runs on the composition thread.
+  fn create(compositor: &Compositor) -> windows::core::Result<Self> {
+    let black = Color {
+      A: 255,
+      R: 0,
+      G: 0,
+      B: 0,
+    };
+    let core_geometry = compositor.CreateRoundedRectangleGeometry()?;
+    let core = compositor.CreateSpriteVisual()?;
+    core.SetBrush(&compositor.CreateColorBrushWithColor(black)?)?;
+    core.SetClip(
+      &compositor.CreateGeometricClipWithGeometry(&core_geometry)?,
+    )?;
+
+    let fade = Fade::create(compositor, shadow_stop_count())?;
+    fade.container.SetIsVisible(true)?;
+
+    let container = compositor.CreateContainerVisual()?;
+    container.SetOpacity(0.0)?;
+    container.SetIsVisible(false)?;
+    let children = container.Children()?;
+    children.InsertAtTop(&core)?;
+    children.InsertAtTop(&fade.container)?;
+
+    Ok(Self {
+      container,
+      core,
+      core_geometry,
+      fade,
+      laid_out: Cell::new((f32::NAN, f32::NAN, f32::NAN)),
     })
   }
+
+  /// Lays it out as `layout` has it, its gradients' stops only if their
+  /// shape changed, which a zoom's rounding corners mostly leave alone.
+  fn place(&self, layout: &ShadowLayout) -> windows::core::Result<()> {
+    self.core.SetOffset(Vector3 {
+      X: layout.outer.X,
+      Y: layout.outer.Y,
+      Z: 0.0,
+    })?;
+    self.core.SetSize(layout.size)?;
+    self.core_geometry.SetSize(layout.size)?;
+    self.core_geometry.SetCornerRadius(Vector2 {
+      X: layout.radius,
+      Y: layout.radius,
+    })?;
+    self.fade.place(fade_pieces(
+      layout.outer,
+      layout.size,
+      layout.radius,
+      layout.reach,
+    ))?;
+
+    let shape = (layout.reach, layout.radius, layout.inset);
+    if self.laid_out.get() != shape {
+      self.laid_out.set(shape);
+      let black = crate::Color {
+        r: 0,
+        g: 0,
+        b: 0,
+        a: 255,
+      };
+      let corner = shadow_stops(layout.reach, layout.radius, layout.inset);
+      self.fade.corners.write(black, &corner)?;
+      let edge = shadow_stops(layout.reach, 0.0, layout.inset);
+      self.fade.rows.write(black, &edge)?;
+      self.fade.columns.write(black, &edge)?;
+    }
+    Ok(())
+  }
+}
+
+/// Where a [`PanelShadow`]'s core and fade go, in client pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct ShadowLayout {
+  /// Top-left of the core, where the fade starts.
+  outer: Vector2,
+  size: Vector2,
+  /// The core's corner radius.
+  radius: f32,
+  /// How far in from the shadow's edge the core ends.
+  inset: f32,
+  /// How far the fade reaches out from the core: past the shadow's edge
+  /// by the blur.
+  reach: f32,
+}
+
+/// The shadow of `panel`, its corners rounded by `radius`, dropped `drop`
+/// and blurred by `blur`: a core inset by the blur (or as much as fits),
+/// and a fade from it out past the edge by the blur.
+fn shadow_layout(
+  panel: &crate::overview::layout::RectF,
+  radius: f32,
+  blur: f32,
+  drop: f32,
+) -> ShadowLayout {
+  let blur = blur.max(0.0);
+  let inset = blur.min(panel.w / 2.0).min(panel.h / 2.0).max(0.0);
+  let size = Vector2 {
+    X: (panel.w - 2.0 * inset).max(0.0),
+    Y: (panel.h - 2.0 * inset).max(0.0),
+  };
+
+  ShadowLayout {
+    outer: Vector2 {
+      X: panel.x + inset,
+      Y: panel.y + drop + inset,
+    },
+    size,
+    radius: (radius - inset)
+      .max(0.0)
+      .min(size.X / 2.0)
+      .min(size.Y / 2.0),
+    inset,
+    reach: inset + blur,
+  }
+}
+
+/// Opacities sampled along a shadow's fade, its ends included.
+const SHADOW_STEPS: usize = 12;
+
+/// Stops each of a shadow's gradients holds (see [`shadow_stops`]).
+fn shadow_stop_count() -> usize {
+  SHADOW_STEPS + 3
+}
+
+/// A shadow gradient's stops, as (offset, opacity), for a fade of `reach`
+/// starting `inside` from the gradient's origin (`0` for an edge's, the
+/// core's corner radius for a corner's, which is clear inside it).
+///
+/// Full at the core's edge, it falls off as a Gaussian blur's edge does,
+/// with a standard deviation of half the blur, as CSS has a blur radius:
+/// half strength at the shadow's edge, `inset` out, and none at `reach`.
+#[allow(clippy::cast_precision_loss)]
+fn shadow_stops(reach: f32, inside: f32, inset: f32) -> Vec<(f32, f32)> {
+  let extent = inside + reach;
+  if reach <= 0.0 || extent <= 0.0 {
+    return Vec::new();
+  }
+
+  let blur = (reach - inset).max(0.0);
+  let deviation = (blur / 2.0).max(f32::EPSILON);
+  // How much of the shadow covers a point `past` its edge.
+  let coverage =
+    |past: f32| 0.5 * erfc(past / (deviation * std::f32::consts::SQRT_2));
+  let (full, none) = (coverage(-inset), coverage(blur));
+  let at = |distance: f32| (inside + distance) / extent;
+
+  let mut stops = Vec::with_capacity(shadow_stop_count());
+  stops.push((0.0, 0.0));
+  stops.push((at(0.0), 0.0));
+  for step in 0..=SHADOW_STEPS {
+    let distance = reach * step as f32 / SHADOW_STEPS as f32;
+    let opacity = (coverage(distance - inset) - none) / (full - none);
+    stops.push((at(distance), opacity.clamp(0.0, 1.0)));
+  }
+  stops
+}
+
+/// The complementary error function, to within 1.5e-7 (Abramowitz and
+/// Stegun 7.1.26).
+#[allow(clippy::cast_possible_truncation)]
+fn erfc(x: f32) -> f32 {
+  let z = f64::from(x.abs());
+  let t = 1.0 / (1.0 + 0.327_591_1 * z);
+  let poly = t
+    * (0.254_829_592
+      + t
+        * (-0.284_496_736
+          + t
+            * (1.421_413_741 + t * (-1.453_152_027 + t * 1.061_405_429))));
+  let tail = poly * (-z * z).exp();
+  (if x >= 0.0 { tail } else { 2.0 - tail }) as f32
 }
 
 /// Bake knobs of the overview's wallpaper copies: blurred by `blur`, and
@@ -2645,11 +2855,9 @@ impl OverviewBackdrop {
   ) -> crate::Result<Self> {
     let hwnd_raw = hwnd.0;
     let (rect, work) = (bounds.clone(), work.clone());
-    let blur = style.backdrop_blur;
-    let tint = style.backdrop_tint;
-    let framed = (style.backdrop_style
-      == crate::OverviewBackdropStyle::Framed)
-      .then_some(style.backdrop_frame);
+    let blur = style.wallpaper.blur;
+    let tint = style.wallpaper.tint;
+    let framed = style.wallpaper.framed();
 
     let mut backdrop =
       with_composition_thread(move |compositor, queue| {
@@ -2698,7 +2906,7 @@ impl OverviewBackdrop {
         ] {
           root.Children()?.InsertAtTop(sprite)?;
         }
-        root.Children()?.InsertAtTop(&frame.shadow_layer)?;
+        root.Children()?.InsertAtTop(&frame.shadow.container)?;
         root.Children()?.InsertAtTop(&frame.panel)?;
         target.SetRoot(&root)?;
 
@@ -2727,13 +2935,18 @@ impl OverviewBackdrop {
   }
 
   /// Shows the blurred backdrop's layers or the framed one's.
+  ///
+  /// The plain wallpaper stays under a framed panel too: as the panel
+  /// shrinks off the screen's edges, the color around it fades in over
+  /// the wallpaper rather than over the desktop, whose windows and
+  /// borders showed through it, standing still while their previews
+  /// zoomed away.
   fn set_framed(
     &mut self,
-    framed: Option<crate::OverviewBackdropFrame>,
+    framed: Option<crate::OverviewWallpaper>,
   ) -> crate::Result<()> {
-    for sprite in
-      [&self.sharp_sprite, &self.blurred_sprite, &self.tint_sprite]
-    {
+    self.sharp_sprite.SetIsVisible(true)?;
+    for sprite in [&self.blurred_sprite, &self.tint_sprite] {
       sprite.SetIsVisible(framed.is_none())?;
     }
     self.frame.show(framed)?;
@@ -2752,6 +2965,7 @@ impl OverviewBackdrop {
     self
       .frame
       .shadow
+      .container
       .SetOpacity(PANEL_SHADOW_OPACITY * progress)?;
     Ok(())
   }
@@ -2799,12 +3013,12 @@ impl OverviewBackdrop {
     work: &Rect,
     style: &crate::OverviewStyle,
   ) -> crate::Result<()> {
-    let blur = style.backdrop_blur;
-    let framed = (style.backdrop_style
-      == crate::OverviewBackdropStyle::Framed)
-      .then_some(style.backdrop_frame);
+    let blur = style.wallpaper.blur;
+    let framed = style.wallpaper.framed();
 
-    self.tint_brush.SetColor(to_ui_color(style.backdrop_tint))?;
+    self
+      .tint_brush
+      .SetColor(to_ui_color(style.wallpaper.tint))?;
     if framed != self.framed {
       self.set_framed(framed)?;
     }
@@ -2872,9 +3086,10 @@ mod tests {
   use windows::Foundation::Numerics::Vector2;
 
   use super::{
-    blurred_bake_scale, glow_pieces, glow_stop_count, glow_stops,
-    monitor_on_panel, rim_geometry, ring_geometry,
-    wallpaper_surface::FULL_SCALE, GlowPiece, Ring, BLURRED_BAKE_SCALE,
+    blurred_bake_scale, erfc, glow_pieces, glow_stop_count, glow_stops,
+    monitor_on_panel, rim_geometry, ring_geometry, shadow_layout,
+    shadow_stop_count, shadow_stops, wallpaper_surface::FULL_SCALE,
+    GlowPiece, Ring, BLURRED_BAKE_SCALE,
   };
   use crate::{overview::layout::RectF, Rect};
 
@@ -3137,5 +3352,64 @@ mod tests {
         own
       );
     }
+  }
+
+  #[test]
+  fn erfc_matches_known_values() {
+    for (x, expected) in [
+      (0.0, 1.0),
+      (0.5, 0.479_500_1),
+      (1.0, 0.157_299_2),
+      (2.0, 0.004_677_7),
+      (-1.0, 1.842_700_8),
+    ] {
+      assert!((erfc(x) - expected).abs() < 1e-6, "erfc({x})");
+    }
+  }
+
+  /// The core is the dropped panel inset by the blur, and the fade
+  /// reaches past the panel's edge by as much.
+  #[test]
+  #[allow(clippy::float_cmp)]
+  fn shadow_core_is_the_dropped_panel_inset_by_the_blur() {
+    let panel = RectF::new(100.0, 50.0, 1000.0, 600.0);
+    let layout = shadow_layout(&panel, 24.0, 60.0, 15.0);
+
+    assert_eq!(layout.outer, Vector2 { X: 160.0, Y: 125.0 });
+    assert_eq!(layout.size, Vector2 { X: 880.0, Y: 480.0 });
+    assert_eq!(layout.radius, 0.0);
+    assert_eq!((layout.inset, layout.reach), (60.0, 120.0));
+
+    // A rounder panel keeps the core's corners concentric.
+    assert_eq!(shadow_layout(&panel, 100.0, 60.0, 15.0).radius, 40.0);
+
+    // A panel smaller than its blur insets the core only to its middle.
+    let small =
+      shadow_layout(&RectF::new(0.0, 0.0, 40.0, 20.0), 0.0, 60.0, 0.0);
+    assert_eq!(small.size, Vector2 { X: 20.0, Y: 0.0 });
+    assert_eq!(small.inset, 10.0);
+  }
+
+  /// Full at the core, half at the shadow's edge, none at the reach, and
+  /// falling off all the way; clear inside a corner's arc.
+  #[test]
+  fn shadow_stops_fall_off_from_the_core() {
+    let edge = shadow_stops(120.0, 0.0, 60.0);
+    assert_eq!(edge.len(), shadow_stop_count());
+    assert_eq!(edge[0], (0.0, 0.0));
+    assert_eq!(edge[2], (0.0, 1.0));
+    assert_eq!(edge.last().copied(), Some((1.0, 0.0)));
+    assert!(edge[2..].windows(2).all(|pair| pair[0].1 >= pair[1].1));
+    assert!(edge.windows(2).all(|pair| pair[0].0 <= pair[1].0));
+
+    let middle = edge[2 + super::SHADOW_STEPS / 2];
+    assert!((middle.0 - 0.5).abs() < 1e-6);
+    assert!((middle.1 - 0.5).abs() < 1e-3, "half at the edge");
+
+    let corner = shadow_stops(120.0, 40.0, 60.0);
+    assert_eq!(corner[1], (0.25, 0.0));
+    assert_eq!(corner[2], (0.25, 1.0));
+
+    assert!(shadow_stops(0.0, 0.0, 0.0).is_empty());
   }
 }

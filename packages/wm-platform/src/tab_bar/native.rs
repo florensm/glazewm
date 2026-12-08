@@ -263,17 +263,24 @@ impl NativeStackTabBar {
     }
 
     self.last_frame = Some(frame.clone());
-    let frame = Box::into_raw(Box::new(frame)) as usize;
+    let frame = Box::into_raw(Box::new(frame));
 
-    // SAFETY: Ownership of the frame passes to the window procedure, which
-    // frees it. If the post fails the window is gone and it leaks.
-    unsafe {
-      let _ = PostMessageW(
+    // SAFETY: Once posted, ownership of the frame passes to the window
+    // procedure, which frees it.
+    let is_posted = unsafe {
+      PostMessageW(
         HWND(self.hwnd),
         WM_UPDATE_TABS,
-        WPARAM(frame),
+        WPARAM(frame as usize),
         LPARAM(isize::from(restack)),
-      );
+      )
+    }
+    .is_ok();
+
+    if !is_posted {
+      // SAFETY: The post failed (e.g. the window is gone), so the frame is
+      // still this side's.
+      drop(unsafe { Box::from_raw(frame) });
     }
   }
 

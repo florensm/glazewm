@@ -1,16 +1,18 @@
 //! What the overview shows, built from the WM's state.
 
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::Arc};
 
 use uuid::Uuid;
 use wm_common::{
-  EasingFunction, EffectSet, Layout, WindowState, WorkspaceConfig,
+  EasingFunction, EffectSet, Layout, OverviewAnimationConfig, WindowState,
+  WorkspaceConfig,
 };
 use wm_platform::{
   NativeBackdropOverlay, NativeBorderOverlay, OverlayParams,
-  OverviewBackdropFrame, OverviewCurve, OverviewFrame, OverviewOverlay,
-  OverviewOverlayKind, OverviewScreen, OverviewStyle, OverviewWindow,
-  OverviewWorkspace, Rect, TabFrame,
+  OverviewCurve, OverviewFrame, OverviewOnScreen, OverviewOverlay,
+  OverviewOverlayKind, OverviewPace, OverviewScreen, OverviewSpringPace,
+  OverviewStyle, OverviewWallpaper, OverviewWindow, OverviewWorkspace,
+  Rect, TabFrame,
 };
 
 use super::OpenOverview;
@@ -57,6 +59,14 @@ pub(super) fn overview_frame(
     .collect();
 
   let overview = &config.value.overview;
+  let (look, wallpaper, animation) =
+    (&overview.look, &overview.wallpaper, &overview.animation);
+  let colors = &look.colors;
+  let open_easing = animation.open_easing();
+  let focused_workspace = focused
+    .as_ref()
+    .and_then(CommonGetters::workspace)
+    .map(|workspace| workspace.config().name);
 
   OverviewFrame {
     screens,
@@ -64,41 +74,42 @@ pub(super) fn overview_frame(
     focused_window: focused
       .and_then(|focused| focused.as_window_container().ok())
       .map(|window| window.native().id().0),
+    focused_workspace,
     style: OverviewStyle {
-      backdrop_blur: overview.backdrop_blur,
-      backdrop_tint: overview.backdrop_tint,
-      backdrop_style: overview.backdrop_style,
-      backdrop_frame: OverviewBackdropFrame {
+      wallpaper: OverviewWallpaper {
+        style: wallpaper.style,
         color: open.frame_color,
-        corner_radius: overview.backdrop_frame.corner_radius,
-        padding: overview.backdrop_frame.padding,
-        shadow: overview.backdrop_frame.shadow,
+        padding: wallpaper.padding,
+        shadow: wallpaper.shadow,
+        blur: wallpaper.blur,
+        tint: wallpaper.tint,
       },
       accent: open.accent,
-      card: overview.card_color,
-      card_corner_radius: overview.card_corner_radius.max(0.0),
-      surface: overview.surface_color,
-      caption: overview.caption_color,
-      text: overview.text_color,
-      subtext: overview.subtext_color,
-      search: overview.search_color,
-      font_family: overview.font_family.clone(),
-      zoom_style: overview.zoom_style,
-      zoom_curve: zoom_curve(&overview.zoom_easing),
-      open_duration_ms: overview
-        .zoom_easing
-        .duration_ms(overview.open_duration_ms),
-      close_duration_ms: overview
-        .zoom_easing
-        .duration_ms(overview.close_duration_ms),
-      switch_style: overview.switch_style,
-      switch_duration_ms: overview.switch_duration_ms,
-      highlight_duration_ms: overview.highlight_duration_ms,
-      bounce: overview.bounce,
+      card: colors.card,
+      corner_radius: look.corner_radius.max(0.0),
+      surface: colors.surface,
+      caption: colors.caption,
+      text: colors.text,
+      subtext: colors.subtext,
+      search: colors.search,
+      font_family: look.font_family.clone(),
+      zoom_style: animation.style,
+      open_curve: sampled_curve(open_easing),
+      close_curve: sampled_curve(&animation.easing),
+      chrome_from: animation.clamped_chrome_from(),
+      open_duration_ms: open_easing.duration_ms(animation.open_ms),
+      close_duration_ms: animation.easing.duration_ms(animation.close_ms),
+      switch_style: animation.switch,
+      switch_duration_ms: animation.switch_ms,
+      highlight_duration_ms: animation.highlight_ms,
+      bounce: animation.bounce,
+      search_pace: search_pace(animation),
       effects: overview.effects,
-      window_highlight: overview.window_highlight,
+      window_highlight: look.window_highlight,
       strip_view: overview.strip_view,
+      stack: overview.stack,
       expose: overview.expose,
+      activities: overview.activities,
       workspace_row: overview.workspace_row,
       search_hint: overview.search_hint,
       particles: config.value.animations.particles.look(),
@@ -106,18 +117,47 @@ pub(super) fn overview_frame(
   }
 }
 
-/// Steps `zoom_curve` samples `easing` at.
+/// Steps `sampled_curve` samples `easing` at.
 const ZOOM_CURVE_STEPS: u16 = 64;
 
 /// `easing` sampled for the overview's thread, which plays it.
-fn zoom_curve(easing: &EasingFunction) -> OverviewCurve {
-  OverviewCurve::new(
-    (0..=ZOOM_CURVE_STEPS)
-      .map(|step| {
-        apply_easing(f32::from(step) / f32::from(ZOOM_CURVE_STEPS), easing)
-      })
-      .collect(),
-  )
+fn sampled_curve(easing: &EasingFunction) -> OverviewCurve {
+  let samples = (0..=ZOOM_CURVE_STEPS)
+    .map(|step| {
+      apply_easing(f32::from(step) / f32::from(ZOOM_CURVE_STEPS), easing)
+    })
+    .collect();
+  if matches!(easing, EasingFunction::Spring(_)) {
+    OverviewCurve::spring(samples)
+  } else {
+    OverviewCurve::new(samples)
+  }
+}
+
+/// Pace of what a search moves, as `animation` has it: as a switch, on
+/// its own spring, or along its own curve.
+#[allow(clippy::cast_precision_loss)]
+fn search_pace(animation: &OverviewAnimationConfig) -> OverviewPace {
+  let duration_ms = animation.search_ms();
+  if duration_ms == 0 {
+    return OverviewSpringPace::INSTANT.into();
+  }
+
+  match &animation.search_easing {
+    None => OverviewSpringPace {
+      settle_ms: duration_ms as f32,
+      bounce: animation.bounce,
+    }
+    .into(),
+    Some(EasingFunction::Spring(spring)) => {
+      OverviewSpringPace::of_spring(spring.damping_ratio, spring.stiffness)
+        .into()
+    }
+    Some(curve) => OverviewPace::Curve {
+      duration_ms: duration_ms as f32,
+      curve: Arc::new(sampled_curve(curve)),
+    },
+  }
 }
 
 /// `monitor`'s screen: its workspaces, the "+" card, and the special
@@ -369,15 +409,29 @@ fn overview_window(
     // Where the layout puts it, which is also where it sits on a hidden
     // workspace.
     rect: window.to_rect().unwrap_or(properties.frame),
+    is_tiling: window.state() == WindowState::Tiling,
     is_minimized,
     is_hidden_tab,
-    is_scrolled_off: !scrolling::is_in_view(&window.as_container()),
+    on_screen: on_screen(&window.as_container()),
     opacity: look.opacity,
     overlays,
     border: look.overlays.border.filter(|params| {
       params.opacity > 0.0
         && !NativeBorderOverlay::suppressed_for(window, config)
     }),
+  }
+}
+
+/// How much of `container` its workspace's view shows.
+fn on_screen(container: &Container) -> OverviewOnScreen {
+  if scrolling::is_in_view(container) {
+    OverviewOnScreen::Whole
+  } else if scrolling::is_out_of_view(container) {
+    OverviewOnScreen::Off
+  } else if scrolling::shows_real_window(container) {
+    OverviewOnScreen::Cut
+  } else {
+    OverviewOnScreen::Peeked
   }
 }
 
@@ -394,8 +448,9 @@ fn shows_overlays(window: &WindowContainer) -> bool {
       .is_some_and(|workspace| workspace.is_displayed())
 }
 
-/// `window`'s overlay among `overlays`, while the WM draws one with
-/// `params` for it, and how far it reaches past the window.
+/// `window`'s overlay among `overlays`, if it has one, shown or not, and
+/// how far it reaches past the window while the WM draws it with
+/// `params`.
 fn window_overlay<O: SyncableOverlay>(
   overlays: &HashMap<Uuid, WindowOverlays>,
   window: &WindowContainer,
@@ -403,18 +458,22 @@ fn window_overlay<O: SyncableOverlay>(
   kind: OverviewOverlayKind,
   config: &UserConfig,
 ) -> Option<OverviewOverlay> {
-  let params = params.filter(|_| !O::suppressed_for(window, config))?;
   let overlay = overlays.get(&window.id()).and_then(O::get)?;
+  let params = params.filter(|_| !O::suppressed_for(window, config));
 
   // Any rect does: an overlay reaches past its window by the same amount
   // wherever the window is.
   let frame = window.to_rect().ok()?;
-  let bounds = O::bounds(&O::overlay_rect(window, &frame), &params);
+  let outset = params.as_ref().map_or([0; 4], |params| {
+    let bounds = O::bounds(&O::overlay_rect(window, &frame), params);
+    outset(&frame, &bounds)
+  });
 
   Some(OverviewOverlay {
     hwnd: overlay.hwnd().0,
     kind,
-    outset: outset(&frame, &bounds),
+    outset,
+    is_shown: params.is_some() && overlay.is_visible(),
   })
 }
 
@@ -517,7 +576,7 @@ mod tests {
   use wm_common::WindowState;
   use wm_platform::Rect;
 
-  use super::{overview_windows, strip_bounds};
+  use super::{overview_windows, search_pace, strip_bounds};
   use crate::{
     models::{NonTilingWindow, SplitContainer, TilingWindow, Workspace},
     test_utils::{mock_config_with, mock_right_monitor},
@@ -537,6 +596,62 @@ mod tests {
       frame_color: wm_platform::Color::from_abgr(0),
     };
     super::overview_frame(state, &open, config)
+  }
+
+  /// Unset, a search moves as a switch; its own spring or curve, or no
+  /// length at all, otherwise.
+  #[test]
+  fn a_search_moves_at_the_pace_the_config_gives_it() {
+    use wm_common::{
+      EasingFunction, OverviewAnimationConfig, SpringParams,
+    };
+    use wm_platform::{OverviewPace, OverviewSpringPace};
+
+    let switch = OverviewAnimationConfig {
+      switch_ms: 300,
+      bounce: 0.2,
+      ..OverviewAnimationConfig::default()
+    };
+    assert_eq!(
+      search_pace(&switch),
+      OverviewPace::Spring(OverviewSpringPace {
+        settle_ms: 300.0,
+        bounce: 0.2,
+      })
+    );
+
+    let off = OverviewAnimationConfig {
+      search_ms: Some(0),
+      search_easing: Some(EasingFunction::CubicBezier(0.0, 0.0, 0.2, 1.0)),
+      ..switch.clone()
+    };
+    assert_eq!(search_pace(&off), OverviewSpringPace::INSTANT.into());
+
+    let curve = OverviewAnimationConfig {
+      search_ms: Some(120),
+      search_easing: Some(EasingFunction::CubicBezier(0.0, 0.0, 0.2, 1.0)),
+      ..switch.clone()
+    };
+    assert!(matches!(
+      search_pace(&curve),
+      OverviewPace::Curve { duration_ms, curve }
+        if (duration_ms - 120.0).abs() < f32::EPSILON
+          && (curve.at(1.0) - 1.0).abs() < 1e-6
+    ));
+
+    let own_spring = OverviewAnimationConfig {
+      search_ms: Some(120),
+      search_easing: Some(EasingFunction::Spring(SpringParams {
+        damping_ratio: 0.7,
+        stiffness: 900.0,
+        ..SpringParams::default()
+      })),
+      ..switch
+    };
+    assert_eq!(
+      search_pace(&own_spring),
+      OverviewSpringPace::of_spring(0.7, 900.0).into()
+    );
   }
 
   #[test]

@@ -1,13 +1,12 @@
 # Opened by `toggle-overview`. As set here, it is a calm, OS-like exposé:
-# the desktop zooms out onto a rounded slab of wallpaper, the windows spread
-# out over it, and a slim strip of the other workspaces sits along the top.
-# Ready-made looks: resources/assets/overview-presets in the repository.
+# the desktop zooms out onto a rounded slab of wallpaper, the windows gather
+# in the middle, and a slim strip of the other workspaces sits along the top.
+# Every option, colors and timings included, is in docs/features/overview.md.
 overview:
-  # -- Layout --------------------------------------------------------------
-
-  # 'expose' (the shown workspace's windows spread out side by side, every
-  # stack tab included), 'activities' (them as laid out) or 'stack' (every
-  # workspace stacked top to bottom). Tab switches while open.
+  # 'expose' (the shown workspace's windows gathered in the middle, every
+  # stack tab and minimized window included), 'activities' (them as laid
+  # out) or 'stack' (every workspace stacked top to bottom). Tab switches
+  # while open.
   layout: "expose"
 
   # The other workspaces over the large view: 'compact' (a slim strip, as
@@ -15,115 +14,55 @@ overview:
   # (arrows, the wheel and alt+digits still go through them).
   workspace_row: "compact"
 
-  # The "Type to search" field along the bottom. Typing searches anyway,
-  # and F1 shows the shortcuts.
-  search_hint: false
-
-  # How the exposé spreads the windows: at most `max_per_row` to a row (0
-  # for as many as shows them largest), `gap` pixels apart. `arrangement`:
-  # 'natural' (windows keep their sizes against each other) or 'grid' (all
-  # of a row as tall).
   expose:
-    max_per_row: 0
-    gap: 28
-    arrangement: "natural"
+    # Most of the room the windows take together (up to 1), the space
+    # kept free along the screen's edges, and between windows, in pixels.
+    largest: 0.94
+    margin: 32
+    gap: 24
 
-  # A scrolling workspace large in the activities: 'visible' (the columns
-  # on screen) or 'whole' (the whole strip, scaled to fit).
-  strip_view: "visible"
+  # Opening the overview by resting the cursor in a corner: 'top_left',
+  # 'top_right', 'bottom_left' or 'bottom_right', after `delay_ms`.
+  # hot_corner:
+  #   corner: "top_left"
+  #   delay_ms: 300
 
-  # Corner that opens the overview as the cursor rests in it: 'none',
-  # 'top_left', 'top_right', 'bottom_left' or 'bottom_right'.
-  hot_corner: "none"
-  hot_corner_delay_ms: 300
-
-  # -- Backdrop ------------------------------------------------------------
-
-  # 'framed' (the desktop shrinks onto a rounded slab of sharp wallpaper)
-  # or 'blur' (the wallpaper blurred and tinted over the whole screen).
-  backdrop_style: "framed"
-  backdrop_frame:
-    # Around the slab; "accent" for your Windows accent color.
-    color: "#141416ff"
+  look:
+    # Rounding of the cards, the wallpaper's slab and the windows on them;
+    # 0 for square corners.
     corner_radius: 14
-    # Wallpaper showing around the windows on the slab.
-    padding: 24
-    shadow: true
-  # For 'blur': its radius, and a tint whose alpha sets how dark it gets.
-  backdrop_blur: 40
-  backdrop_tint: "#00000066"
+    # Rings and highlights. Defaults to the focused window's border
+    # color; "accent" is your Windows accent color.
+    # colors:
+    #   accent: "accent"
 
-  # -- Colors and text -----------------------------------------------------
+  wallpaper:
+    # 'framed' (the desktop shrinks onto a rounded slab of sharp
+    # wallpaper) or 'blurred' (the wallpaper blurred and tinted over the
+    # whole screen).
+    style: "framed"
+    # Wallpaper around the windows on the slab, in pixels.
+    padding: 16
 
-  # Rings and highlights. Defaults to the focused window's border color;
-  # "accent" is your Windows accent color.
-  # accent_color: "accent"
+  animation:
+    # How it opens and closes: 'zoom' (everything zooms out of the
+    # workspace on screen, and back into the one picked), 'fade' or 'none'.
+    style: "zoom"
+    # Stiff springs, so the zoom moves from its first frame: the open's
+    # own pace, and the close's. Names and highlights show from 30% open.
+    open_easing: "spring(1, 1400)"
+    easing: "spring(1, 1200)"
+    chrome_from: 0.3
+    # What a search moves as you type (windows spreading, growing and
+    # fading) goes at a switch's pace unless given its own: any easing,
+    # and its length; `search_ms: 0` moves it at once.
+    # search_easing: "ease_out_cubic"
+    # search_ms: 120
 
-  # Workspace cards, hovered cards and window title strips.
-  card_color: "#1c1c20e6"
-  # Rounding of the cards and the windows on them; 0 for square corners.
-  card_corner_radius: 14
-  surface_color: "#2a2a30ff"
-  caption_color: "#141418c7"
-  text_color: "#f2f2f5ff"
-  subtext_color: "#b4b4bcff"
-  # What matched, in the search box's list.
-  search_color: "#89b4faff"
-  # Falls back to Segoe UI on Windows 10.
-  font_family: "Segoe UI Variable Text"
-
-  # Marks the picked window: 'ring', 'glow' or 'none'. Width is the ring's
-  # thickness or the glow's reach; gap is the space to the window.
-  window_highlight:
-    style: "ring"
-    width: 2
-    gap: 0
-
-  # -- Motion --------------------------------------------------------------
-
-  # How it opens and closes: 'zoom' (everything zooms out of the workspace
-  # on screen, and back into the one picked), 'fade' or 'none'.
-  zoom_style: "zoom"
-  # A quick start and a long, soft landing. Any animation easing works,
-  # e.g. "ease_out" or "spring(1.0, 400, 0.0001)" (which ignores the
-  # durations below).
-  zoom_easing: "cubic_bezier(0.22, 1, 0.36, 1)"
-  open_duration_ms: 280
-  close_duration_ms: 220
-  # How the large view changes workspace: 'slide', 'fade' or 'miniature'.
-  switch_style: "slide"
-  switch_duration_ms: 260
-  # Highlights settling on what they mark next.
-  highlight_duration_ms: 140
-  # How far things overshoot before settling: 0 (none) to 0.8 (wobbly).
-  bounce: 0
-
-  # Flourishes, all off but the picked window growing a little. See the
-  # 'playful' preset for them turned on.
   effects:
-    # Accent glow around the selected workspace, optionally breathing.
-    glow: false
-    pulse: false
-    # Rings out of a clicked card, and into a closed window's spot.
-    ripples: false
-    # Particles where a dropped window lands, off a closed window, as it
-    # opens and as it closes: 'none', or styles as for
-    # `animations.particles`.
-    drop_particles: "none"
-    close_particles: "none"
-    open_particles: "none"
-    exit_particles: "none"
-    # A card wobbling as a window lands on it.
-    jelly: false
-    # Delay between cards appearing on open, in ms.
+    # The picked window grows a little, and other cards dim a little while
+    # one is hovered. The windows fly out as one on open; `stagger_ms`
+    # sends them out one after another instead.
+    window_lift: 0.04
+    dim: 0.12
     stagger_ms: 0
-    # A hovered card leaning toward the cursor, in pixels.
-    lean: 0
-    # Other cards dimming while one is hovered: 0 to 1.
-    dim: 0
-    # A dragged window stretching with its speed: 0 to 1.
-    squash: 0
-    # Fading outlines trailing a dragged window: 0 to 8.
-    trail: 0
-    # How much the picked window grows: 0 to 0.15.
-    window_lift: 0.025

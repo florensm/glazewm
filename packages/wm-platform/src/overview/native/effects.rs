@@ -14,11 +14,11 @@ use crate::{
   overview::{
     chrome::{with_alpha, SliceLook},
     effects::{pulse, Ripple},
-    layout::{chrome_opacity, CardMetrics, RectF},
+    layout::{CardMetrics, RectF},
     overlays::{Highlight, NineSlice},
   },
-  OverviewEffects, OverviewStyle, ParticleEdges, ParticleEffects,
-  ParticleSource,
+  OverviewEffects, OverviewOnScreen, OverviewStyle, ParticleEdges,
+  ParticleEffects, ParticleSource,
 };
 
 /// How far the glow reaches past the selection's ring, in logical pixels.
@@ -262,7 +262,7 @@ impl Screen {
       .filter(|window| {
         !window.is_minimized
           && !window.is_hidden_tab
-          && !window.is_scrolled_off
+          && window.on_screen != OverviewOnScreen::Off
       })
       .map(|window| window.rect.clone())
       .collect::<Vec<_>>();
@@ -346,7 +346,7 @@ impl Screen {
 
     let view = context.view;
     self.effects.as_mut().is_some_and(|effects| {
-      effects.place(glow, enabled, &view, chrome_opacity(context.fade))
+      effects.place(glow, enabled, &view, context.chrome)
     })
   }
 

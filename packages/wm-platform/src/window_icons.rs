@@ -8,12 +8,15 @@
 //! to answer.
 //! It is therefore sent from a worker thread with `SMTO_ABORTIFHUNG` and a
 //! short timeout, and the result cached per window.
+//!
+//! The cache is shared by the overview's and the tab bars' threads, so a
+//! copy it lets go of is only destroyed once no thread still draws it.
 
 use std::{
   collections::HashMap,
   sync::{
     mpsc::{self, Sender},
-    Mutex, OnceLock, PoisonError,
+    Arc, Mutex, OnceLock, PoisonError,
   },
   thread,
 };
@@ -33,11 +36,47 @@ use crate::{paint, surface::Surface, Rect};
 /// How long an app gets to answer `WM_GETICON`.
 const ICON_TIMEOUT_MS: u32 = 100;
 
+/// A copy of a window's icon, destroyed with the last of its holders.
+struct OwnedIcon(isize);
+
+impl OwnedIcon {
+  fn handle(&self) -> HICON {
+    HICON(self.0)
+  }
+}
+
+impl Drop for OwnedIcon {
+  fn drop(&mut self) {
+    // SAFETY: A copy `fetch_icon` made for this value alone, destroyed
+    // only here.
+    unsafe {
+      let _ = DestroyIcon(self.handle());
+    }
+  }
+}
+
 enum CachedIcon {
   /// A fetch is queued or running.
   Pending,
-  /// Owned copy of the window's icon, or `None` if it has none.
-  Ready(Option<isize>),
+  /// The window's icon, or `None` if it has none.
+  Ready(Option<Arc<OwnedIcon>>),
+}
+
+/// An icon to draw.
+enum Icon {
+  /// The cache's copy, kept alive while it is drawn.
+  Cached(Arc<OwnedIcon>),
+  /// The window class's own, which lives as long as the class.
+  Class(HICON),
+}
+
+impl Icon {
+  fn handle(&self) -> HICON {
+    match self {
+      Self::Cached(icon) => icon.handle(),
+      Self::Class(icon) => *icon,
+    }
+  }
 }
 
 /// A request to fetch `window`'s icon, then post `notify_msg` to `notify`.
@@ -65,8 +104,11 @@ fn worker() -> Option<&'static Mutex<Sender<Request>>> {
         .name("window-icons".to_string())
         .spawn(move || {
           for request in receiver {
-            let icon = fetch_icon(HWND(request.window));
+            let icon = fetch_icon(HWND(request.window))
+              .map(|icon| Arc::new(OwnedIcon(icon)));
 
+            // Replaces any copy fetched for it before, e.g. by a fetch
+            // queued again after `invalidate` dropped a pending one.
             cache()
               .lock()
               .unwrap_or_else(PoisonError::into_inner)
@@ -77,7 +119,7 @@ fn worker() -> Option<&'static Mutex<Sender<Request>>> {
               let _ = PostMessageW(
                 HWND(request.notify),
                 request.notify_msg,
-                WPARAM(0),
+                WPARAM(request.window.cast_unsigned()),
                 LPARAM(0),
               );
             }
@@ -95,27 +137,26 @@ fn worker() -> Option<&'static Mutex<Sender<Request>>> {
     .as_ref()
 }
 
-/// Returns `window`'s icon, or `None` while it is being fetched or if it
-/// has none.
+/// Returns `window`'s icon once fetched, its class icon meanwhile, or
+/// `None` if it has none.
 ///
 /// The first call for a window queues a fetch and returns its class icon
 /// meanwhile; `notify_msg` is posted to `notify` once the real icon is
 /// cached.
-pub(crate) fn icon_for(
-  window: isize,
-  notify: HWND,
-  notify_msg: u32,
-) -> Option<HICON> {
+fn icon_for(window: isize, notify: HWND, notify_msg: u32) -> Option<Icon> {
+  let class = || class_icon(HWND(window)).map(Icon::Class);
   let mut cache = cache().lock().unwrap_or_else(PoisonError::into_inner);
 
   match cache.get(&window) {
-    Some(CachedIcon::Ready(icon)) => return icon.map(HICON),
-    Some(CachedIcon::Pending) => return class_icon(HWND(window)),
+    Some(CachedIcon::Ready(icon)) => {
+      return icon.as_ref().map(|icon| Icon::Cached(Arc::clone(icon)));
+    }
+    Some(CachedIcon::Pending) => return class(),
     None => {}
   }
 
   let Some(worker) = worker() else {
-    return class_icon(HWND(window));
+    return class();
   };
 
   let request = Request {
@@ -133,7 +174,7 @@ pub(crate) fn icon_for(
     cache.insert(window, CachedIcon::Pending);
   }
 
-  class_icon(HWND(window))
+  class()
 }
 
 /// Blends the icon of window `hwnd` into `rect` of `surface`. `notify` is
@@ -149,7 +190,7 @@ pub(crate) fn draw_window_icon(
   let Some(icon) = icon_for(hwnd, notify, notify_msg) else {
     return;
   };
-  let Some(pixels) = draw_icon(icon, size) else {
+  let Some(pixels) = draw_icon(icon.handle(), size) else {
     return;
   };
 
@@ -167,8 +208,8 @@ fn draw_icon(icon: HICON, size: i32) -> Option<Vec<u32>> {
     let mut scratch = Surface::new(size, size)?;
     scratch.pixels().fill(background);
 
-    // SAFETY: `scratch` owns a valid DC and `icon` is a cached copy that
-    // outlives the call.
+    // SAFETY: `scratch` owns a valid DC, and `icon` is held by the caller
+    // for the call: the cache's copy or its class's own.
     unsafe {
       DrawIconEx(scratch.dc, 0, 0, icon, size, size, 0, None, DI_NORMAL)
         .ok()?;
@@ -185,37 +226,19 @@ fn draw_icon(icon: HICON, size: i32) -> Option<Vec<u32>> {
 /// Drops the cached icon of `window`, so it is fetched again next time
 /// (e.g. after its title changed, which apps often do with their icon).
 pub(crate) fn invalidate(window: isize) {
-  let removed = cache()
+  cache()
     .lock()
     .unwrap_or_else(PoisonError::into_inner)
     .remove(&window);
-
-  if let Some(CachedIcon::Ready(Some(icon))) = removed {
-    // SAFETY: The cache owns this copy and no longer hands it out.
-    unsafe {
-      let _ = DestroyIcon(HICON(icon));
-    }
-  }
 }
 
 /// Drops the cached icons of windows that have since been destroyed.
 pub(crate) fn forget_closed() {
-  let mut cache = cache().lock().unwrap_or_else(PoisonError::into_inner);
-
-  cache.retain(|window, cached| {
+  cache()
+    .lock()
+    .unwrap_or_else(PoisonError::into_inner)
     // SAFETY: Any handle value may be checked; a stale one returns false.
-    if unsafe { IsWindow(HWND(*window)) }.as_bool() {
-      return true;
-    }
-
-    if let CachedIcon::Ready(Some(icon)) = cached {
-      // SAFETY: The cache owns this copy and no longer hands it out.
-      unsafe {
-        let _ = DestroyIcon(HICON(*icon));
-      }
-    }
-    false
-  });
+    .retain(|window, _| unsafe { IsWindow(HWND(*window)) }.as_bool());
 }
 
 /// Asks `window` for its icon, falling back to its class icon. Returns an

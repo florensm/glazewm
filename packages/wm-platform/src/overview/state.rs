@@ -9,8 +9,10 @@
 //! Every typed character goes to the search, so no command is on a
 //! letter, digit or symbol: commands are on the keys that type nothing
 //! (arrows, `Tab`, `Delete`, ...) and on `Alt` chords, which mirror the
-//! sample config's `focus` and `move` keybindings. Keybindings the WM
-//! takes before they get here come in as an [`OverviewInput`] instead.
+//! sample config's workspace keybindings. Keybindings the WM takes before
+//! they get here act on what is picked: the WM focuses it and runs them
+//! itself, or, for those on workspaces, hands them over as an
+//! [`OverviewInput`].
 //!
 //! Each monitor has a screen of its own, and the keyboard is on one of
 //! them at a time. Workspaces are indexed across every screen, screen
@@ -20,9 +22,11 @@
 use std::{borrow::Cow, ops::Range};
 
 use crate::{
-  overview::layout::RectF, Direction, OverviewAction, OverviewInput,
-  OverviewLayoutMode, OverviewScreen, OverviewWindow, OverviewWorkspace,
-  Point, Rect,
+  overview::layout::RectF, OverviewAction, OverviewExposeHints,
+  OverviewFrame, OverviewInput, OverviewLayoutMode, OverviewOnScreen,
+  OverviewPeekKey, OverviewPick, OverviewRowSide, OverviewScreen,
+  OverviewStackDirection, OverviewStyle, OverviewWindow,
+  OverviewWorkspace, Point, Rect,
 };
 
 /// Where the keyboard is in the overview's flow.
@@ -51,11 +55,18 @@ pub(crate) enum Key {
   Enter,
   Space,
   Backspace,
+
+  /// `Backspace` with `Ctrl` held.
+  CtrlBackspace,
   Delete,
   Tab,
 
   /// `Tab` with `Shift` held.
   BackTab,
+
+  /// `←` and `→` with `Shift` held.
+  ShiftLeft,
+  ShiftRight,
   Escape,
   F1,
 
@@ -82,9 +93,12 @@ impl Key {
       Self::Enter => "\u{23ce}".into(),
       Self::Space => "Space".into(),
       Self::Backspace => "\u{232b}".into(),
+      Self::CtrlBackspace => "Ctrl+\u{232b}".into(),
       Self::Delete => "Del".into(),
       Self::Tab => "Tab".into(),
       Self::BackTab => "\u{21e7}Tab".into(),
+      Self::ShiftLeft => "\u{21e7}\u{2190}".into(),
+      Self::ShiftRight => "\u{21e7}\u{2192}".into(),
       Self::Escape => "Esc".into(),
       Self::F1 => "F1".into(),
       Self::Text(text) => text.to_string(),
@@ -111,6 +125,9 @@ enum Command {
   Previous,
   Space,
   Back,
+
+  /// Clear a search's whole query; nothing without one.
+  ClearSearch,
   Move(Toward),
   First,
   Last,
@@ -127,6 +144,10 @@ enum Command {
 
   /// Send the picked or carried window to the workspace of a digit.
   SendToWorkspace(u8),
+
+  /// Send the picked or carried window to the next workspace on its
+  /// screen (or the previous one, `false`), following it there.
+  SendAlong(bool),
 }
 
 /// The keys of every command but those of a digit, which `Alt` and
@@ -140,15 +161,18 @@ const BINDINGS: &[(Command, &[Key])] = &[
   (Command::Previous, &[Key::BackTab]),
   (Command::Space, &[Key::Space]),
   (Command::Back, &[Key::Backspace]),
-  (Command::Move(Toward::Left), &[Key::Left, Key::Alt('h')]),
-  (Command::Move(Toward::Right), &[Key::Right, Key::Alt('l')]),
-  (Command::Move(Toward::Up), &[Key::Up, Key::Alt('k')]),
-  (Command::Move(Toward::Down), &[Key::Down, Key::Alt('j')]),
+  (Command::ClearSearch, &[Key::CtrlBackspace]),
+  (Command::Move(Toward::Left), &[Key::Left]),
+  (Command::Move(Toward::Right), &[Key::Right]),
+  (Command::Move(Toward::Up), &[Key::Up]),
+  (Command::Move(Toward::Down), &[Key::Down]),
   (Command::First, &[Key::Home]),
   (Command::Last, &[Key::End]),
   (Command::Enter, &[Key::Enter]),
   (Command::Special, &[Key::Alt('-')]),
   (Command::SendToSpecial, &[Key::AltShift('-')]),
+  (Command::SendAlong(false), &[Key::ShiftLeft]),
+  (Command::SendAlong(true), &[Key::ShiftRight]),
 ];
 
 impl Command {
@@ -186,8 +210,9 @@ impl Command {
   }
 }
 
-/// How the shortcut sheet shows the `Alt` chords that do as the arrows.
-const ALT_ARROWS: &str = "Alt+H J K L";
+/// How the shortcut sheet shows the WM's own keybindings, which act on
+/// what is picked.
+const WM_KEYBINDINGS: &str = "Keybindings";
 
 /// The labels of `commands`, one after another.
 fn joined_labels(commands: impl IntoIterator<Item = Command>) -> String {
@@ -201,17 +226,6 @@ pub(crate) enum Toward {
   Right,
   Up,
   Down,
-}
-
-impl From<&Direction> for Toward {
-  fn from(direction: &Direction) -> Self {
-    match direction {
-      Direction::Left => Self::Left,
-      Direction::Right => Self::Right,
-      Direction::Up => Self::Up,
-      Direction::Down => Self::Down,
-    }
-  }
 }
 
 impl Toward {
@@ -296,6 +310,11 @@ pub(crate) struct SearchField {
   /// The matches the list shows, from match `first` on.
   pub results: Vec<SearchResult>,
   pub first: usize,
+
+  /// Whether it lists its matches: not in the exposé, whose matching
+  /// windows spread out as the results themselves, so the list would
+  /// only cover them.
+  pub lists: bool,
 }
 
 /// A match as the search box lists it.
@@ -425,6 +444,111 @@ pub(crate) struct Interaction {
   /// arrows to move between them. Empty until laid out, which leaves
   /// them where they are on screen.
   pub nav: Vec<(isize, RectF)>,
+
+  /// Edge each layout with a scene has its row of miniatures along,
+  /// which the arrows follow.
+  pub orientation: Orientation,
+
+  /// What the exposé's own modifier keys do.
+  pub expose_keys: ExposeKeys,
+
+  /// The modifier of the keybinding that opened it, while still held,
+  /// and the selection then: letting go of it picks once that moved.
+  opener: Option<(Modifier, Selection)>,
+
+  /// Whether `Alt` is held for the exposé's hints.
+  shows_hints: bool,
+
+  /// Whether `Ctrl` is held to peek at the picked window.
+  is_peeking: bool,
+
+  /// Where the WM's focus was as it opened, which closing without a pick
+  /// goes back to.
+  start_focus: WmFocus,
+
+  /// Where the WM's focus is, as of the latest frame.
+  pub wm_focus: WmFocus,
+}
+
+/// Where the WM's focus is, as a frame has it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct WmFocus {
+  pub window: Option<isize>,
+  pub workspace: Option<String>,
+
+  /// Monitor of the focused workspace.
+  pub monitor: Option<u128>,
+}
+
+impl WmFocus {
+  pub fn of(frame: &OverviewFrame) -> Self {
+    Self {
+      window: frame.focused_window,
+      workspace: frame.focused_workspace.clone(),
+      monitor: frame
+        .screens
+        .iter()
+        .find(|screen| screen.is_focused)
+        .map(|screen| screen.id),
+    }
+  }
+}
+
+/// A modifier key, which the overview follows on its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Modifier {
+  Alt,
+  Ctrl,
+  Shift,
+  Win,
+}
+
+/// Workspace, step and window the keyboard is on.
+type Selection = (usize, Mode, Option<isize>);
+
+/// What the exposé's own modifier keys do, as the style has them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ExposeKeys {
+  /// Holding `Alt` shows a letter on each window to pick it by.
+  pub hints: bool,
+  /// Holding `Ctrl` enlarges the picked window.
+  pub peek: bool,
+  /// Letting go of the opening keybinding's modifier picks.
+  pub release_picks: bool,
+}
+
+impl ExposeKeys {
+  pub fn of(style: &OverviewStyle) -> Self {
+    let expose = &style.expose;
+    Self {
+      hints: expose.hints == OverviewExposeHints::Alt,
+      peek: expose.peek_key == OverviewPeekKey::Ctrl,
+      release_picks: expose.release_picks,
+    }
+  }
+}
+
+/// Letters the exposé's hints take, in order: no `h` `j` `k` `l`, which
+/// the sample config's `Alt` keybindings take.
+const HINT_LETTERS: &str = "asdfgqwertyuiopzxcvbnm";
+
+/// Which way each layout's workspaces run: the edge the exposé's and the
+/// activities' rows of miniatures sit along, and the stack's direction.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Orientation {
+  pub expose: OverviewRowSide,
+  pub activities: OverviewRowSide,
+  pub stack: OverviewStackDirection,
+}
+
+impl Orientation {
+  pub fn of(style: &OverviewStyle) -> Self {
+    Self {
+      expose: style.row(OverviewLayoutMode::Expose).1,
+      activities: style.row(OverviewLayoutMode::Activities).1,
+      stack: style.stack.direction,
+    }
+  }
 }
 
 impl Interaction {
@@ -458,7 +582,20 @@ impl Interaction {
       drag_threshold,
       digit_workspaces: Vec::new(),
       nav: Vec::new(),
+      orientation: Orientation::default(),
+      expose_keys: ExposeKeys::default(),
+      opener: None,
+      shows_hints: false,
+      is_peeking: false,
+      start_focus: WmFocus::default(),
+      wm_focus: WmFocus::default(),
     }
+  }
+
+  /// Notes where the WM's focus is as it opens.
+  pub fn opened_on(&mut self, focus: WmFocus) {
+    self.start_focus = focus.clone();
+    self.wm_focus = focus;
   }
 
   /// Index of the selected workspace: the one shown on the screen with the
@@ -623,6 +760,19 @@ impl Interaction {
       return None;
     }
 
+    // A hint's letter picks its window.
+    if let Key::Alt(letter) = key {
+      let hint = self
+        .hints(workspaces)
+        .into_iter()
+        .find(|(_, l)| *l == letter);
+      if let Some((hwnd, _)) = hint {
+        self.mode = Mode::Windows;
+        self.selected_window = Some(hwnd);
+        return self.enter(workspaces);
+      }
+    }
+
     match key {
       Key::Text(text) => {
         self.type_text(text, workspaces);
@@ -637,6 +787,91 @@ impl Interaction {
     }
   }
 
+  /// Notes that `modifier` was held as it opened, e.g. the `Alt` of the
+  /// keybinding that did.
+  pub fn opened_holding(&mut self, modifier: Option<Modifier>) {
+    self.opener = modifier.map(|modifier| (modifier, self.selection()));
+  }
+
+  fn selection(&self) -> Selection {
+    (self.selected(), self.mode, self.selected_window)
+  }
+
+  /// Follows `modifier` going down (`is_fresh` if newly pressed rather
+  /// than held) or up. Letting go of the one held since it opened picks,
+  /// as `Enter` does, once the selection moved and `release_picks` is on;
+  /// until then it shows no hints nor peeks, as Alt+Tab does.
+  pub fn modifier(
+    &mut self,
+    modifier: Modifier,
+    is_down: bool,
+    is_fresh: bool,
+    workspaces: &[OverviewWorkspace],
+  ) -> Option<OverviewAction> {
+    // Pressed anew, the opening one was let go of before the overview had
+    // the keyboard to see it.
+    if is_fresh && self.opener.is_some_and(|(held, _)| held == modifier) {
+      self.opener = None;
+    }
+
+    if let Some((_, at)) =
+      self.opener.filter(|(held, _)| *held == modifier)
+    {
+      if is_down {
+        return None;
+      }
+      self.opener = None;
+      let picks = self.expose_keys.release_picks
+        && self.layout == OverviewLayoutMode::Expose
+        && at != self.selection();
+      return if picks { self.enter(workspaces) } else { None };
+    }
+
+    let is_expose = self.layout == OverviewLayoutMode::Expose;
+    match modifier {
+      Modifier::Alt => {
+        self.shows_hints = is_down && is_expose && self.expose_keys.hints;
+      }
+      Modifier::Ctrl => {
+        self.is_peeking = is_down && is_expose && self.expose_keys.peek;
+      }
+      Modifier::Shift | Modifier::Win => {}
+    }
+    None
+  }
+
+  /// The letter on each window of the selected workspace while `Alt`
+  /// shows hints: in reading order, a search's matches first.
+  pub fn hints(
+    &self,
+    workspaces: &[OverviewWorkspace],
+  ) -> Vec<(isize, char)> {
+    if !self.shows_hints || self.layout != OverviewLayoutMode::Expose {
+      return Vec::new();
+    }
+    let is_match =
+      |hwnd: &isize| self.matches.iter().any(|m| m.hwnd == *hwnd);
+    let (matched, rest): (Vec<_>, Vec<_>) = self
+      .nav(workspaces)
+      .iter()
+      .map(|(hwnd, _)| *hwnd)
+      .partition(is_match);
+    matched
+      .into_iter()
+      .chain(rest)
+      .zip(HINT_LETTERS.chars())
+      .collect()
+  }
+
+  /// Window the exposé enlarges while `Ctrl` is held.
+  pub fn peeked(&self) -> Option<isize> {
+    let is_on =
+      self.is_peeking && self.layout == OverviewLayoutMode::Expose;
+    self
+      .selected_window
+      .filter(|_| is_on && self.mode == Mode::Windows)
+  }
+
   /// Acts on `input`, a keybinding of the WM's pressed while the overview
   /// has the keyboard, as on the key of its own that does the same.
   pub fn input(
@@ -648,7 +883,10 @@ impl Interaction {
     self.shows_shortcuts = false;
 
     let command = match input {
-      OverviewInput::Move(direction) => Command::Move(direction.into()),
+      OverviewInput::FollowFocus => {
+        self.follow_focus(workspaces);
+        return None;
+      }
       OverviewInput::FocusWorkspace(name) => {
         let monitor = self.monitor_for(name, workspaces);
         return self.go_to(name.clone(), monitor, workspaces);
@@ -669,6 +907,122 @@ impl Interaction {
     self.run(command, workspaces)
   }
 
+  /// What the WM's own keybindings act on: the picked window, or else the
+  /// selected workspace. None while carrying a window, or on a workspace
+  /// yet to be made.
+  pub fn pick(
+    &self,
+    workspaces: &[OverviewWorkspace],
+  ) -> Option<OverviewPick> {
+    let selected = self.selected();
+    let monitor = self.monitor_of(Some(selected));
+
+    match (self.mode, self.selected_window) {
+      (Mode::Carrying, _) => None,
+      (Mode::Windows, Some(hwnd)) => {
+        Some(OverviewPick::Window { hwnd, monitor })
+      }
+      _ => workspaces
+        .get(selected)
+        .filter(|workspace| !workspace.is_new)
+        .map(|workspace| OverviewPick::Workspace {
+          name: workspace.name.clone(),
+          monitor,
+        }),
+    }
+  }
+
+  /// Puts the selection on the WM's focus: its window, or else its
+  /// workspace. A window being carried or dragged keeps it.
+  fn follow_focus(&mut self, workspaces: &[OverviewWorkspace]) {
+    if self.mode == Mode::Carrying || self.drag.is_some() {
+      return;
+    }
+
+    let focus = &self.wm_focus;
+    let window = focus.window.and_then(|hwnd| {
+      let card =
+        self.card_where(focus.monitor, workspaces, |workspace| {
+          workspace.window(hwnd).is_some()
+        })?;
+      Some((card, hwnd))
+    });
+    let workspace = || {
+      let name = focus.workspace.as_ref()?;
+      self.card_where(focus.monitor, workspaces, |workspace| {
+        workspace.name == *name
+      })
+    };
+
+    if let Some((card, hwnd)) = window {
+      self.select(card);
+      self.mode = Mode::Windows;
+      self.selected_window = Some(hwnd);
+    } else if let Some(card) = workspace() {
+      self.select(card);
+      self.mode = Mode::Spaces;
+      self.selected_window = None;
+    }
+  }
+
+  /// What closing without a pick does: back to where the WM's focus was
+  /// as it opened, if it moved since (e.g. with a keybinding of the WM's).
+  /// Changes to windows stay: one moved off that workspace or minimized
+  /// meanwhile isn't gone back to, only its workspace.
+  pub fn cancel(
+    &self,
+    workspaces: &[OverviewWorkspace],
+  ) -> OverviewAction {
+    let start = &self.start_focus;
+    let (Some(name), Some(start_monitor)) =
+      (&start.workspace, start.monitor)
+    else {
+      return OverviewAction::Cancel;
+    };
+    if self.wm_focus == *start {
+      return OverviewAction::Cancel;
+    }
+
+    let card = self.card_where(start.monitor, workspaces, |workspace| {
+      workspace.name == *name
+    });
+    let monitor =
+      card.map_or(start_monitor, |card| self.monitor_of(Some(card)));
+    let window = start.window.filter(|hwnd| {
+      card
+        .and_then(|card| workspaces.get(card)?.window(*hwnd))
+        .is_some_and(|window| !window.is_minimized)
+    });
+
+    match window {
+      Some(hwnd) => OverviewAction::FocusWindow { hwnd, monitor },
+      None => OverviewAction::FocusWorkspace {
+        name: name.clone(),
+        monitor,
+      },
+    }
+  }
+
+  /// The first card that `is_it`: on `monitor`'s screen if one is there,
+  /// as the special workspace has a card on every screen.
+  fn card_where(
+    &self,
+    monitor: Option<u128>,
+    workspaces: &[OverviewWorkspace],
+    is_it: impl Fn(&OverviewWorkspace) -> bool,
+  ) -> Option<usize> {
+    let matches =
+      |index: &usize| workspaces.get(*index).is_some_and(&is_it);
+
+    self
+      .screens
+      .iter()
+      .find(|screen| Some(screen.monitor) == monitor)
+      .map_or(0..0, |screen| screen.cards.clone())
+      .find(matches)
+      .or_else(|| (0..workspaces.len()).find(matches))
+  }
+
   /// Carries out `command`. During a search, the keys that move the
   /// cursor go through its matches instead, and those that step back
   /// take the query back first.
@@ -682,7 +1036,7 @@ impl Interaction {
     }
 
     match command {
-      Command::Cancel => return Some(OverviewAction::Cancel),
+      Command::Cancel => return Some(self.cancel(workspaces)),
       Command::ShowShortcuts => self.shows_shortcuts = true,
       Command::CloseWindow => {
         let hwnd =
@@ -695,6 +1049,7 @@ impl Interaction {
       Command::Next => self.layout = self.layout.next(),
       Command::Previous => self.layout = self.layout.previous(),
       Command::Space => return self.space(workspaces),
+      Command::ClearSearch => {}
       Command::Back => match self.mode {
         Mode::Carrying => {
           self.carried = None;
@@ -726,6 +1081,9 @@ impl Interaction {
         let (name, monitor) = self.special_workspace(workspaces)?;
         return self.send_to(name, monitor, workspaces);
       }
+      Command::SendAlong(is_next) => {
+        return self.send_along(is_next, workspaces);
+      }
     }
 
     None
@@ -740,7 +1098,7 @@ impl Interaction {
   ) -> bool {
     match command {
       // The pick stays on the match gone to.
-      Command::Cancel => self.end_search(),
+      Command::Cancel | Command::ClearSearch => self.end_search(),
       Command::Back => {
         self.query.pop();
         self.follow_search(workspaces);
@@ -764,7 +1122,8 @@ impl Interaction {
       Command::Enter
       | Command::CloseWindow
       | Command::SendToWorkspace(_)
-      | Command::SendToSpecial => {
+      | Command::SendToSpecial
+      | Command::SendAlong(_) => {
         if let Some(index) = self.match_position() {
           self.goto_nth_match(index);
         }
@@ -842,6 +1201,42 @@ impl Interaction {
         action
       }
     }
+  }
+
+  /// Sends the picked or carried window to the workspace after the
+  /// selected one on its screen (before it, unless `is_next`), the
+  /// special one aside, and selects it there.
+  fn send_along(
+    &mut self,
+    is_next: bool,
+    workspaces: &[OverviewWorkspace],
+  ) -> Option<OverviewAction> {
+    let hwnd = match self.mode {
+      Mode::Spaces => return None,
+      Mode::Windows => self.selected_window?,
+      Mode::Carrying => self.carried?,
+    };
+    let selected = self.selected();
+    let cards = self.active_cards();
+    let target = if is_next {
+      (selected + 1..cards.end)
+        .find(|&index| !is_special(workspaces, index))
+    } else {
+      (cards.start..selected)
+        .rev()
+        .find(|&index| !is_special(workspaces, index))
+    }?;
+
+    let name = workspaces.get(target)?.name.clone();
+    let monitor = self.monitor_of(Some(target));
+    let action = move_action(hwnd, name, monitor, workspaces)?;
+    if self.mode == Mode::Carrying {
+      self.put_down();
+    }
+    self.select(target);
+    self.mode = Mode::Windows;
+    self.selected_window = Some(hwnd);
+    Some(action)
   }
 
   /// Whether a search is on, which typed characters and the keys that
@@ -1099,7 +1494,7 @@ impl Interaction {
       .clone()
       .filter(|index| *index < workspaces.len())
       .collect::<Vec<_>>();
-    let forward = geometry(self.layout).forward;
+    let forward = self.geometry().forward;
     let target = if toward == forward {
       row.first().copied()
     } else if toward == forward.opposite() {
@@ -1115,20 +1510,22 @@ impl Interaction {
     }
   }
 
+  fn geometry(&self) -> Geometry {
+    geometry(self.layout, self.orientation)
+  }
+
   /// Moves the cursor to what lies `toward` on screen: a window, a
-  /// workspace, the selected workspace's windows where the layout shows
-  /// them apart, or else the screen that way. With nothing that way, it
-  /// bumps.
+  /// workspace, in among the selected workspace's windows, or else the
+  /// screen that way. With nothing that way, it bumps.
   fn arrow(&mut self, toward: Toward, workspaces: &[OverviewWorkspace]) {
     let before = (self.selected(), self.mode, self.selected_window);
-    let geometry = geometry(self.layout);
+    let geometry = self.geometry();
 
     if self.mode == Mode::Windows {
       self.move_window_cursor(toward, workspaces);
     } else if let Some(delta) = geometry.step(toward) {
       self.step(delta, workspaces);
-    } else if geometry.windows == Some(toward) && self.mode == Mode::Spaces
-    {
+    } else if self.mode == Mode::Spaces && geometry.enters(toward) {
       self.enter_windows(workspaces);
     }
 
@@ -1172,25 +1569,40 @@ impl Interaction {
       None => nav.first().map(|(hwnd, _)| *hwnd),
     };
 
-    let geometry = geometry(self.layout);
+    let geometry = self.geometry();
     if let Some(hwnd) = next {
       self.selected_window = Some(hwnd);
-    } else if geometry.windows == Some(toward.opposite()) {
+    } else if geometry.windows == Windows::Apart(toward.opposite()) {
       self.mode = Mode::Spaces;
-    } else if let Some(delta) =
-      geometry.step(toward).filter(|_| geometry.windows.is_none())
+    } else if let Some(delta) = geometry
+      .step(toward)
+      .filter(|_| geometry.windows == Windows::OnCard)
     {
       self.step(delta, workspaces);
     }
   }
 
-  /// Looks inside the selected workspace, at the window picked there
-  /// last, or else its first.
+  /// Looks inside the selected workspace: at the window picked there
+  /// last, else the WM's focused window if it is there, else its first
+  /// window wholly in view (a scrolling strip's first column may be far
+  /// off screen), else its first.
   fn enter_windows(&mut self, workspaces: &[OverviewWorkspace]) {
     let nav = self.nav(workspaces);
+    let is_there =
+      |hwnd: &isize| nav.iter().any(|(other, _)| other == hwnd);
+    let first_in_view = || {
+      let workspace = workspaces.get(self.selected())?;
+      nav.iter().map(|(hwnd, _)| *hwnd).find(|hwnd| {
+        workspace.window(*hwnd).is_some_and(|window| {
+          window.on_screen == OverviewOnScreen::Whole
+        })
+      })
+    };
     let hwnd = self
       .selected_window
-      .filter(|hwnd| nav.iter().any(|(other, _)| other == hwnd))
+      .filter(is_there)
+      .or_else(|| self.wm_focus.window.filter(is_there))
+      .or_else(first_in_view)
       .or_else(|| nav.first().map(|(hwnd, _)| *hwnd));
 
     let Some(hwnd) = hwnd else {
@@ -1345,14 +1757,17 @@ impl Interaction {
         self.picked_by = PickedBy::Mouse;
         changed = true;
       }
+    }
 
-      // Pointing at a match puts the list on it too.
-      if let Some(index) =
-        self.matches.iter().position(|found| found.hwnd == hwnd)
-      {
-        changed |= self.match_index != Some(index);
-        self.match_index = Some(index);
-      }
+    // Pointing at a match puts the list on it too, wherever it shows, e.g.
+    // gathered from another workspace by the exposé's search.
+    let pointed_match = hit
+      .window
+      .filter(|_| self.mode != Mode::Carrying && !is_left_down)
+      .and_then(|hwnd| self.matches.iter().position(|m| m.hwnd == hwnd));
+    if let Some(index) = pointed_match {
+      changed |= self.match_index != Some(index);
+      self.match_index = Some(index);
     }
 
     let pressed_window = self
@@ -1456,7 +1871,7 @@ impl Interaction {
           }
         })
       }
-      Hit { .. } => Some(OverviewAction::Cancel),
+      Hit { .. } => Some(self.cancel(workspaces)),
     }
   }
 
@@ -1471,7 +1886,7 @@ impl Interaction {
     self.step(if is_down { 1 } else { -1 }, workspaces);
 
     if self.selected() == before {
-      let forward = geometry(self.layout).forward;
+      let forward = self.geometry().forward;
       self.nudge =
         Some(if is_down { forward } else { forward.opposite() });
     }
@@ -1572,6 +1987,7 @@ impl Interaction {
       keeps_window_in_view: self.picked_by != PickedBy::Mouse,
       marks_keyboard: is_active && self.screens.len() > 1,
       query: self.query.clone(),
+      matches: self.matches.iter().map(|found| found.hwnd).collect(),
       search: self.search_field(workspaces),
       search_current: self.current_match().and_then(|hwnd| {
         let index =
@@ -1580,6 +1996,12 @@ impl Interaction {
       }),
       shortcuts: (is_active && self.shows_shortcuts)
         .then(|| self.shortcuts()),
+      hints: if is_active {
+        self.hints(workspaces)
+      } else {
+        Vec::new()
+      },
+      peeked: self.peeked().filter(|_| is_active),
     }
   }
 
@@ -1590,13 +2012,15 @@ impl Interaction {
     workspaces: &[OverviewWorkspace],
   ) -> SearchField {
     let current = self.match_position();
+    let lists =
+      self.is_searching() && self.layout != OverviewLayoutMode::Expose;
     let first =
       current.map_or(0, |index| (index + 1).saturating_sub(MAX_RESULTS));
     let results = self
       .matches
       .iter()
       .skip(first)
-      .take(MAX_RESULTS)
+      .take(if lists { MAX_RESULTS } else { 0 })
       .filter_map(|found| {
         let workspace = workspaces.get(found.workspace)?;
         let window = workspace.window(found.hwnd)?;
@@ -1619,26 +2043,36 @@ impl Interaction {
       current,
       results,
       first,
+      lists,
     }
   }
 
   /// The keyboard shortcuts of every step, with the arrows `layout` goes
   /// by.
   pub fn shortcuts(&self) -> Vec<ShortcutGroup> {
-    let geometry = geometry(self.layout);
+    let geometry = self.geometry();
     let workspace_arrows = joined_labels(
       [geometry.forward.opposite(), geometry.forward].map(Command::Move),
     );
     let window_arrows = joined_labels(Toward::ALL.map(Command::Move));
-    // The arrow into the windows too, where one points at them.
+    // The arrows into the windows too.
     let look_inside = joined_labels(
-      std::iter::once(Command::Space)
-        .chain(geometry.windows.map(Command::Move)),
+      std::iter::once(Command::Space).chain(
+        Toward::ALL
+          .into_iter()
+          .filter(|toward| geometry.enters(*toward))
+          .map(Command::Move),
+      ),
     );
     let send = format!(
       "{} {}",
       Command::SendToWorkspace(1).label(),
       Command::SendToSpecial.label()
+    );
+    let send_along = format!(
+      "{} {}",
+      Command::SendAlong(false).label(),
+      Command::SendAlong(true).label()
     );
     let matches =
       format!("{} {}", Command::Next.label(), Command::Previous.label());
@@ -1647,8 +2081,10 @@ impl Interaction {
       Shortcut::new(&look_inside, "look inside"),
       Shortcut::new(&window_arrows, "pick a window"),
       Shortcut::new(&Command::Enter.label(), "go to it"),
+      Shortcut::new(WM_KEYBINDINGS, "act on it"),
       Shortcut::new(&Command::CloseWindow.label(), "close it"),
       Shortcut::new(&send, "send it there"),
+      Shortcut::new(&send_along, "send it along"),
       Shortcut::new(&Command::Back.label(), "back"),
     ];
 
@@ -1657,7 +2093,6 @@ impl Interaction {
         title: "Workspaces",
         shortcuts: vec![
           Shortcut::new(&workspace_arrows, "select"),
-          Shortcut::new(ALT_ARROWS, "as the arrows"),
           Shortcut::new(&Command::Workspace(1).label(), "go to one"),
           Shortcut::new(&Command::Special.label(), "special"),
           Shortcut::new(&Command::Enter.label(), "go there"),
@@ -1689,6 +2124,10 @@ impl Interaction {
           Shortcut::new(&Command::Enter.label(), "go to the match"),
           Shortcut::new(&Command::Back.label(), "erase"),
           Shortcut::new(&Command::Cancel.label(), "clear"),
+          Shortcut::new(
+            &Command::ClearSearch.label(),
+            "clear, staying open",
+          ),
         ],
       },
     ]
@@ -1745,6 +2184,9 @@ pub(crate) struct ScreenFocus {
   /// Search query, whose matches show on every screen.
   pub query: String,
 
+  /// Windows matching `query`, as the search counts and lists them.
+  pub matches: Vec<isize>,
+
   /// The search field.
   pub search: SearchField,
 
@@ -1754,12 +2196,19 @@ pub(crate) struct ScreenFocus {
 
   /// The keyboard shortcuts, while their sheet is open on this screen.
   pub shortcuts: Option<Vec<ShortcutGroup>>,
+
+  /// The exposé's hints, while `Alt` shows them on this screen: each
+  /// window's letter.
+  pub hints: Vec<(isize, char)>,
+
+  /// Window the exposé enlarges while `Ctrl` is held.
+  pub peeked: Option<isize>,
 }
 
 impl ScreenFocus {
   /// Whether `window` matches the search query.
   pub fn is_match(&self, window: &OverviewWindow) -> bool {
-    match_score(window, &self.query).is_some()
+    self.matches.contains(&window.hwnd)
   }
 }
 
@@ -1819,6 +2268,9 @@ fn home_special(workspaces: &[OverviewWorkspace]) -> Option<usize> {
 /// The windows matching `query` on every screen, best first, then in
 /// order. The special workspace's windows count once, on the screen
 /// showing it if any does, else on the first.
+///
+/// Letters in order only count while no window holds the query as typed:
+/// beside real matches they are noise ("tea" finding "Ticket details").
 fn find_matches(
   query: &str,
   workspaces: &[OverviewWorkspace],
@@ -1855,6 +2307,9 @@ fn find_matches(
     })
     .collect::<Vec<_>>();
 
+  if matches.iter().any(|(score, _)| *score < LOOSE_MATCH) {
+    matches.retain(|(score, _)| *score < LOOSE_MATCH);
+  }
   matches.sort_by_key(|(score, _)| *score);
   matches.into_iter().map(|(_, found)| found).collect()
 }
@@ -1865,10 +2320,21 @@ struct Geometry {
   /// Way its workspaces run, first to last.
   forward: Toward,
 
-  /// Way from the workspaces to the selected one's windows, where those
-  /// show apart from them. `None` where they show on its card, which no
-  /// arrow points into.
-  windows: Option<Toward>,
+  /// Where the selected workspace's windows show.
+  windows: Windows,
+}
+
+/// Where a layout shows the selected workspace's windows, for the arrows
+/// to go in among them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Windows {
+  /// Apart from the workspaces, that way from them: that arrow goes in,
+  /// and the opposite one off their edge goes back out.
+  Apart(Toward),
+
+  /// On the workspace's card: either arrow across the workspaces goes in,
+  /// and one along them off the windows' edge goes on to the next.
+  OnCard,
 }
 
 impl Geometry {
@@ -1883,20 +2349,43 @@ impl Geometry {
       None
     }
   }
+
+  /// Whether an arrow `toward` goes from the selected workspace in among
+  /// its windows.
+  fn enters(self, toward: Toward) -> bool {
+    match self.windows {
+      Windows::Apart(way) => toward == way,
+      Windows::OnCard => self.step(toward).is_none(),
+    }
+  }
 }
 
-fn geometry(layout: OverviewLayoutMode) -> Geometry {
-  match layout {
-    OverviewLayoutMode::Activities | OverviewLayoutMode::Expose => {
-      Geometry {
-        forward: Toward::Right,
-        windows: Some(Toward::Down),
-      }
+/// How the arrows go in `layout`, its row of miniatures along `side`
+/// where it has one: along the row, and from it into the windows.
+fn geometry(layout: OverviewLayoutMode, sides: Orientation) -> Geometry {
+  let side = match layout {
+    OverviewLayoutMode::Expose => sides.expose,
+    OverviewLayoutMode::Activities => sides.activities,
+    OverviewLayoutMode::Stack => {
+      let forward = match sides.stack {
+        OverviewStackDirection::Vertical => Toward::Down,
+        OverviewStackDirection::Horizontal => Toward::Right,
+      };
+      return Geometry {
+        forward,
+        windows: Windows::OnCard,
+      };
     }
-    OverviewLayoutMode::Stack => Geometry {
-      forward: Toward::Down,
-      windows: None,
-    },
+  };
+  let (forward, windows) = match side {
+    OverviewRowSide::Top => (Toward::Right, Toward::Down),
+    OverviewRowSide::Bottom => (Toward::Right, Toward::Up),
+    OverviewRowSide::Left => (Toward::Down, Toward::Right),
+    OverviewRowSide::Right => (Toward::Down, Toward::Left),
+  };
+  Geometry {
+    forward,
+    windows: Windows::Apart(windows),
   }
 }
 
@@ -2043,24 +2532,37 @@ fn find(
     })
 }
 
-/// Where `query` sits in the window's title or process name, lower being
-/// better; `None` when it is in neither.
-fn match_score(window: &OverviewWindow, query: &str) -> Option<usize> {
-  if query.is_empty() {
-    return None;
-  }
-  lowercase_match_score(window, &query.to_lowercase())
-}
-
-/// `match_score` for a `query` already in lower case.
+/// Where `query`, in lower case, sits in the window's title or process
+/// name, lower being better; `None` when it is in neither.
 fn lowercase_match_score(
   window: &OverviewWindow,
   query: &str,
 ) -> Option<usize> {
   [&window.title, &window.process_name]
     .into_iter()
-    .filter_map(|text| text.to_lowercase().find(query))
+    .filter_map(|text| text_score(&text.to_lowercase(), query))
     .min()
+}
+
+/// Score of a match by letters in order with gaps, which ranks after
+/// every exact one.
+const LOOSE_MATCH: usize = 1 << 16;
+
+/// Where `query` sits in `text`, lower being better: an exact match at
+/// its position, else its letters in order with gaps (e.g. "vsc" in
+/// "visual studio code"), the tighter the better. `None` for neither.
+fn text_score(text: &str, query: &str) -> Option<usize> {
+  if let Some(at) = text.find(query) {
+    return Some(at);
+  }
+
+  let mut letters = text.char_indices();
+  let mut span: Option<(usize, usize)> = None;
+  for wanted in query.chars() {
+    let (at, _) = letters.find(|(_, letter)| *letter == wanted)?;
+    span = Some(span.map_or((at, at), |(first, _)| (first, at)));
+  }
+  span.map(|(first, last)| LOOSE_MATCH + (last - first))
 }
 
 /// Whether card `index` is the special workspace's.
@@ -2073,13 +2575,15 @@ fn is_special(workspaces: &[OverviewWorkspace], index: usize) -> bool {
 #[cfg(test)]
 mod tests {
   use super::{
-    all_workspaces, Control, Hit, Interaction, Key, Mode, SearchField,
-    Toward, BINDINGS, MAX_RESULTS,
+    all_workspaces, find_matches, text_score, Control, ExposeKeys, Hit,
+    Interaction, Key, Mode, Modifier, Orientation, SearchField, Toward,
+    WmFocus, BINDINGS, LOOSE_MATCH, MAX_RESULTS,
   };
   use crate::{
-    overview::layout::RectF, Direction, OverviewAction, OverviewInput,
-    OverviewLayoutMode, OverviewScreen, OverviewWindow, OverviewWorkspace,
-    Point, Rect,
+    overview::layout::RectF, OverviewAction, OverviewInput,
+    OverviewLayoutMode, OverviewOnScreen, OverviewPick, OverviewRowSide,
+    OverviewScreen, OverviewStackDirection, OverviewWindow,
+    OverviewWorkspace, Point, Rect,
   };
 
   /// ID of the monitor of the screen most tests have.
@@ -2125,9 +2629,10 @@ mod tests {
       title: title.to_string(),
       process_name: format!("{title}.exe"),
       rect,
+      is_tiling: true,
       is_minimized: false,
       is_hidden_tab: false,
-      is_scrolled_off: false,
+      on_screen: OverviewOnScreen::Whole,
       opacity: u8::MAX,
       overlays: Vec::new(),
       border: None,
@@ -2244,7 +2749,6 @@ mod tests {
       [
         vec![
           "\u{2190}\u{2192}",
-          "Alt+H J K L",
           "Alt+1\u{2013}9",
           "Alt+-",
           "\u{23ce}",
@@ -2255,8 +2759,10 @@ mod tests {
           "Space\u{2193}",
           "\u{2190}\u{2191}\u{2193}\u{2192}",
           "\u{23ce}",
+          "Keybindings",
           "Del",
           "Alt+\u{21e7}1\u{2013}9 Alt+\u{21e7}-",
+          "\u{21e7}\u{2190} \u{21e7}\u{2192}",
           "\u{232b}",
         ],
         vec![
@@ -2270,7 +2776,8 @@ mod tests {
           "Tab \u{21e7}Tab",
           "\u{23ce}",
           "\u{232b}",
-          "Esc"
+          "Esc",
+          "Ctrl+\u{232b}"
         ],
       ]
     );
@@ -2283,7 +2790,7 @@ mod tests {
     press(&mut state, &[Key::Left, Key::Left]);
     assert_eq!(state.selected(), 0);
 
-    press(&mut state, &[Key::Alt('l'), Key::Right, Key::Right]);
+    press(&mut state, &[Key::Right, Key::Right, Key::Right]);
     assert_eq!(state.selected(), 2);
 
     press(&mut state, &[Key::Home]);
@@ -2391,6 +2898,33 @@ mod tests {
       press(&mut state, &[Key::Alt('3')]),
       Some(focus_workspace("3"))
     );
+  }
+
+  /// Shift and an arrow send the picked window to the workspace beside
+  /// its own, selected there, and do nothing past the last one.
+  #[test]
+  fn shifted_arrows_send_the_picked_window_along_and_follow_it() {
+    let mut state = interaction();
+    assert_eq!(press(&mut state, &[Key::ShiftRight]), None, "browsing");
+
+    press(&mut state, &[Key::Left, Key::Space]);
+    assert_eq!(state.selected_window, Some(11));
+    assert_eq!(
+      press(&mut state, &[Key::ShiftRight]),
+      Some(OverviewAction::MoveWindow {
+        hwnd: 11,
+        workspace: "2".to_string(),
+        monitor: MONITOR,
+      })
+    );
+    assert_eq!(state.selected(), 1);
+    assert_eq!(state.mode, Mode::Windows);
+    assert_eq!(state.selected_window, Some(11), "follows it");
+
+    let mut state = interaction();
+    press(&mut state, &[Key::Left, Key::Space]);
+    assert_eq!(press(&mut state, &[Key::ShiftLeft]), None, "the first");
+    assert_eq!(state.selected(), 0);
   }
 
   #[test]
@@ -2575,8 +3109,248 @@ mod tests {
     );
   }
 
+  /// An exposé with every key option on, on the first workspace, whose
+  /// windows are 11 (left) and 12 (right).
+  fn expose_with_keys() -> Interaction {
+    let mut state = single(&workspaces(), OverviewLayoutMode::Expose);
+    state.expose_keys = ExposeKeys {
+      hints: true,
+      peek: true,
+      release_picks: true,
+    };
+    press(&mut state, &[Key::Left]);
+    state
+  }
+
+  /// Holding `Alt` letters the windows in reading order; `Alt` + a letter
+  /// picks its window. Letting go hides them.
   #[test]
-  fn the_stack_steps_down_its_column_and_only_space_goes_inside() {
+  fn alt_shows_hints_that_pick_their_window() {
+    let workspaces = workspaces();
+    let mut state = expose_with_keys();
+    assert!(state.hints(&workspaces).is_empty());
+
+    state.modifier(Modifier::Alt, true, true, &workspaces);
+    assert_eq!(state.hints(&workspaces), vec![(11, 'a'), (12, 's')]);
+    assert_eq!(
+      press(&mut state, &[Key::Alt('s')]),
+      Some(focus_window(12))
+    );
+
+    let mut state = expose_with_keys();
+    state.modifier(Modifier::Alt, true, true, &workspaces);
+    state.modifier(Modifier::Alt, false, false, &workspaces);
+    assert!(state.hints(&workspaces).is_empty());
+    // Not a hint's letter: as without hints.
+    state.modifier(Modifier::Alt, true, true, &workspaces);
+    assert_eq!(press(&mut state, &[Key::Alt('z')]), None);
+
+    // Only in the exposé, and only when on.
+    let mut state = expose_with_keys();
+    state.layout = OverviewLayoutMode::Activities;
+    state.modifier(Modifier::Alt, true, true, &workspaces);
+    assert!(state.hints(&workspaces).is_empty());
+    let mut state = expose_with_keys();
+    state.expose_keys.hints = false;
+    state.modifier(Modifier::Alt, true, true, &workspaces);
+    assert!(state.hints(&workspaces).is_empty());
+  }
+
+  /// A search's matches get the first letters.
+  #[test]
+  fn hints_letter_matches_first() {
+    let workspaces = workspaces();
+    let mut state = expose_with_keys();
+    press(&mut state, &[Key::Text('e'), Key::Text('d')]);
+    state.modifier(Modifier::Alt, true, true, &workspaces);
+    let hints = state.hints(&workspaces);
+    assert_eq!(hints.first(), Some(&(12, 'a')), "{hints:?}");
+  }
+
+  /// Opened by `Alt` + a key, the held `Alt` shows no hints; letting go
+  /// of it picks once the selection moved, as Alt+Tab does, and not if
+  /// it didn't. After that, `Alt` shows hints again.
+  #[test]
+  fn letting_go_of_the_opening_modifier_picks_once_moved() {
+    let workspaces = workspaces();
+    let mut state = expose_with_keys();
+    state.opened_holding(Some(Modifier::Alt));
+    state.modifier(Modifier::Alt, true, false, &workspaces);
+    assert!(state.hints(&workspaces).is_empty(), "still the opener's");
+    assert_eq!(
+      state.modifier(Modifier::Alt, false, false, &workspaces),
+      None
+    );
+    state.modifier(Modifier::Alt, true, true, &workspaces);
+    assert!(!state.hints(&workspaces).is_empty());
+
+    let mut state = expose_with_keys();
+    state.opened_holding(Some(Modifier::Alt));
+    press(&mut state, &[Key::Down, Key::Right]);
+    assert_eq!(
+      state.modifier(Modifier::Alt, false, false, &workspaces),
+      Some(focus_window(12))
+    );
+
+    // Off, letting go only ends the hold.
+    let mut state = expose_with_keys();
+    state.expose_keys.release_picks = false;
+    state.opened_holding(Some(Modifier::Alt));
+    press(&mut state, &[Key::Down]);
+    assert_eq!(
+      state.modifier(Modifier::Alt, false, false, &workspaces),
+      None
+    );
+  }
+
+  /// A fresh press of the opening modifier means it was let go of unseen:
+  /// it is a press like any other.
+  #[test]
+  fn a_fresh_press_ends_the_opening_hold() {
+    let workspaces = workspaces();
+    let mut state = expose_with_keys();
+    state.opened_holding(Some(Modifier::Alt));
+    press(&mut state, &[Key::Down]);
+    state.modifier(Modifier::Alt, true, true, &workspaces);
+    assert!(!state.hints(&workspaces).is_empty());
+    assert_eq!(
+      state.modifier(Modifier::Alt, false, false, &workspaces),
+      None
+    );
+  }
+
+  /// Holding `Ctrl` peeks at the picked window, and only that.
+  #[test]
+  fn ctrl_peeks_at_the_picked_window() {
+    let workspaces = workspaces();
+    let mut state = expose_with_keys();
+    state.modifier(Modifier::Ctrl, true, true, &workspaces);
+    assert_eq!(state.peeked(), None, "no window picked");
+
+    press(&mut state, &[Key::Down]);
+    assert_eq!(state.peeked(), Some(11));
+    state.modifier(Modifier::Ctrl, false, false, &workspaces);
+    assert_eq!(state.peeked(), None);
+
+    state.expose_keys.peek = false;
+    state.modifier(Modifier::Ctrl, true, true, &workspaces);
+    assert_eq!(state.peeked(), None);
+  }
+
+  /// Wherever the row sits, the arrows along it step through the
+  /// workspaces, the one pointing away from it goes into the windows, and
+  /// the one back from the windows' edge returns to it.
+  #[test]
+  fn arrows_follow_the_row_to_any_edge() {
+    let key = |toward| match toward {
+      Toward::Left => Key::Left,
+      Toward::Right => Key::Right,
+      Toward::Up => Key::Up,
+      Toward::Down => Key::Down,
+    };
+    let cases = [
+      (OverviewRowSide::Top, Toward::Right, Toward::Down),
+      (OverviewRowSide::Bottom, Toward::Right, Toward::Up),
+      (OverviewRowSide::Left, Toward::Down, Toward::Right),
+      (OverviewRowSide::Right, Toward::Down, Toward::Left),
+    ];
+    for (side, forward, into) in cases {
+      for layout in
+        [OverviewLayoutMode::Activities, OverviewLayoutMode::Expose]
+      {
+        let mut state = single(&workspaces(), layout);
+        state.orientation = Orientation {
+          expose: side,
+          activities: side,
+          ..Orientation::default()
+        };
+        let case = format!("{side:?} in {layout:?}");
+
+        press(&mut state, &[key(forward.opposite())]);
+        assert_eq!(state.selected(), 0, "{case}");
+        press(&mut state, &[key(forward)]);
+        assert_eq!(state.selected(), 1, "{case}");
+
+        // Across the row is no workspace: off the screen, or a bump.
+        press(&mut state, &[key(into.opposite())]);
+        assert_eq!((state.selected(), state.mode), (1, Mode::Spaces));
+
+        press(&mut state, &[key(into)]);
+        assert_eq!(state.mode, Mode::Windows, "{case}");
+        assert_eq!(state.selected_window, Some(21), "{case}");
+        press(&mut state, &[key(into.opposite())]);
+        assert_eq!(state.mode, Mode::Spaces, "back to the row: {case}");
+      }
+    }
+  }
+
+  /// Side by side, the stack goes along with `←` `→`, and `↑` `↓` go in
+  /// among the selected workspace's windows.
+  #[test]
+  fn a_horizontal_stack_goes_along_with_left_and_right() {
+    let mut state = single(&workspaces(), OverviewLayoutMode::Stack);
+    state.orientation.stack = OverviewStackDirection::Horizontal;
+    press(&mut state, &[Key::Right]);
+    assert_eq!(state.selected(), 2);
+    press(&mut state, &[Key::Left, Key::Left]);
+    assert_eq!(state.selected(), 0);
+    press(&mut state, &[Key::Up]);
+    assert_eq!((state.selected(), state.mode), (0, Mode::Windows));
+
+    // Off the windows' edge along the stack, on to the next workspace.
+    press(&mut state, &[Key::Right, Key::Right]);
+    assert_eq!((state.selected(), state.mode), (1, Mode::Spaces));
+  }
+
+  /// The stack shows the windows on the cards, so the arrows across it go
+  /// in among them: onto the WM's focus there, or else the first in view.
+  #[test]
+  fn arrows_across_the_stack_go_in_among_the_windows() {
+    let mut workspaces = workspaces();
+    let mut state = single(&workspaces, OverviewLayoutMode::Stack);
+    let press = |state: &mut Interaction, keys: &[Key]| {
+      for key in keys {
+        state.key(*key, &workspaces);
+      }
+      (state.selected(), state.mode, state.selected_window)
+    };
+
+    assert_eq!(
+      press(&mut state, &[Key::Up, Key::Right]),
+      (0, Mode::Windows, Some(11))
+    );
+    assert_eq!(
+      press(&mut state, &[Key::Right]),
+      (0, Mode::Windows, Some(12))
+    );
+
+    state.wm_focus.window = Some(12);
+    assert_eq!(
+      press(&mut state, &[Key::Backspace, Key::Left]),
+      (0, Mode::Windows, Some(12)),
+      "onto the WM's focus"
+    );
+
+    // A strip's first column, cut off at the screen's edge, is passed
+    // over.
+    workspaces[0].windows[1].on_screen = OverviewOnScreen::Cut;
+    let mut state = single(&workspaces, OverviewLayoutMode::Stack);
+    for key in [Key::Up, Key::Left] {
+      state.key(key, &workspaces);
+    }
+    assert_eq!(state.selected_window, Some(12), "the first in view");
+
+    let look_inside = state
+      .shortcuts()
+      .into_iter()
+      .find(|group| group.title == "Windows")
+      .and_then(|group| group.shortcuts.into_iter().next())
+      .map(|shortcut| shortcut.key);
+    assert_eq!(look_inside.as_deref(), Some("Space\u{2190}\u{2192}"));
+  }
+
+  #[test]
+  fn the_stack_steps_down_its_column_and_sideways_goes_inside() {
     let workspaces = workspaces();
     let mut state = single(&workspaces, OverviewLayoutMode::Stack);
     let mut press = |keys: &[Key]| {
@@ -2589,9 +3363,11 @@ mod tests {
     assert_eq!(press(&[Key::Down]), (2, Mode::Spaces, None));
     assert_eq!(press(&[Key::Up, Key::Up]), (0, Mode::Spaces, None));
 
-    // No arrow points into a card's windows: sideways only bumps.
-    assert_eq!(press(&[Key::Right]), (0, Mode::Spaces, None));
-    assert_eq!(press(&[Key::Left]), (0, Mode::Spaces, None));
+    // Sideways goes in among a card's windows, as `Space` does.
+    assert_eq!(press(&[Key::Right]), (0, Mode::Windows, Some(11)));
+    assert_eq!(press(&[Key::Backspace]), (0, Mode::Spaces, None));
+    assert_eq!(press(&[Key::Left]), (0, Mode::Windows, Some(11)));
+    assert_eq!(press(&[Key::Backspace]), (0, Mode::Spaces, None));
 
     assert_eq!(press(&[Key::Space]), (0, Mode::Windows, Some(11)));
     assert_eq!(press(&[Key::Right]), (0, Mode::Windows, Some(12)));
@@ -2631,19 +3407,27 @@ mod tests {
     for layout in OverviewLayoutMode::ALL {
       let workspaces = workspaces();
       let mut state = single(&workspaces, layout);
-      let across = match layout {
+      // In the stack, across it first goes in among the windows.
+      let (across, mode) = match layout {
         OverviewLayoutMode::Activities | OverviewLayoutMode::Expose => {
-          [Key::Up, Key::Up]
+          ([(Key::Up, Toward::Up), (Key::Up, Toward::Up)], Mode::Spaces)
         }
-        OverviewLayoutMode::Stack => [Key::Left, Key::Right],
+        OverviewLayoutMode::Stack => {
+          state.key(Key::Left, &workspaces);
+          (
+            [(Key::Left, Toward::Left), (Key::Right, Toward::Right)],
+            Mode::Windows,
+          )
+        }
       };
 
-      for (key, toward) in across.into_iter().zip(
-        [[Toward::Up, Toward::Up], [Toward::Left, Toward::Right]]
-          [usize::from(layout == OverviewLayoutMode::Stack)],
-      ) {
+      for (key, toward) in across {
         state.key(key, &workspaces);
-        assert_eq!((state.selected(), state.mode), (1, Mode::Spaces));
+        assert_eq!(
+          (state.selected(), state.mode),
+          (1, mode),
+          "{layout:?}"
+        );
         assert_eq!(state.take_nudge(), Some(toward), "{layout:?}");
       }
     }
@@ -2763,6 +3547,28 @@ mod tests {
     assert_eq!(state.selected_window, Some(21));
   }
 
+  /// A match pointed at elsewhere than the shown workspace, e.g. gathered
+  /// into its room by the exposé's search, takes the list, but not the
+  /// selection.
+  #[test]
+  fn pointing_at_a_match_anywhere_puts_the_list_on_it() {
+    let mut state = interaction();
+    press(&mut state, &typed("e"));
+    let selected = (state.selected(), state.selected_window);
+
+    for hwnd in [11, 12] {
+      let hit = Hit {
+        workspace: Some(0),
+        window: Some(hwnd),
+        ..Hit::default()
+      };
+      state.mouse_move((10.0, 10.0), hit, false);
+      assert_eq!(state.current_match(), Some(hwnd));
+    }
+    assert_eq!(state.selected(), selected.0);
+    assert_eq!(state.selected_window, selected.1);
+  }
+
   #[test]
   fn space_on_an_empty_workspace_stays_put() {
     let mut state = interaction();
@@ -2833,21 +3639,16 @@ mod tests {
   }
 
   #[test]
-  fn the_wm_keybindings_do_as_the_overview_keys() {
+  fn the_wm_workspace_keybindings_do_as_the_overview_keys() {
     let workspaces = workspaces();
     let named = |name: &str| name.to_string();
 
-    // `focus --direction` and `move --direction` are the arrows.
     let mut state = interaction();
-    state.input(&OverviewInput::Move(Direction::Left), &workspaces);
-    assert_eq!(state.selected(), 0);
-    state.input(&OverviewInput::Move(Direction::Down), &workspaces);
+    press(&mut state, &[Key::Left, Key::Down, Key::Right]);
     assert_eq!(
       (state.mode, state.selected_window),
-      (Mode::Windows, Some(11))
+      (Mode::Windows, Some(12))
     );
-    state.input(&OverviewInput::Move(Direction::Right), &workspaces);
-    assert_eq!(state.selected_window, Some(12));
 
     // `move --workspace` sends what is picked, `close` closes it, and
     // `focus --workspace` goes there.
@@ -2878,13 +3679,115 @@ mod tests {
     assert_eq!(state.selected(), 2);
     state.input(&OverviewInput::PreviousWorkspace, &workspaces);
     assert_eq!(state.selected(), 1);
+  }
 
-    // During a search, a direction steps through its matches.
-    press(&mut state, &typed("e"));
-    let first = state.selected_window;
-    state.input(&OverviewInput::Move(Direction::Down), &workspaces);
-    assert_ne!(state.selected_window, first);
-    assert_eq!(state.query, "e");
+  #[test]
+  fn the_wm_keybindings_act_on_what_is_picked() {
+    let mut workspaces = workspaces();
+    workspaces.push(OverviewWorkspace {
+      is_new: true,
+      ..card("4")
+    });
+    let mut state = single(&workspaces, OverviewLayoutMode::Activities);
+
+    assert_eq!(
+      state.pick(&workspaces),
+      Some(OverviewPick::Workspace {
+        name: "2".to_string(),
+        monitor: MONITOR,
+      }),
+      "the browsed workspace"
+    );
+
+    state.key(Key::Space, &workspaces);
+    assert_eq!(
+      state.pick(&workspaces),
+      Some(OverviewPick::Window {
+        hwnd: 21,
+        monitor: MONITOR,
+      })
+    );
+
+    state.key(Key::Space, &workspaces);
+    assert_eq!(state.pick(&workspaces), None, "carrying it");
+
+    let mut state = single(&workspaces, OverviewLayoutMode::Activities);
+    state.key(Key::End, &workspaces);
+    assert_eq!(
+      state.pick(&workspaces),
+      None,
+      "a workspace yet to be made"
+    );
+  }
+
+  #[test]
+  fn the_selection_follows_the_wm_focus() {
+    let workspaces = workspaces();
+    let mut state = interaction();
+    let focus = |window: Option<isize>, workspace: &str| WmFocus {
+      window,
+      workspace: Some(workspace.to_string()),
+      monitor: Some(MONITOR),
+    };
+    let at = |state: &Interaction| {
+      (state.selected(), state.mode, state.selected_window)
+    };
+
+    // E.g. `focus --direction` went on to another workspace's window.
+    state.wm_focus = focus(Some(12), "1");
+    assert_eq!(
+      state.input(&OverviewInput::FollowFocus, &workspaces),
+      None
+    );
+    assert_eq!(at(&state), (0, Mode::Windows, Some(12)));
+
+    // On an empty workspace, it browses that.
+    state.wm_focus = focus(None, "3");
+    state.input(&OverviewInput::FollowFocus, &workspaces);
+    assert_eq!(at(&state), (2, Mode::Spaces, None));
+
+    // A carried window stays carried.
+    press(&mut state, &[Key::Left, Key::Space, Key::Space]);
+    state.wm_focus = focus(Some(12), "1");
+    state.input(&OverviewInput::FollowFocus, &workspaces);
+    assert_eq!(at(&state), (1, Mode::Carrying, Some(21)));
+  }
+
+  #[test]
+  fn closing_without_a_pick_goes_back_to_where_the_focus_was() {
+    let mut workspaces = workspaces();
+    let start = WmFocus {
+      window: Some(21),
+      workspace: Some("2".to_string()),
+      monitor: Some(MONITOR),
+    };
+    let mut state = interaction();
+    state.opened_on(start.clone());
+
+    assert_eq!(
+      state.key(Key::Escape, &workspaces),
+      Some(OverviewAction::Cancel),
+      "the focus never moved"
+    );
+
+    // A keybinding of the WM's moved it.
+    state.wm_focus = WmFocus {
+      window: Some(12),
+      workspace: Some("1".to_string()),
+      ..start
+    };
+    assert_eq!(
+      state.key(Key::Escape, &workspaces),
+      Some(focus_window(21))
+    );
+
+    // Moved off its workspace meanwhile, the window isn't followed.
+    let moved = workspaces[1].windows.remove(0);
+    workspaces[2].windows.push(moved);
+    assert_eq!(
+      state.key(Key::Escape, &workspaces),
+      Some(focus_workspace("2"))
+    );
   }
 
   #[test]
@@ -2901,6 +3804,57 @@ mod tests {
       state.input(&OverviewInput::FocusSpecialWorkspace, &workspaces),
       Some(focus_workspace("special"))
     );
+  }
+
+  /// Exact matches rank by where they start, before any by letters in
+  /// order, which rank by how tight they are.
+  #[test]
+  fn search_matches_exactly_then_by_letters_in_order() {
+    let code = "visual studio code";
+    assert_eq!(text_score(code, "studio"), Some(7));
+    assert_eq!(text_score(code, "vsc"), Some(LOOSE_MATCH + 14));
+    assert_eq!(text_score(code, "vsd"), Some(LOOSE_MATCH + 10));
+    assert!(text_score(code, "vsd") < text_score(code, "vsc"));
+    assert!(text_score(code, "code") < text_score(code, "vsc"));
+    assert_eq!(text_score(code, "csv"), None, "not in order");
+    assert_eq!(text_score(code, "vsx"), None);
+    assert_eq!(text_score("terminal", "t"), Some(0));
+  }
+
+  #[test]
+  fn letters_in_order_only_match_without_an_exact_match() {
+    let at = |hwnd, title: &str| {
+      window(hwnd, title, Rect::from_xy(0, 0, 960, 540))
+    };
+    let workspaces = vec![OverviewWorkspace {
+      is_displayed: true,
+      windows: vec![
+        at(1, "Chat | Microsoft Teams"),
+        at(2, "Ticket details"),
+        at(3, "Visual Studio Code"),
+      ],
+      ..card("1")
+    }];
+    let found = |query: &str| {
+      find_matches(query, &workspaces)
+        .iter()
+        .map(|found| found.hwnd)
+        .collect::<Vec<_>>()
+    };
+
+    assert_eq!(found("tea"), [1], "the loose \"ticket details\" drops");
+    assert_eq!(found("vsc"), [3], "loose, with nothing exact");
+
+    // What the screens show matches what the search counts.
+    let mut state = single(&workspaces, OverviewLayoutMode::Expose);
+    press_on(&mut state, &workspaces, &typed("tea"));
+    let focus = state.focus(0, &workspaces);
+    let shown = workspaces[0]
+      .windows
+      .iter()
+      .filter(|window| focus.is_match(window))
+      .count();
+    assert_eq!(shown, focus.search.hits);
   }
 
   #[test]
@@ -3006,7 +3960,7 @@ mod tests {
       ([Key::Tab], (Some(11), Some(1))),
       ([Key::Down], (Some(21), Some(2))),
       ([Key::Right], (Some(12), Some(0))),
-      ([Key::Alt('k')], (Some(21), Some(2))),
+      ([Key::Up], (Some(21), Some(2))),
       ([Key::BackTab], (Some(11), Some(1))),
       ([Key::Left], (Some(12), Some(0))),
       ([Key::Up], (Some(21), Some(2))),
@@ -3599,8 +4553,11 @@ mod tests {
     let mut state =
       Interaction::new(&screens, OverviewLayoutMode::Stack, 6.0);
 
-    // Sideways is the next screen, whether browsing or among windows.
+    // Sideways goes in among the windows, then off their edge onto the
+    // next screen.
     press_on(&mut state, &workspaces, &[Key::Down, Key::Up, Key::Right]);
+    assert_eq!((state.active, state.mode), (0, Mode::Windows));
+    press_on(&mut state, &workspaces, &[Key::Right]);
     assert_eq!((state.active, state.selected()), (1, 3));
     assert_eq!(state.mode, Mode::Spaces);
 
@@ -3708,9 +4665,9 @@ mod tests {
       "on every screen"
     );
 
-    // Typing alone took the keyboard to its screen.
-    assert_eq!((state.active, state.selected()), (1, 3));
-    assert_eq!(state.selected_window, Some(31));
+    // Typing alone leaves the view where it is; going to the match takes
+    // it there.
+    assert_eq!((state.active, state.selected_window), (0, None));
     assert_eq!(
       press_on(&mut state, &workspaces, &[Key::Enter]),
       Some(OverviewAction::FocusWindow {
@@ -3796,6 +4753,34 @@ mod tests {
 
     press(&mut state, &[Key::Escape]);
     assert_eq!(field(&state), SearchField::default());
+  }
+
+  #[test]
+  fn the_expose_searches_without_a_list() {
+    let workspaces = workspaces();
+    let mut state = single(&workspaces, OverviewLayoutMode::Expose);
+    press_on(&mut state, &workspaces, &[Key::Text('e')]);
+
+    let field = state.search_field(&workspaces);
+    assert!(!field.lists);
+    assert!(field.results.is_empty());
+    assert_eq!((field.hits, field.current), (3, Some(0)), "still counted");
+  }
+
+  #[test]
+  fn ctrl_backspace_clears_the_query_and_stays_open() {
+    let mut state = interaction();
+    press(&mut state, &typed("edit"));
+    assert!(state.is_searching());
+
+    assert_eq!(press(&mut state, &[Key::CtrlBackspace]), None);
+    assert!(!state.is_searching());
+    assert_eq!(state.query, "");
+
+    // Without a query, it neither steps back nor closes.
+    let mode = state.mode;
+    assert_eq!(press(&mut state, &[Key::CtrlBackspace]), None);
+    assert_eq!(state.mode, mode);
   }
 
   #[test]

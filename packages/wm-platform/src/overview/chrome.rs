@@ -138,7 +138,7 @@ const SHADOW: (f32, f32) = (22.0, 5.0);
 const MAX_PICTURE_PIXELS: f32 = 8_388_608.0;
 
 /// Corner radius of a card at scale 1, in pixels, rounded by `radius`
-/// logical pixels (see `OverviewStyle::card_corner_radius`).
+/// logical pixels (see `OverviewStyle::corner_radius`).
 pub(crate) fn card_radius(metrics: &CardMetrics, radius: f32) -> f32 {
   radius * metrics.scale_factor * metrics.chrome
 }
@@ -183,6 +183,44 @@ fn drawn_metrics(metrics: &CardMetrics) -> (CardMetrics, f32) {
 /// can't be swapped in at once.
 pub(crate) fn picture_size(metrics: &CardMetrics) -> (i32, i32) {
   padded_size(&drawn_metrics(metrics).0)
+}
+
+/// Part of its full size a plain card's picture is drawn at: a flat color
+/// scaled up by DWM looks the same, for a fraction of the memory.
+const PLAIN_CARD_SCALE: f32 = 0.25;
+
+/// The metrics a plain card's picture is drawn at.
+fn plain_metrics(metrics: &CardMetrics) -> CardMetrics {
+  drawn_metrics(metrics).0.scaled(PLAIN_CARD_SCALE)
+}
+
+/// Pixel size of a plain card's picture, which shows where its full
+/// picture would.
+pub(crate) fn plain_picture_size(metrics: &CardMetrics) -> (i32, i32) {
+  padded_size(&plain_metrics(metrics))
+}
+
+/// Draws a card as a plain rounded rect of the card color, without its
+/// shadow or contents, into `surface`, which must be `plain_picture_size`
+/// big: quick to draw, it shows while the card itself waits to be drawn.
+pub(crate) fn draw_plain_card(
+  surface: &mut Surface,
+  metrics: &CardMetrics,
+  style: &OverviewStyle,
+) {
+  let metrics = plain_metrics(metrics);
+  let (width, height) = card_size(&metrics);
+  let margin = shadow_margin(&metrics);
+  let units = Units {
+    scale_factor: metrics.scale_factor * metrics.chrome,
+  };
+
+  surface.pixels().fill(0);
+  surface.canvas().fill_rounded_rect(
+    &Rect::from_xy(margin, margin, width, height),
+    round(units.px(style.corner_radius)),
+    style.card,
+  );
 }
 
 /// Where a card's picture goes, shadow and all, for the card to show
@@ -256,7 +294,7 @@ pub(crate) fn draw_card(
     scale_factor: metrics.scale_factor * metrics.chrome,
   };
   let margin = shadow_margin(&metrics);
-  let radius = round(units.px(style.card_corner_radius));
+  let radius = round(units.px(style.corner_radius));
   let (blur, drop) = SHADOW;
 
   surface.pixels().fill(0);
@@ -291,7 +329,7 @@ fn draw_face(
 
   surface.pixels().fill(0);
   let card = Rect::from_xy(0, 0, surface.width, surface.height);
-  let radius = round(units.px(style.card_corner_radius));
+  let radius = round(units.px(style.corner_radius));
 
   let is_inviting = picture.is_special && picture.is_receiving;
 
@@ -375,7 +413,7 @@ fn draw_face(
     CardLook::Classic => 4.0_f32,
     CardLook::Clean => 6.0,
   }
-  .min(style.card_corner_radius);
+  .min(style.corner_radius);
   for tile in &picture.tiles {
     draw_tile(
       surface,
@@ -698,13 +736,39 @@ pub(crate) fn draw_slices(surface: &mut Surface, look: &SliceLook) {
 const TAG: (f32, f32, f32, f32, f32) = (30.0, 12.0, 16.0, 8.0, 12.5);
 
 /// What the tag under the picked window shows.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct TagPicture {
   pub hwnd: isize,
   pub text: String,
 
   /// Bumped as window icons arrive, so the tag picks up its window's.
   pub icons: u64,
+}
+
+/// Side of the app icon `expose.app_icons` shows in each window, with its
+/// backing, in logical pixels.
+pub(crate) const ICON_BADGE: f32 = 72.0;
+
+/// Draws window `hwnd`'s app icon on a rounded backing into `surface`,
+/// `ICON_BADGE` square.
+pub(crate) fn draw_icon_badge(
+  surface: &mut Surface,
+  hwnd: isize,
+  style: &OverviewStyle,
+  notify: (HWND, u32),
+) {
+  surface.pixels().fill(0);
+  let side = surface.width.min(surface.height);
+  let rect = Rect::from_xy(0, 0, side, side);
+  surface.canvas().fill_rounded_rect(
+    &rect,
+    side * 2 / 9,
+    with_alpha(style.card, 0.82),
+  );
+  let inset = side / 6;
+  let icon =
+    Rect::from_xy(inset, inset, side - 2 * inset, side - 2 * inset);
+  draw_window_icon(surface, hwnd, &icon, 1.0, notify);
 }
 
 /// Pixel size of `tag`, at most `max_width` wide.
@@ -940,6 +1004,88 @@ pub(crate) fn draw_note(
     text,
     &rect,
     with_alpha(style.subtext, 0.8),
+    Align::Center,
+  );
+}
+
+/// Font size of a placeholder's title, in logical pixels.
+const PLACEHOLDER_TITLE: f32 = 12.0;
+
+/// Largest size a placeholder is drawn at, in logical pixels: what shows
+/// in place of a window that renders nothing to a thumbnail, e.g. a
+/// minimized one. It is drawn smaller where it shows smaller.
+pub(crate) const PLACEHOLDER_SIZE: (f32, f32) = (1280.0, 800.0);
+
+/// Draws a placeholder for window `hwnd` titled `title` over all of
+/// `surface`: a glass window outline with its app's icon in the middle.
+pub(crate) fn draw_placeholder(
+  surface: &mut Surface,
+  hwnd: isize,
+  title: &str,
+  scale_factor: f32,
+  style: &OverviewStyle,
+  notify: (HWND, u32),
+) {
+  let units = Units { scale_factor };
+  let (width, height) = (to_f32(surface.width), to_f32(surface.height));
+  let rect = RectF::new(0.0, 0.0, width, height).to_rect();
+
+  // Gray, with the wallpaper showing through a little, as it isn't really
+  // there; a faint title bar and a light edge make it read as a window.
+  let radius = round(units.px(style.corner_radius));
+  let bar = units.px(26.0).min(height / 4.0);
+  surface.pixels().fill(0);
+  {
+    let mut canvas = surface.canvas();
+    canvas.fill_rounded_rect(
+      &rect,
+      radius,
+      with_alpha(style.surface, 0.75),
+    );
+    canvas.fill_rect_with_corners(
+      &RectF::new(0.0, 0.0, width, bar).to_rect(),
+      CornerRadii {
+        top_left: radius,
+        top_right: radius,
+        bottom_right: 0,
+        bottom_left: 0,
+      },
+      with_alpha(style.text, 0.05),
+    );
+    canvas.stroke_rounded_rect(
+      &rect,
+      radius,
+      round(units.px(1.0)).max(1),
+      with_alpha(style.text, 0.18),
+    );
+  }
+
+  // The icon, and the title centered under it, together in the middle.
+  let font_size = units.px(PLACEHOLDER_TITLE);
+  let title_height = (font_size * 1.6).round();
+  let gap = units.px(8.0);
+  let size = units
+    .px(48.0)
+    .min((height - title_height - gap) * 0.6)
+    .min(width / 2.0)
+    .max(0.0);
+  let top = (height - size - gap - title_height) / 2.0;
+  let icon = RectF::new((width - size) / 2.0, top, size, size);
+  draw_window_icon(surface, hwnd, &icon.to_rect(), 0.9, notify);
+
+  let inset = units.px(10.0);
+  draw_text(
+    surface,
+    &Fonts::new(&style.font_family).get(font_size, false),
+    title,
+    &RectF::new(
+      inset,
+      top + size + gap,
+      (width - 2.0 * inset).max(0.0),
+      title_height,
+    )
+    .to_rect(),
+    style.text,
     Align::Center,
   );
 }
@@ -1451,6 +1597,10 @@ const SPOTLIGHT: (f32, f32, f32, f32, f32, f32, f32) =
 /// row's app icon, and the gap after it, in logical pixels.
 const SPOTLIGHT_INNER: (f32, f32, f32) = (18.0, 24.0, 12.0);
 
+/// Width of the search box while it shows its field alone, in logical
+/// pixels.
+const SPOTLIGHT_FIELD_WIDTH: f32 = 420.0;
+
 /// The keys the search box's footer names, and what each does.
 const SPOTLIGHT_HINTS: [(&str, &str); 3] = [
   ("\u{2191} \u{2193}", "step and show"),
@@ -1468,9 +1618,13 @@ pub(crate) fn spotlight_size(
 ) -> (i32, i32) {
   let px = |length: f32| length * scale_factor;
   let (width, shadow, field, list_padding, row, footer, _) = SPOTLIGHT;
-  let rows = search.results.len().max(1) as f32;
-  let height =
-    field + 1.0 + 2.0 * list_padding + rows * row + 1.0 + footer;
+  let (width, height) = if search.lists {
+    let rows = search.results.len().max(1) as f32;
+    let list = 1.0 + 2.0 * list_padding + rows * row + 1.0 + footer;
+    (width, field + list)
+  } else {
+    (SPOTLIGHT_FIELD_WIDTH, field)
+  };
   let width = px(width).min(max_width - px(2.0 * 16.0)).max(px(240.0));
 
   (
@@ -1598,6 +1752,9 @@ pub(crate) fn draw_spotlight(
     0,
     with_alpha(style.accent, 0.9),
   );
+  if !search.lists {
+    return Vec::new();
+  }
 
   let rule = |surface: &mut Surface, top: i32| {
     let line = Rect::from_xy(card.left, top, card.width(), px(1.0).max(1));
@@ -1756,17 +1913,23 @@ fn draw_marked(
   rect: &Rect,
   colors: [Color; 2],
 ) {
-  let Some((start, end)) = find_ignoring_case(text, query) else {
-    draw_text(surface, fonts[0], text, rect, colors[0], Align::Left);
-    return;
-  };
+  let marked = find_ignoring_case(text, query)
+    .map(|range| vec![range])
+    .or_else(|| find_letters_ignoring_case(text, query))
+    .unwrap_or_default();
+
+  // Plain and marked parts in turn, from the start.
+  let mut parts = Vec::with_capacity(marked.len() * 2 + 1);
+  let mut at = 0;
+  for (start, end) in marked {
+    parts.push((&text[at..start], 0));
+    parts.push((&text[start..end], 1));
+    at = end;
+  }
+  parts.push((&text[at..], 0));
 
   let mut left = rect.left;
-  for (part, index) in [
-    (&text[..start], 0),
-    (&text[start..end], 1),
-    (&text[end..], 0),
-  ] {
+  for (part, index) in parts {
     if part.is_empty() || left >= rect.right {
       continue;
     }
@@ -1808,13 +1971,43 @@ pub(crate) fn find_ignoring_case(
   })
 }
 
+/// Byte ranges of the letters of `query` in `text` in order, ignoring
+/// case, the first of each, as a search matching them with gaps has it.
+fn find_letters_ignoring_case(
+  text: &str,
+  query: &str,
+) -> Option<Vec<(usize, usize)>> {
+  let query = query
+    .chars()
+    .flat_map(char::to_lowercase)
+    .collect::<Vec<_>>();
+  if query.is_empty() {
+    return None;
+  }
+
+  let mut ranges = Vec::new();
+  let mut wanted = 0;
+  for (start, char) in text.char_indices() {
+    let lower = char.to_lowercase().collect::<Vec<_>>();
+    if query[wanted..].starts_with(&lower) {
+      ranges.push((start, start + char.len_utf8()));
+      wanted += lower.len();
+      if wanted == query.len() {
+        return Some(ranges);
+      }
+    }
+  }
+  None
+}
+
 #[cfg(test)]
 mod tests {
   use windows::Win32::Foundation::HWND;
 
   use super::{
-    draw_search, draw_spotlight, find_ignoring_case, search_hits,
-    spotlight_size,
+    draw_search, draw_spotlight, find_ignoring_case,
+    find_letters_ignoring_case, round, search_hits, spotlight_size,
+    SPOTLIGHT,
   };
   use crate::{
     overview::state::{SearchField, SearchResult},
@@ -1852,18 +2045,17 @@ mod tests {
       a: 255,
     };
     let style = OverviewStyle {
-      backdrop_blur: 30.0,
-      backdrop_tint: color,
-      backdrop_style: crate::OverviewBackdropStyle::default(),
-      backdrop_frame: crate::OverviewBackdropFrame {
+      wallpaper: crate::OverviewWallpaper {
+        style: crate::OverviewWallpaperStyle::default(),
         color,
-        corner_radius: 16.0,
         padding: 32.0,
         shadow: true,
+        blur: 30.0,
+        tint: color,
       },
       accent: color,
       card: color,
-      card_corner_radius: 14.0,
+      corner_radius: 14.0,
       surface: color,
       caption: color,
       text: color,
@@ -1871,17 +2063,26 @@ mod tests {
       search: color,
       font_family: "Segoe UI".to_string(),
       zoom_style: crate::OverviewZoomStyle::default(),
-      zoom_curve: crate::OverviewCurve::default(),
+      open_curve: crate::OverviewCurve::default(),
+      close_curve: crate::OverviewCurve::default(),
+      chrome_from: 0.8,
       open_duration_ms: 200,
       close_duration_ms: 200,
       switch_style: crate::OverviewSwitchStyle::default(),
       switch_duration_ms: 300,
       highlight_duration_ms: 170,
       bounce: 0.25,
+      search_pace: crate::OverviewSpringPace {
+        settle_ms: 300.0,
+        bounce: 0.25,
+      }
+      .into(),
       effects: crate::OverviewEffects::default(),
       window_highlight: crate::OverviewWindowHighlight::default(),
       strip_view: crate::OverviewStripView::default(),
       expose: crate::OverviewExpose::default(),
+      activities: crate::OverviewActivities::default(),
+      stack: crate::OverviewStack::default(),
       workspace_row: crate::OverviewWorkspaceRow::default(),
       search_hint: true,
       particles: crate::ParticleLook::default(),
@@ -1897,10 +2098,17 @@ mod tests {
         workspace: "1".to_string(),
       }],
       first: 0,
+      lists: true,
     };
     let no_match = SearchField {
       query: "zzz".to_string(),
+      lists: true,
       ..SearchField::default()
+    };
+    let field_only = SearchField {
+      lists: false,
+      results: Vec::new(),
+      ..searching.clone()
     };
 
     for search in [SearchField::default(), searching.clone()] {
@@ -1909,7 +2117,13 @@ mod tests {
       assert!(surface.pixels().iter().any(|pixel| *pixel != 0));
     }
 
-    for search in [searching, no_match] {
+    // The field alone is only as tall as the field.
+    let (_, listed_height) = spotlight_size(&searching, 1.0, 1920.0);
+    let (_, field_height) = spotlight_size(&field_only, 1.0, 1920.0);
+    assert!(field_height < listed_height);
+    assert_eq!(field_height, round(SPOTLIGHT.2 + 2.0 * SPOTLIGHT.1));
+
+    for search in [searching, no_match, field_only] {
       let (width, height) = spotlight_size(&search, 1.0, 1920.0);
       let mut surface = Surface::new(width, height).expect("surface");
       let rows = draw_spotlight(
@@ -1934,5 +2148,16 @@ mod tests {
     assert_eq!(find_ignoring_case("Ärger", "är"), Some((0, 3)));
     assert_eq!(find_ignoring_case("Terminal", "zz"), None);
     assert_eq!(find_ignoring_case("Terminal", ""), None);
+
+    assert_eq!(
+      find_letters_ignoring_case("Visual Studio Code", "vsc"),
+      Some(vec![(0, 1), (2, 3), (14, 15)])
+    );
+    assert_eq!(
+      find_letters_ignoring_case("Ärger", "äe"),
+      Some(vec![(0, 2), (4, 5)])
+    );
+    assert_eq!(find_letters_ignoring_case("Terminal", "lt"), None);
+    assert_eq!(find_letters_ignoring_case("Terminal", ""), None);
   }
 }

@@ -3,16 +3,18 @@
 
 use windows::Win32::Foundation::HWND;
 
-use super::{to_ms, Card, Screen};
+use super::{to_ms, Card, KeptCard, Screen};
 use crate::{
   overview::{
     chrome::{fade, with_alpha, CardPicture, TilePicture},
+    glide::Glide,
     layout::{CardLook, CardSlot, CardView, RectF, Spring},
     state::Mode,
     tab_bars::CardTabBar,
-    thumbnails::{visible_frame_on_screen, Picture, Preview},
+    thumbnails::{visible_frame_on_screen, Picture, Preview, Stacking},
   },
-  OverviewStyle, OverviewWindow, OverviewWorkspace, TabFrame,
+  OverviewOnScreen, OverviewStyle, OverviewWindow, OverviewWorkspace,
+  TabFrame,
 };
 
 /// Width, in logical pixels, a window's own border is drawn at on a card,
@@ -20,16 +22,27 @@ use crate::{
 const CARD_BORDER_WIDTH: f32 = 1.5;
 
 /// How strongly a window shows during a search it doesn't match.
-const SEARCH_MISS_OPACITY: f32 = 0.25;
+pub(super) const SEARCH_MISS_OPACITY: f32 = 0.25;
 
 /// Where window `hwnd` of `workspace` is on screen: measured for the
-/// displayed workspace's windows in view, so a zoom starts and ends
-/// exactly on them.
+/// displayed workspace's windows where they show, so a zoom starts and
+/// ends exactly on them.
 pub(super) fn screen_rect(
   workspace: &OverviewWorkspace,
   window: &OverviewWindow,
 ) -> RectF {
-  if workspace.is_displayed && !window.is_scrolled_off {
+  if window.is_minimized {
+    return placeholder_rect(
+      &RectF::from_rect(&workspace.content_rect),
+      &RectF::from_rect(&window.rect),
+    );
+  }
+
+  let is_own_window_shown = matches!(
+    window.on_screen,
+    OverviewOnScreen::Whole | OverviewOnScreen::Cut
+  );
+  if workspace.is_displayed && is_own_window_shown {
     visible_frame_on_screen(HWND(window.hwnd))
       .unwrap_or_else(|| RectF::from_rect(&window.rect))
   } else {
@@ -37,11 +50,64 @@ pub(super) fn screen_rect(
   }
 }
 
+/// Part of its workspace's height a minimized window's placeholder takes,
+/// when where it's restored to says nothing of its size.
+const PLACEHOLDER_SHARE: f32 = 0.35;
+
+/// Width of such a placeholder against its height.
+const PLACEHOLDER_ASPECT: f32 = 1.6;
+
+/// Least width and height, in pixels, a restored rect has to be taken as
+/// the window's size rather than a parked sliver: a small dialog still
+/// shows as small as it is.
+const PLACEHOLDER_LEAST_SIZE: f32 = 48.0;
+
+/// Where a minimized window shows as its placeholder, on a workspace
+/// showing `area`: as large as `restored`, the rect it's restored to, so
+/// the exposé scales it alike with the windows around it, unless that's a
+/// sliver (then a set size); centered where `restored` is, kept within
+/// `area`.
+fn placeholder_rect(area: &RectF, restored: &RectF) -> RectF {
+  let (width, height) = if restored.w >= PLACEHOLDER_LEAST_SIZE
+    && restored.h >= PLACEHOLDER_LEAST_SIZE
+  {
+    (restored.w.min(area.w), restored.h.min(area.h))
+  } else {
+    let height = area.h * PLACEHOLDER_SHARE;
+    ((height * PLACEHOLDER_ASPECT).min(area.w), height)
+  };
+  let (cx, cy) = restored.center();
+  let cx = cx.clamp(area.x + width / 2.0, area.right() - width / 2.0);
+  let cy = cy.clamp(area.y + height / 2.0, area.bottom() - height / 2.0);
+  RectF::new(cx - width / 2.0, cy - height / 2.0, width, height)
+}
+
+/// A picture for workspace `name`'s new card, and what it shows: as the
+/// last open left it, taken from `kept`, if it did, or else a blank one
+/// from `spare`.
+fn card_picture_for(
+  kept: &mut Vec<KeptCard>,
+  name: &str,
+  spare: &mut Vec<Picture>,
+) -> Option<(Picture, Option<CardPicture>)> {
+  match kept.iter().position(|card| card.name == name) {
+    Some(position) => {
+      let card = kept.swap_remove(position);
+      Some((card.picture, Some(card.drawn)))
+    }
+    None => spare
+      .pop()
+      .or_else(Picture::new)
+      .map(|picture| (picture, None)),
+  }
+}
+
 impl Screen {
   /// Builds a card per workspace, with a preview per visible window,
   /// keeping the previews of windows still there. Returns whether a
-  /// window, its overlays or a tab bar came, went or moved, which calls
-  /// for registering the thumbnails anew.
+  /// window, its overlays or a tab bar came or went, or a window moved
+  /// over or under another, which calls for registering the thumbnails
+  /// anew.
   pub(super) fn rebuild_cards(&mut self) -> bool {
     let Some(frame) = &self.frame else {
       return false;
@@ -61,8 +127,7 @@ impl Screen {
       let mut old = cards
         .get_mut(index)
         .map_or_else(Vec::new, |card| std::mem::take(&mut card.previews));
-      let old_order =
-        old.iter().map(|preview| preview.hwnd).collect::<Vec<_>>();
+      let old_stacking = Stacking::of(&old);
       let mut is_restyled = false;
 
       let previews = workspace
@@ -86,13 +151,13 @@ impl Screen {
           };
           preview.tile = tile;
           preview.screen_rect = rect;
-          preview.is_scrolled_off = window.is_scrolled_off;
+          preview.is_scrolled_off =
+            window.on_screen == OverviewOnScreen::Off;
           is_restyled |= preview.restyle(window);
           Some(preview)
         })
         .collect::<Vec<_>>();
-      is_changed |= is_restyled
-        || previews.iter().map(|preview| preview.hwnd).ne(old_order);
+      is_changed |= is_restyled || Stacking::of(&previews) != old_stacking;
 
       let old_tab_bars = cards
         .get_mut(index)
@@ -119,7 +184,9 @@ impl Screen {
         continue;
       }
 
-      let Some(picture) = spare.pop().or_else(Picture::new) else {
+      let Some((picture, drawn)) =
+        card_picture_for(&mut self.kept, &workspace.name, &mut spare)
+      else {
         tracing::warn!("Failed to create an overview card.");
         continue;
       };
@@ -128,13 +195,16 @@ impl Screen {
         cx: Spring::new(0.0, settle_ms, 0.25).with_bounce(bounce),
         cy: Spring::new(0.0, settle_ms, 0.25).with_bounce(bounce),
         scale: Spring::new(1.0, settle_ms, 0.001).with_bounce(bounce),
-        alpha: Spring::new(1.0, settle_ms, 0.002),
+        alpha: Glide::steady(1.0, 0.002),
+        arrival: Spring::new(1.0, 0.0, 0.002),
         metrics,
         view,
         previews,
         tab_bars,
         picture,
-        drawn: None,
+        // The icons it showed, so a kept picture still matches.
+        icons: drawn.as_ref().map_or(0, |drawn| drawn.icons),
+        drawn,
       });
     }
 
@@ -248,16 +318,25 @@ impl Screen {
     tab_bars
   }
 
-  /// How strongly window `hwnd` of workspace `index` shows: faint while
-  /// lifted, so it visibly left without vanishing, and while a search
-  /// passes it by.
+  /// How strongly window `hwnd` of workspace `index` shows on its card:
+  /// as `lifted_opacity` has it, and faint while a search passes it by.
   pub(super) fn window_opacity(&self, index: usize, hwnd: isize) -> f32 {
-    if self.focus.floating == Some(hwnd) {
-      0.35
-    } else if !self.focus.query.is_empty()
+    if self.focus.floating != Some(hwnd)
+      && !self.focus.query.is_empty()
       && !self.matches_search(index, hwnd)
     {
       SEARCH_MISS_OPACITY
+    } else {
+      self.lifted_opacity(hwnd)
+    }
+  }
+
+  /// How strongly window `hwnd` shows wherever it is: faint while lifted,
+  /// so it visibly left without vanishing. A scene fades a search's misses
+  /// with its windows' own alpha instead, at the search's pace.
+  pub(super) fn lifted_opacity(&self, hwnd: isize) -> f32 {
+    if self.focus.floating == Some(hwnd) {
+      0.35
     } else {
       1.0
     }
@@ -345,13 +424,7 @@ impl Screen {
             }),
             title: window
               .filter(|_| tab_bar.is_none() && look == CardLook::Classic)
-              .map(|w| {
-                if w.title.is_empty() {
-                  w.process_name.clone()
-                } else {
-                  w.title.clone()
-                }
-              }),
+              .map(OverviewWindow::display_title),
             has_preview: preview.thumbnail.is_some(),
             opacity: self.window_opacity(index, preview.hwnd),
             border_width,
@@ -386,7 +459,53 @@ impl Screen {
       tab_bars: card.map_or_else(Vec::new, |card| {
         card.tab_bars.iter().map(CardTabBar::hole).collect()
       }),
-      icons: self.icons,
+      icons: card.map_or(0, |card| card.icons),
     }
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::placeholder_rect;
+  use crate::overview::layout::RectF;
+
+  fn assert_near(a: (f32, f32), b: (f32, f32)) {
+    assert!(
+      (a.0 - b.0).abs() < 0.01 && (a.1 - b.1).abs() < 0.01,
+      "{a:?} != {b:?}"
+    );
+  }
+
+  #[test]
+  fn placeholders_are_as_large_as_where_their_windows_are_restored_to() {
+    let area = RectF::new(0.0, 0.0, 1920.0, 1000.0);
+    let big =
+      placeholder_rect(&area, &RectF::new(0.0, 0.0, 1900.0, 980.0));
+    let small =
+      placeholder_rect(&area, &RectF::new(100.0, 100.0, 600.0, 400.0));
+    let dialog =
+      placeholder_rect(&area, &RectF::new(800.0, 400.0, 250.0, 150.0));
+    let sliver =
+      placeholder_rect(&area, &RectF::new(1500.0, 300.0, 160.0, 4.0));
+
+    assert_near((big.w, big.h), (1900.0, 980.0));
+    assert_near((small.w, small.h), (600.0, 400.0));
+    assert_near((dialog.w, dialog.h), (250.0, 150.0));
+    // A sliver says nothing of its size: a set one.
+    assert_near((sliver.w, sliver.h), (560.0, 350.0));
+    // Centered where restored to, kept within the workspace.
+    assert_near(sliver.center(), (1580.0, 302.0));
+    assert_near(big.center(), (950.0, 490.0));
+  }
+
+  #[test]
+  fn a_placeholder_restored_off_the_workspace_stays_on_it() {
+    let area = RectF::new(0.0, 0.0, 1920.0, 1000.0);
+    let parked = placeholder_rect(
+      &area,
+      &RectF::new(-32000.0, -32000.0, 160.0, 28.0),
+    );
+
+    assert_near((parked.x, parked.y), (0.0, 0.0));
   }
 }

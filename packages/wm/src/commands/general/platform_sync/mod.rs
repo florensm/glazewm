@@ -161,8 +161,11 @@ pub fn platform_sync(
     z_order_touched.insert(focused_id);
   }
 
+  // Not while the overview is open: the cursor would move behind it, onto
+  // whatever of the overview is there.
   if state.pending_sync.needs_cursor_jump()
     && config.value.general.cursor_jump.enabled
+    && !state.overview.is_open()
   {
     jump_cursor(focused_container.clone(), state, config)?;
   }

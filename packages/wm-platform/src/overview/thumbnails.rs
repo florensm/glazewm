@@ -18,10 +18,13 @@ use windows::{
 use crate::{
   companion::Companion,
   dwm_thumbnail::Thumbnail,
-  overview::layout::{RectF, Tile},
+  overview::{
+    chrome::{draw_placeholder, PLACEHOLDER_SIZE},
+    layout::{RectF, Tile},
+  },
   surface::Surface,
-  window_class, OverviewOverlay, OverviewOverlayKind, OverviewWindow,
-  Rect,
+  window_class, OverviewOverlay, OverviewOverlayKind, OverviewStyle,
+  OverviewWindow, Rect,
 };
 
 /// Shown for a window whose frame can't be read, e.g. one being
@@ -198,12 +201,62 @@ pub(crate) struct Preview {
   /// Its window's backdrop and border, bottom to top, under it.
   overlays: Vec<OverlayPreview>,
 
+  /// Of a tiling window, which never overlaps another.
+  pub is_tiling: bool,
+
   /// Of a column scrolled out of view: there is no on-screen window for
   /// the zoom to start or end on, so it fades with the zoom instead.
   pub is_scrolled_off: bool,
 
   /// Where its window is on screen, which its tile shows.
   pub screen_rect: RectF,
+
+  /// Shown instead of the window, which renders nothing to a thumbnail,
+  /// e.g. while it is minimized.
+  placeholder: Option<Placeholder>,
+}
+
+/// What the stacking of previews' thumbnails, registered in order,
+/// depends on: which windows tile, never overlapping one another, and the
+/// order of the rest, which show over them. Tiling windows trading places
+/// leave it as it is.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Stacking {
+  tiling: Vec<isize>,
+  others: Vec<isize>,
+}
+
+impl Stacking {
+  pub fn of<'a>(previews: impl IntoIterator<Item = &'a Preview>) -> Self {
+    Self::new(
+      previews
+        .into_iter()
+        .map(|preview| (preview.hwnd, preview.is_tiling)),
+    )
+  }
+
+  /// Of windows `(hwnd, is_tiling)`, bottom to top.
+  fn new(windows: impl IntoIterator<Item = (isize, bool)>) -> Self {
+    let (tiling, others): (Vec<_>, Vec<_>) =
+      windows.into_iter().partition(|(_, is_tiling)| *is_tiling);
+
+    let mut tiling =
+      tiling.into_iter().map(|(hwnd, _)| hwnd).collect::<Vec<_>>();
+    tiling.sort_unstable();
+    Self {
+      tiling,
+      others: others.into_iter().map(|(hwnd, _)| hwnd).collect(),
+    }
+  }
+}
+
+/// A small window with the app's icon in it, drawn in place of one that
+/// renders nothing to a thumbnail.
+struct Placeholder {
+  picture: Picture,
+
+  /// Title and size it is drawn with.
+  drawn: Option<(String, (i32, i32))>,
 }
 
 /// One of a window's overlays, shown around its preview as it sits around
@@ -224,22 +277,103 @@ impl Preview {
       opacity: 1.0,
       alpha: 1.0,
       overlays: Vec::new(),
+      is_tiling: false,
       is_scrolled_off: false,
       screen_rect: RectF::default(),
+      placeholder: None,
     }
   }
 
-  /// Takes on how `window` looks: its opacity and overlays. Returns
-  /// whether its overlays changed, which calls for registering the
-  /// thumbnails anew.
+  /// Shows a placeholder in place of the window when `shows`, e.g. while
+  /// it is minimized. Returns whether that changed, which calls for
+  /// registering the thumbnails anew.
+  pub fn use_placeholder(&mut self, shows: bool) -> bool {
+    if shows == self.placeholder.is_some() {
+      return false;
+    }
+
+    self.placeholder = if shows {
+      Picture::new().map(|picture| Placeholder {
+        picture,
+        drawn: None,
+      })
+    } else {
+      None
+    };
+    true
+  }
+
+  /// Draws its placeholder, if it shows one, titled `title`, for a screen
+  /// at `scale_factor`, unless it shows that already: no larger than
+  /// `shown`, the pixel size it shows at, if known, so it is as sharp as
+  /// it shows without taking more memory than that.
+  pub fn draw_placeholder(
+    &mut self,
+    title: &str,
+    scale_factor: f32,
+    shown: Option<(f32, f32)>,
+    style: &OverviewStyle,
+    notify: (HWND, u32),
+  ) {
+    let Some(placeholder) = &mut self.placeholder else {
+      return;
+    };
+
+    // In its window's proportions, so the icon isn't stretched.
+    let (mut largest_w, mut largest_h) = (
+      PLACEHOLDER_SIZE.0 * scale_factor,
+      PLACEHOLDER_SIZE.1 * scale_factor,
+    );
+    if let Some((shown_w, shown_h)) = shown {
+      largest_w = largest_w.min(shown_w.ceil().max(1.0));
+      largest_h = largest_h.min(shown_h.ceil().max(1.0));
+    }
+    let (window_w, window_h) = (self.screen_rect.w, self.screen_rect.h);
+    let (w, h) = if window_w > 0.0 && window_h > 0.0 {
+      let fit = (largest_w / window_w).min(largest_h / window_h).min(1.0);
+      (window_w * fit, window_h * fit)
+    } else {
+      (largest_w, largest_h)
+    };
+    #[allow(clippy::cast_possible_truncation)]
+    let size = (w.ceil().max(1.0) as i32, h.ceil().max(1.0) as i32);
+    if placeholder
+      .drawn
+      .as_ref()
+      .is_some_and(|drawn| drawn.0 == title && drawn.1 == size)
+    {
+      return;
+    }
+
+    let hwnd = self.hwnd;
+    placeholder.picture.draw(size, |surface| {
+      draw_placeholder(surface, hwnd, title, scale_factor, style, notify);
+    });
+    placeholder.drawn = Some((title.to_string(), size));
+  }
+
+  /// Forgets what its placeholder shows, so it is drawn anew.
+  pub fn forget_placeholder_drawn(&mut self) {
+    if let Some(placeholder) = &mut self.placeholder {
+      placeholder.drawn = None;
+    }
+  }
+
+  /// Takes on how `window` looks and stacks: its opacity, overlays and
+  /// whether it tiles. Returns whether it has other overlays, which calls
+  /// for registering the thumbnails anew; the same ones shown or hidden,
+  /// or reaching further, keep theirs.
   pub fn restyle(&mut self, window: &OverviewWindow) -> bool {
     self.alpha = f32::from(window.opacity) / f32::from(u8::MAX);
+    self.is_tiling = window.is_tiling;
 
+    let identity =
+      |overlay: &OverviewOverlay| (overlay.hwnd, overlay.kind);
     let is_changed = self
       .overlays
       .iter()
-      .map(|overlay| &overlay.overlay)
-      .ne(&window.overlays);
+      .map(|overlay| identity(&overlay.overlay))
+      .ne(window.overlays.iter().map(identity));
 
     if is_changed {
       self.overlays = window
@@ -250,16 +384,22 @@ impl Preview {
           thumbnail: None,
         })
         .collect();
+    } else {
+      for (preview, overlay) in
+        self.overlays.iter_mut().zip(&window.overlays)
+      {
+        preview.overlay = *overlay;
+      }
     }
     is_changed
   }
 
-  /// Whether its window has a border of its own.
+  /// Whether its window shows a border of its own.
   pub fn has_border(&self) -> bool {
-    self
-      .overlays
-      .iter()
-      .any(|overlay| overlay.overlay.kind == OverviewOverlayKind::Border)
+    self.overlays.iter().any(|overlay| {
+      overlay.overlay.is_shown
+        && overlay.overlay.kind == OverviewOverlayKind::Border
+    })
   }
 
   /// Measures its window's frame again, e.g. after it was resized.
@@ -279,6 +419,11 @@ impl Preview {
   /// Registers its overlays, then itself, on `host`, above everything
   /// registered there so far.
   pub fn register(&mut self, host: HWND) {
+    if let Some(placeholder) = &mut self.placeholder {
+      placeholder.picture.register(host);
+      return;
+    }
+
     for overlay in &mut self.overlays {
       overlay.thumbnail =
         Thumbnail::register(host, HWND(overlay.overlay.hwnd));
@@ -294,6 +439,9 @@ impl Preview {
     for overlay in &mut self.overlays {
       retired.extend(overlay.thumbnail.take());
     }
+    if let Some(placeholder) = &mut self.placeholder {
+      placeholder.picture.retire(retired);
+    }
   }
 
   pub fn hide(&mut self) {
@@ -304,6 +452,9 @@ impl Preview {
 
     for thumbnail in self.thumbnail.iter_mut().chain(overlays) {
       thumbnail.hide();
+    }
+    if let Some(placeholder) = &mut self.placeholder {
+      placeholder.picture.hide();
     }
   }
 
@@ -327,21 +478,44 @@ impl Preview {
   /// Shows the preview at `dest` on the overview, with its overlays
   /// around it, cut to `clip`.
   pub fn place(&mut self, dest: &RectF, clip: &RectF, opacity: f32) {
+    self.place_faded(dest, clip, opacity, 1.0);
+  }
+
+  /// `place`, its overlays shown at `overlays` of its opacity: hidden at
+  /// `0`, which spares moving them.
+  pub fn place_faded(
+    &mut self,
+    dest: &RectF,
+    clip: &RectF,
+    opacity: f32,
+    overlays: f32,
+  ) {
+    if let Some(placeholder) = &mut self.placeholder {
+      placeholder.picture.place(dest, clip, opacity * self.alpha);
+      return;
+    }
+
     let clip_rect = to_win32(clip);
+    // Around the window as it lands on whole pixels, so rounding each on
+    // its own doesn't shift the border against it from frame to frame.
+    let snapped = RectF::from_rect(&dest.to_rect());
 
     for index in 0..self.overlays.len() {
-      let mapped = self.overlay_rect(&self.overlays[index].overlay, dest);
+      let overlay = &self.overlays[index].overlay;
+      let mapped = self
+        .overlay_rect(overlay, &snapped)
+        .filter(|_| overlay.is_shown);
       let overlay = &mut self.overlays[index];
       let Some(thumbnail) = &mut overlay.thumbnail else {
         continue;
       };
 
-      match mapped {
+      match mapped.filter(|_| opacity * overlays > 0.002) {
         Some((source, mapped)) => thumbnail.place(
           source,
           to_win32(&mapped),
           &clip_rect,
-          to_opacity(opacity),
+          to_opacity(opacity * overlays),
         ),
         None => thumbnail.hide(),
       }
@@ -369,6 +543,7 @@ impl Preview {
     self
       .overlays
       .iter()
+      .filter(|overlay| overlay.overlay.is_shown)
       .filter_map(|overlay| self.overlay_rect(&overlay.overlay, dest))
       .fold(*dest, |bounds, (_, rect)| bounds.union(&rect))
   }
@@ -480,7 +655,7 @@ pub(crate) fn to_opacity(opacity: f32) -> u8 {
 mod tests {
   use windows::Win32::Foundation::RECT;
 
-  use super::around;
+  use super::{around, Stacking};
   use crate::overview::layout::RectF;
 
   fn rect(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
@@ -522,5 +697,35 @@ mod tests {
 
     let nothing = RectF::new(0.0, 0.0, 0.0, 1.0);
     assert_eq!(around(&screen, &nothing, [0; 4], &dest), None);
+  }
+
+  #[test]
+  fn tiling_windows_trading_places_keep_the_stacking() {
+    let tiling = |hwnd| (hwnd, true);
+    let floating = |hwnd| (hwnd, false);
+    let before =
+      Stacking::new([tiling(1), tiling(2), floating(3), floating(4)]);
+
+    assert_eq!(
+      Stacking::new([tiling(2), tiling(1), floating(3), floating(4)]),
+      before
+    );
+    for (after, why) in [
+      (
+        vec![tiling(1), tiling(2), floating(4), floating(3)],
+        "swapped",
+      ),
+      (
+        vec![tiling(1), floating(2), floating(3), floating(4)],
+        "floated",
+      ),
+      (vec![tiling(1), tiling(2), floating(3)], "gone"),
+      (
+        vec![tiling(1), tiling(2), tiling(5), floating(3), floating(4)],
+        "came",
+      ),
+    ] {
+      assert_ne!(Stacking::new(after), before, "{why}");
+    }
   }
 }

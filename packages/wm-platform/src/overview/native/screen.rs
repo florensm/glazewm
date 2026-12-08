@@ -2,13 +2,17 @@
 //! drawing and animating what it shows.
 
 use std::{
+  collections::VecDeque,
   sync::atomic::{AtomicU64, Ordering},
-  time::Instant,
+  time::{Duration, Instant},
 };
 
-use windows::Win32::UI::WindowsAndMessaging::{
-  SetWindowPos, ShowWindow, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE,
-  SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE,
+use windows::Win32::{
+  Foundation::HWND,
+  UI::WindowsAndMessaging::{
+    SetWindowPos, ShowWindow, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE,
+  },
 };
 
 use super::{
@@ -16,22 +20,30 @@ use super::{
   effects::Effects,
   elapsed_ms,
   overlays::Overlays,
+  pacing::{
+    draw_order, registrations, DrawBudget, FrameTime, Registration,
+    REGISTRATION_BUDGET,
+  },
   place_card,
+  scene_badges::{BadgeContent, SceneBadge, SceneBadges},
   scene_borders::{SceneBorder, SceneBorders},
   scenes::{scene_content, scene_window_shown},
-  to_ms, PlaceContext, Screen, ScreenFrame,
+  to_ms, Card, KeptCard, PlaceContext, Screen, ScreenFrame,
+  MAX_KEPT_CARDS,
 };
 use crate::{
   dwm_thumbnail::Thumbnail,
   overview::{
     chrome::{
-      draw_card, draw_search, draw_sheet, draw_spotlight, picture_size,
-      sheet_size, spotlight_margin, spotlight_size,
+      draw_card, draw_plain_card, draw_search, draw_sheet, draw_spotlight,
+      picture_size, plain_picture_size, sheet_size, spotlight_margin,
+      spotlight_size, TagPicture,
     },
     effects::{lean_toward, Entrance},
     layout::{
-      activities, chrome_opacity, stack, Camera, CardMetrics, CardView,
-      Placement, RectF, SceneChrome, Spring, Zoom, SEARCH_HEIGHT,
+      activities, cascade_reach, cascaded, chrome_opacity, stack,
+      stack_shift, Camera, CardMetrics, CardView, Placement, RectF,
+      SceneChrome, Spring, Zoom, SEARCH_HEIGHT,
     },
     scene::SceneWindow,
     state::{Control, Hit, ScreenFocus, Toward},
@@ -39,9 +51,25 @@ use crate::{
   },
   platform_impl::composition::OverviewBackdrop,
   tab_bar::layout::TabHit,
-  BorderOverlayParams, OverviewBackdropStyle, OverviewEffects,
-  OverviewLayoutMode, OverviewStyle, OverviewWorkspace, OverviewZoomStyle,
+  BorderOverlayParams, OverviewEffects, OverviewExposeHints,
+  OverviewExposeSearchScope, OverviewExposeTitles, OverviewLayoutMode,
+  OverviewPace, OverviewSpringPace, OverviewStack, OverviewStackDirection,
+  OverviewStyle, OverviewWallpaperStyle, OverviewWindow,
+  OverviewWorkspace, OverviewZoomStyle,
 };
+
+/// Registers `card`'s thumbnails on `host`: its tab bars under its
+/// windows, which cover the strip reaching under them, and its picture
+/// over both.
+fn register_card(card: &mut Card, host: HWND) {
+  for bar in &mut card.tab_bars {
+    bar.picture.register(host);
+  }
+  for preview in &mut card.previews {
+    preview.register(host);
+  }
+  card.picture.register(host);
+}
 
 /// The border to draw around scene `window` of `workspace`: the one the
 /// WM gives it, unless it shows its own.
@@ -59,6 +87,18 @@ fn drawn_border(
 
 /// ID of the next registration of a screen's thumbnails.
 static NEXT_REGISTRATION: AtomicU64 = AtomicU64::new(1);
+
+/// How long the wheel rests before the stack settles on the selected
+/// workspace, in milliseconds.
+const SCROLL_SETTLE_MS: f32 = 140.0;
+
+/// How long the search, highlights and names take to go once a pick is
+/// sent, in milliseconds: quick, as an answer to the key or click.
+const DISMISS_MS: f32 = 140.0;
+
+/// Furthest the stack scrolls past its first or last workspace, in
+/// workspaces, before springing back.
+const SCROLL_OVERSHOOT: f32 = 0.2;
 
 /// How much a card grows under the cursor, shrinks while held down, and
 /// grows as where a window would drop.
@@ -97,9 +137,16 @@ impl Screen {
       hwnd: create_screen_window()?,
       frame: None,
       focus: ScreenFocus::default(),
-      metrics: CardMetrics::new(1.0, 1.0, 1.0, layout),
+      metrics: CardMetrics::new(
+        1.0,
+        1.0,
+        1.0,
+        layout,
+        crate::OverviewStack::default().clamped_zoom(),
+      ),
       drawn_for: layout,
       registered_for: None,
+      pending_registration: VecDeque::new(),
       raised: None,
       registration: 0,
       area: RectF::default(),
@@ -109,13 +156,17 @@ impl Screen {
       scenes: Vec::new(),
       scene_area: RectF::default(),
       scene_shown: None,
+      gather_home: None,
+      laid_out_search: (String::new(), Vec::new()),
       is_picked: false,
       scene_borders: SceneBorders::default(),
+      scene_badges: SceneBadges::default(),
       card_targets: Vec::new(),
       pointer: None,
       entrance: None,
       spare: Vec::new(),
-      overlays: Overlays::new(0.0, 0.0),
+      kept: Vec::new(),
+      overlays: Overlays::new(0.0),
       effects: Effects::new(0.0),
       search: None,
       search_drawn: None,
@@ -126,15 +177,24 @@ impl Screen {
       spotlight_rows: Vec::new(),
       spotlight_y: Spring::new(0.0, 0.0, 0.25),
       spotlight_alpha: Spring::new(0.0, 0.0, 0.002),
+      overlays_alpha: Spring::new(1.0, 0.0, 0.002),
+      zoomed: None,
+      dismiss: Spring::new(1.0, DISMISS_MS, 0.002),
+      picked_card: None,
       sheet: None,
       sheet_drawn: None,
       sheet_alpha: Spring::new(0.0, 0.0, 0.002),
       retired: Vec::new(),
       pan: None,
+      scroll: 0.0,
+      scrolled_at: None,
       nav: Vec::new(),
       zoom: None,
+      frame_time: FrameTime::new(Instant::now()),
       is_dirty: false,
       is_gliding: false,
+      plain_cards: false,
+      cards_behind: false,
       is_tracking_leave: false,
       icons: 0,
       notify,
@@ -186,8 +246,12 @@ impl Screen {
       self.area.h,
       frame.scale_factor,
       focus.layout,
+      frame.style.stack.clamped_zoom(),
     );
     self.focus = focus;
+    // What it opens on is no search's doing, whatever the last open left.
+    self.laid_out_search =
+      (self.focus.query.clone(), self.focus.matches.clone());
 
     let (open_duration, bounce, stagger_ms) = (
       frame.style.open_duration_ms,
@@ -208,12 +272,12 @@ impl Screen {
       effects.reset();
     }
 
-    self.zoom = animate.then(|| {
-      (
-        Zoom::open(self.focus.selected, open_duration),
-        Instant::now(),
-      )
-    });
+    // Restarted by `start_clocks` once every screen is set up.
+    let started = Instant::now();
+    self.frame_time = FrameTime::new(started);
+    self.zoom = animate
+      .then(|| (Zoom::open(self.focus.selected, open_duration), started));
+    self.zoomed = self.zoom.map(|(zoom, _)| zoom.card);
     self.entrance = (animate && stagger_ms > 0).then(|| {
       let entrance = Entrance::new(
         self.focus.selected,
@@ -221,12 +285,17 @@ impl Screen {
         to_ms(open_duration),
         bounce,
       );
-      (entrance, Instant::now())
+      (entrance, started)
     });
 
     self.show_backdrop();
     self.retarget(true);
-    self.register_thumbnails();
+    // Once the cards are in place, which is where the zoom heads.
+    self.zoom = self
+      .zoom
+      .map(|(zoom, started)| (self.trimmed(zoom), started));
+    self.register_shown_first();
+    self.plain_cards = self.zoom.is_some();
     self.refresh_pictures(true);
     self.is_gliding = self.place();
 
@@ -254,6 +323,23 @@ impl Screen {
     self.is_dirty = true;
   }
 
+  /// Starts the open's zoom and entrance at `at`, the overview's first
+  /// frame, so setting up doesn't eat into them.
+  pub(super) fn start_clocks(&mut self, at: Instant) {
+    self.frame_time = FrameTime::new(at);
+    if let Some((_, started)) = &mut self.zoom {
+      *started = at;
+    }
+    if let Some((_, started)) = &mut self.entrance {
+      *started = at;
+    }
+  }
+
+  /// Milliseconds from `started` to the frame being drawn.
+  fn since(&self, started: Instant) -> f32 {
+    self.frame_time.since(started)
+  }
+
   /// Shows a new `frame` as `focus` has it.
   ///
   /// Thumbnails are only registered anew when windows came, went or
@@ -266,7 +352,9 @@ impl Screen {
     };
 
     self.work = RectF::from_rect(&frame.rect);
-    if old.bounds != frame.bounds || old.scale_factor != frame.scale_factor
+    if old.bounds != frame.bounds
+      || old.scale_factor != frame.scale_factor
+      || old.style.stack != frame.style.stack
     {
       self.area = RectF::from_rect(&frame.bounds);
       self.metrics = CardMetrics::new(
@@ -274,6 +362,7 @@ impl Screen {
         self.area.h,
         frame.scale_factor,
         self.drawn_for,
+        frame.style.stack.clamped_zoom(),
       );
     }
 
@@ -316,6 +405,12 @@ impl Screen {
     let is_redrawn = self.draw_for_layout();
     self.ensure_labels();
     self.retarget(false);
+    // A peeked window grows over the others.
+    if let Some(peeked) =
+      self.focus.peeked.filter(|h| Some(*h) != self.raised)
+    {
+      self.raise(Some(peeked));
+    }
 
     if self.registered_for != Some(self.focus.layout) {
       self.register_thumbnails();
@@ -325,9 +420,9 @@ impl Screen {
 
   /// Hides it, keeping its pictures' windows for the next open.
   pub(super) fn close(&mut self) {
-    if self.frame.take().is_none() {
+    let Some(frame) = self.frame.take() else {
       return;
-    }
+    };
 
     // SAFETY: `self.hwnd` is the screen's window, on this thread.
     unsafe {
@@ -335,27 +430,54 @@ impl Screen {
     }
 
     self.unregister_thumbnails();
-    for card in self.cards.drain(..) {
-      self.spare.extend(card.into_pictures());
+    // Drawn cards are kept for the next open, which then draws only those
+    // that changed; the rest go spare.
+    let unused = self.kept.drain(..).map(|kept| kept.picture);
+    self.spare.extend(unused);
+    for (mut card, workspace) in
+      self.cards.drain(..).zip(&frame.workspaces)
+    {
+      let drawn = card.drawn.take();
+      let tab_bars = std::mem::take(&mut card.tab_bars);
+      self
+        .spare
+        .extend(tab_bars.into_iter().map(|bar| bar.picture));
+      match drawn.filter(|_| self.kept.len() < MAX_KEPT_CARDS) {
+        Some(drawn) => {
+          card.picture.unregister();
+          self.kept.push(KeptCard {
+            name: workspace.name.clone(),
+            picture: card.picture,
+            drawn,
+          });
+        }
+        None => self.spare.extend(card.into_pictures()),
+      }
     }
-
-    // Every card is drawn afresh on the next open, so their pixels (up
-    // to a card as wide as its strip, twice over with DWM's copy) would
-    // only sit in memory until then, to be paged back in when it does.
+    // Spare pictures would only sit in memory until the next open, to be
+    // paged back in when it does: up to a strip wide each, twice over
+    // with DWM's copy.
     for picture in &mut self.spare {
       picture.release();
     }
     self.scenes.clear();
     self.scene_shown = None;
+    self.gather_home = None;
+    self.dismiss.snap(1.0);
+    self.picked_card = None;
     self.is_picked = false;
     self.card_targets.clear();
     self.pointer = None;
     self.entrance = None;
     self.registered_for = None;
+    self.pending_registration.clear();
     self.raised = None;
     self.nav.clear();
     self.pan = None;
+    self.scroll = 0.0;
+    self.scrolled_at = None;
     self.zoom = None;
+    self.zoomed = None;
     self.sheet_drawn = None;
     self.sheet_alpha.snap(0.0);
     self.is_tracking_leave = false;
@@ -402,14 +524,14 @@ impl Screen {
     };
     let switch_ms = to_ms(style.switch_duration_ms);
     let highlight_ms = to_ms(style.highlight_duration_ms);
-    let bounce = style.bounce;
 
     self.search_y.retune(switch_ms);
     self.spotlight_y.retune(switch_ms);
     self.spotlight_alpha.retune(highlight_ms);
+    self.overlays_alpha.retune(highlight_ms);
     self.sheet_alpha.retune(highlight_ms);
     if let Some(overlays) = &mut self.overlays {
-      overlays.retune(switch_ms, highlight_ms, bounce);
+      overlays.retune(highlight_ms);
     }
     if let Some(effects) = &mut self.effects {
       effects.retune(highlight_ms);
@@ -432,6 +554,10 @@ impl Screen {
       self.area.h,
       self.metrics.scale_factor,
       layout,
+      self.style().map_or_else(
+        || crate::OverviewStack::default().clamped_zoom(),
+        |style| style.stack.clamped_zoom(),
+      ),
     );
     let is_redrawn = metrics != self.metrics;
     self.drawn_for = layout;
@@ -453,7 +579,8 @@ impl Screen {
     }
 
     if layout.has_scene() && !previous.has_scene() {
-      self.seed_scene_from_card(false);
+      let pace = self.switch_pace();
+      self.seed_scene_from_card(false, &pace);
     }
 
     is_redrawn
@@ -464,74 +591,162 @@ impl Screen {
   /// picture, the labels, highlights and tags, then the search line and
   /// the shortcut sheet.
   fn register_thumbnails(&mut self) {
-    let host = self.hwnd;
-    let layout = self.focus.layout;
-
     // Those shown now stay up until their replacements are placed, so
     // nothing blinks out in between.
     let retired = self.retire_thumbnails();
     self.retired.extend(retired);
+    self.registered_for = Some(self.focus.layout);
+    self.pending_registration = self.registrations(None);
+    self.register_pending(None, false);
+  }
 
-    let raised = self.raised;
-    if layout.has_scene() {
-      for window in self
-        .scenes
-        .iter_mut()
-        .flat_map(|scene| &mut scene.windows)
-        .filter(|window| Some(window.preview.hwnd) != raised)
-      {
-        window.preview.register(host);
+  /// Registers, on open, only what zooms before the first frame: the
+  /// shown workspace's previews (its scene's windows, or its card in the
+  /// stack). The rest follows from the next frame on, a few steps a frame
+  /// (see `tick`), each fading in as it comes, so neither the first frame
+  /// nor any after waits on a round trip to DWM per thumbnail. Its
+  /// thumbnails then sit under the rest, other scenes' windows included,
+  /// which only meet it sliding in.
+  fn register_shown_first(&mut self) {
+    let retired = self.retire_thumbnails();
+    self.retired.extend(retired);
+
+    let (host, shown) = (self.hwnd, self.focus.selected);
+    if self.focus.layout.has_scene() {
+      if let Some(scene) = self.scenes.get_mut(shown) {
+        for window in &mut scene.windows {
+          window.preview.register(host);
+        }
       }
-      let bordered = self
-        .workspaces()
-        .iter()
-        .zip(&self.scenes)
-        .flat_map(|(workspace, scene)| {
-          scene
-            .windows
-            .iter()
-            .filter(|window| drawn_border(workspace, window).is_some())
-        })
-        .count();
-      self.scene_borders.register(host, bordered);
+    } else if let Some(card) = self.cards.get_mut(shown) {
+      register_card(card, host);
     }
-
-    for card in &mut self.cards {
-      // Under the windows, which cover the strip reaching under them.
-      for bar in &mut card.tab_bars {
-        bar.picture.register(host);
-      }
-      for preview in &mut card.previews {
-        preview.register(host);
-      }
-      card.picture.register(host);
-    }
-
-    // Over the cards, under the highlights.
-    self.register_effects();
-    if let Some(overlays) = &mut self.overlays {
-      overlays.register(host, layout);
-    }
-
-    // Over everything else, the search box over the search line, and the
-    // sheet over both.
-    for picture in [&mut self.search, &mut self.spotlight, &mut self.sheet]
-    {
-      if picture.is_none() {
-        *picture = Picture::new();
-      }
-      if let Some(picture) = picture {
-        picture.register(host);
-      }
-    }
-
-    // The window zoomed into on close, over everything else.
-    if let Some(window) = self.raised_window() {
-      window.preview.register(host);
-    }
-
-    self.registered_for = Some(layout);
+    self.pending_registration = self.registrations(Some(shown));
+    self.registered_for = Some(self.focus.layout);
     self.registration = NEXT_REGISTRATION.fetch_add(1, Ordering::Relaxed);
+  }
+
+  /// Every step of registering the layout's thumbnails, but those of
+  /// workspace `shown`, registered already.
+  fn registrations(&self, shown: Option<usize>) -> VecDeque<Registration> {
+    let scenes = self.focus.layout.has_scene().then(|| {
+      self
+        .scenes
+        .iter()
+        .map(|scene| scene.windows.len())
+        .collect::<Vec<_>>()
+    });
+    registrations(scenes.as_deref(), self.cards.len(), shown)
+  }
+
+  /// Takes pending registration steps in order until `budget` is spent,
+  /// at least one, or all of them without one. With `arrive`, what they
+  /// register fades in, as it comes after the open's first frame.
+  fn register_pending(&mut self, budget: Option<Duration>, arrive: bool) {
+    // Left for another layout, they're moot: a change of layout registers
+    // everything anew.
+    if self.registered_for != Some(self.focus.layout) {
+      self.pending_registration.clear();
+    }
+    if self.pending_registration.is_empty() {
+      return;
+    }
+
+    let started = Instant::now();
+    while let Some(step) = self.pending_registration.pop_front() {
+      self.register_step(step, arrive);
+      if budget.is_some_and(|budget| started.elapsed() >= budget) {
+        break;
+      }
+    }
+
+    self.registration = NEXT_REGISTRATION.fetch_add(1, Ordering::Relaxed);
+    self.is_dirty = true;
+  }
+
+  /// Registers what `step` stands for, above everything registered so
+  /// far, fading it in from unseen if `arrive`.
+  fn register_step(&mut self, step: Registration, arrive: bool) {
+    let host = self.hwnd;
+    let arrival_ms = self
+      .style()
+      .map_or(0.0, |style| to_ms(style.highlight_duration_ms));
+
+    match step {
+      Registration::SceneWindow { scene, window } => {
+        let raised = self.raised;
+        let Some(window) = self
+          .scenes
+          .get_mut(scene)
+          .and_then(|scene| scene.windows.get_mut(window))
+          .filter(|window| Some(window.preview.hwnd) != raised)
+        else {
+          return;
+        };
+        window.preview.register(host);
+        if arrive {
+          window.arrive(arrival_ms);
+        }
+      }
+      Registration::SceneMarks => {
+        let bordered = self
+          .workspaces()
+          .iter()
+          .zip(&self.scenes)
+          .flat_map(|(workspace, scene)| {
+            scene
+              .windows
+              .iter()
+              .filter(|window| drawn_border(workspace, window).is_some())
+          })
+          .count();
+        self.scene_borders.register(host, bordered);
+
+        let windows = self
+          .scenes
+          .iter()
+          .map(|scene| scene.windows.len())
+          .sum::<usize>();
+        let badges = self.badges_per_window() * windows;
+        self.scene_badges.register(host, badges);
+      }
+      Registration::Card(index) => {
+        let Some(card) = self.cards.get_mut(index) else {
+          return;
+        };
+        register_card(card, host);
+        if arrive {
+          card.arrival.retune(arrival_ms);
+          card.arrival.snap(0.0);
+          card.arrival.target = 1.0;
+        }
+      }
+      Registration::Top => {
+        // Over the cards, under the highlights.
+        self.register_effects();
+        if let Some(overlays) = &mut self.overlays {
+          overlays.register(host, self.focus.layout);
+        }
+
+        // Over everything else, the search box over the search line, and
+        // the sheet over both.
+        for picture in
+          [&mut self.search, &mut self.spotlight, &mut self.sheet]
+        {
+          if picture.is_none() {
+            *picture = Picture::new();
+          }
+          if let Some(picture) = picture {
+            picture.register(host);
+          }
+        }
+
+        // The window zoomed into on close, over everything else.
+        if let Some(window) = self.raised_window() {
+          window.preview.register(host);
+        }
+      }
+    }
   }
 
   pub(super) fn unregister_thumbnails(&mut self) {
@@ -558,6 +773,7 @@ impl Screen {
       window.preview.retire(&mut retired);
     }
     self.scene_borders.retire(&mut retired);
+    self.scene_badges.retire(&mut retired);
     if let Some(effects) = &mut self.effects {
       effects.retire(&mut retired);
     }
@@ -574,8 +790,10 @@ impl Screen {
     retired
   }
 
-  /// Points every card and scene window at where it belongs now.
+  /// Sends every card and scene window where it belongs now, at the
+  /// pace of what changed.
   fn retarget(&mut self, snap: bool) {
+    let pace = self.change_pace();
     let slots = self.slots();
     let selected = self.focus.selected;
 
@@ -587,8 +805,30 @@ impl Screen {
           .pan
           .filter(|(index, _)| *index == selected)
           .map_or(0.0, |(_, pan)| pan);
-        let (targets, pan) = stack(&self.metrics, &slots, selected, pan);
+        let look = self
+          .style()
+          .map_or_else(OverviewStack::default, |style| style.stack);
+        let (mut targets, pan) =
+          stack(&self.metrics, &slots, selected, pan, &look);
         self.pan = Some((selected, pan));
+
+        // Scrolled part of the way to the next or previous workspace.
+        let shift = stack_shift(
+          &self.metrics,
+          &targets,
+          selected,
+          self.scroll,
+          &look,
+        );
+        let is_horizontal =
+          look.direction == OverviewStackDirection::Horizontal;
+        for card in &mut targets.cards {
+          if is_horizontal {
+            card.cx -= shift;
+          } else {
+            card.cy -= shift;
+          }
+        }
         targets
       }
       OverviewLayoutMode::Activities | OverviewLayoutMode::Expose => {
@@ -599,30 +839,105 @@ impl Screen {
       }
     };
 
-    self.retarget_cards(&targets.cards, snap);
+    self.retarget_cards(&targets.cards, snap, &pace);
 
     self.search_y.aim(targets.search_y, snap);
     self.spotlight_y.aim(targets.spotlight_y, snap);
 
     if self.focus.layout.has_scene() {
-      self.retarget_scenes(snap);
+      self.retarget_scenes(snap, &pace);
+      self.aim_lifts(&pace);
     }
     self.sync_nav();
     self.is_dirty = true;
   }
 
-  /// Points each card at its target in `targets`; there at once if
-  /// `snap`.
-  fn retarget_cards(&mut self, targets: &[Placement], snap: bool) {
+  /// Pace of what laying it out anew moves: the search's while its query
+  /// or matches changed since it was last laid out, else a switch's.
+  fn change_pace(&mut self) -> OverviewPace {
+    let is_search = self.focus.query != self.laid_out_search.0
+      || self.focus.matches != self.laid_out_search.1;
+    if !is_search {
+      return self.switch_pace();
+    }
+
+    self.laid_out_search =
+      (self.focus.query.clone(), self.focus.matches.clone());
+    self.style().map_or_else(
+      || self.switch_pace(),
+      |style| style.search_pace.clone(),
+    )
+  }
+
+  /// Pace of what moves to a new selection or layout.
+  pub(super) fn switch_pace(&self) -> OverviewPace {
+    self
+      .style()
+      .map_or(OverviewSpringPace::INSTANT, OverviewStyle::switch_pace)
+      .into()
+  }
+
+  /// Grows the scenes' windows at `pace` as the style has them: the
+  /// picked one, and a search's matches.
+  fn aim_lifts(&mut self, pace: &OverviewPace) {
+    let Some(window_lift) = self
+      .style()
+      .map(|style| style.effects.window_lift.clamp(0.0, MAX_WINDOW_LIFT))
+    else {
+      return;
+    };
+    let picked = Some(self.focus.selected).zip(self.focus.selected_window);
+
+    let lifts = self
+      .scenes
+      .iter()
+      .enumerate()
+      .map(|(index, scene)| {
+        scene
+          .windows
+          .iter()
+          .map(|window| {
+            let hwnd = window.preview.hwnd;
+            let search_lift = if self.matches_search(index, hwnd) {
+              SEARCH_LIFT
+            } else {
+              0.0
+            };
+            let pick_lift = if picked == Some((index, hwnd)) {
+              window_lift
+            } else {
+              0.0
+            };
+            search_lift.max(pick_lift)
+          })
+          .collect::<Vec<_>>()
+      })
+      .collect::<Vec<_>>();
+    for (scene, lifts) in self.scenes.iter_mut().zip(lifts) {
+      for (window, lift) in scene.windows.iter_mut().zip(lifts) {
+        window.lift_to(lift, pace);
+      }
+    }
+  }
+
+  /// Points each card at its target in `targets`, fading at `pace`;
+  /// there at once if `snap`.
+  fn retarget_cards(
+    &mut self,
+    targets: &[Placement],
+    snap: bool,
+    pace: &OverviewPace,
+  ) {
     self.card_targets = targets.to_vec();
-    self.aim_cards(snap);
+    self.aim_cards(snap, pace);
   }
 
   /// Points each card at where the layout puts it, lifted under the
   /// cursor, sunk while held down or grown as a drop target, leaning
-  /// toward the cursor and dimmed while another is hovered, as the style
-  /// has it; there at once if `snap`.
-  fn aim_cards(&mut self, snap: bool) {
+  /// toward the cursor and dimmed while another is hovered or a search
+  /// passes it by, as the style has it, fading at `pace`; there at once
+  /// if `snap`.
+  fn aim_cards(&mut self, snap: bool, pace: &OverviewPace) {
     // A closing screen's cards hold still for its zoom.
     if self.is_closing() {
       return;
@@ -688,10 +1003,10 @@ impl Screen {
         (&mut card.cx, target.cx + dx),
         (&mut card.cy, target.cy + dy),
         (&mut card.scale, scale),
-        (&mut card.alpha, opacity),
       ] {
         spring.aim(value, snap);
       }
+      card.alpha.aim(opacity, pace, snap);
     }
     self.is_dirty = true;
   }
@@ -706,16 +1021,29 @@ impl Screen {
 
     let leans = self.style().is_some_and(|style| style.effects.lean > 0.0);
     if leans && self.focus.hover.is_some() && self.frame.is_some() {
-      self.aim_cards(false);
+      let pace = self.switch_pace();
+      self.aim_cards(false, &pace);
     }
   }
 
   /// What the activities and the exposé show around their scene, as the
   /// style has it.
   pub(super) fn scene_chrome(&self) -> SceneChrome {
-    self.style().map_or(SceneChrome::FULL, |style| SceneChrome {
-      row: style.workspace_row,
-      has_search_line: style.search_hint,
+    self.style().map_or(SceneChrome::FULL, |style| {
+      let (row, side) = style.row(self.focus.layout);
+      SceneChrome {
+        row,
+        side,
+        has_search_line: style.search_hint,
+        margin: match self.focus.layout {
+          OverviewLayoutMode::Activities => {
+            style.activities.clamped_margin()
+          }
+          OverviewLayoutMode::Expose | OverviewLayoutMode::Stack => {
+            style.expose.clamped_margin()
+          }
+        },
+      }
     })
   }
 
@@ -739,14 +1067,64 @@ impl Screen {
       card.cx.kick(dx);
       card.cy.kick(dy);
     }
+    let pace = self
+      .style()
+      .map_or(OverviewSpringPace::INSTANT, OverviewStyle::switch_pace);
     if self.focus.layout.has_scene() {
       if let Some(scene) = self.scenes.get_mut(selected) {
         for window in &mut scene.windows {
-          window.kick(dx, dy);
+          window.kick(dx, dy, pace);
         }
       }
     }
     self.is_dirty = true;
+  }
+
+  /// Whether the wheel scrolls it smoothly, as the stack does, rather than
+  /// stepping a workspace a notch.
+  pub(super) fn scrolls_smoothly(&self) -> bool {
+    self.focus.layout == OverviewLayoutMode::Stack
+      && self.zoom.is_none()
+      && self.frame.is_some()
+  }
+
+  /// Scrolls the stack `workspaces` along, toward the next for a positive
+  /// one. Returns the way it has scrolled past halfway to a neighbour, if
+  /// it has, for that one to be selected (see `scrolled_onto`).
+  pub(super) fn scroll_by(&mut self, workspaces: f32) -> Option<bool> {
+    self.scroll += workspaces;
+    self.scrolled_at = Some(Instant::now());
+    self.retarget(false);
+    self.scroll_step()
+  }
+
+  /// The way the stack has scrolled past halfway to a neighbour, if it
+  /// has.
+  pub(super) fn scroll_step(&self) -> Option<bool> {
+    if self.scroll >= 0.5 {
+      Some(true)
+    } else if self.scroll <= -0.5 {
+      Some(false)
+    } else {
+      None
+    }
+  }
+
+  /// Takes a step scrolled toward the next workspace when `is_down` off
+  /// the scroll if that one is now selected, or else holds the scroll
+  /// short of it, at an end of the stack.
+  pub(super) fn scrolled_onto(
+    &mut self,
+    is_down: bool,
+    is_selected: bool,
+  ) {
+    let way = if is_down { 1.0 } else { -1.0 };
+    self.scroll = if is_selected {
+      self.scroll - way
+    } else {
+      way * self.scroll.abs().min(SCROLL_OVERSHOOT)
+    };
+    self.retarget(false);
   }
 
   /// Pans the stack's selected strip `distance` monitor widths along,
@@ -778,7 +1156,7 @@ impl Screen {
           .reading_order()
           .into_iter()
           .map(|index| &scene.windows[index])
-          .filter(|window| window.alpha.target > 0.0)
+          .filter(|window| window.alpha_target() > 0.0)
           .map(|window| (window.preview.hwnd, window.target()))
           .collect()
       })
@@ -820,7 +1198,10 @@ impl Screen {
     let context = self.place_context();
     let layout = self.focus.layout;
 
-    for index in 0..self.cards.len().min(self.workspaces().len()) {
+    let count = self.cards.len().min(self.workspaces().len());
+    let mut budget = DrawBudget::new(force);
+
+    for index in draw_order(count, self.focus.selected) {
       let picture = self.card_picture(index, &style);
       let Some(card) = self.cards.get_mut(index) else {
         continue;
@@ -838,10 +1219,29 @@ impl Screen {
           .and_then(|hwnd| bar.tab_index(hwnd))
           .filter(|index| *index != bar.frame.active_index)
           .map_or(TabHit::Empty, TabHit::Tab);
-        bar.draw(hover, self.icons, notify);
+        bar.draw(hover, card.icons, notify);
       }
 
+      // Kept from the last open as it is still, it shows as it is.
+      if self.plain_cards && card.drawn.as_ref() != Some(&picture) {
+        let metrics = card.metrics;
+        let size = plain_picture_size(&metrics);
+        if card.picture.size() != size {
+          card.picture.draw(size, |surface| {
+            draw_plain_card(surface, &metrics, &style);
+          });
+          card.drawn = None;
+          place_card(card, index, &context);
+        }
+        continue;
+      }
+      if self.plain_cards {
+        continue;
+      }
       if !force && card.drawn.as_ref() == Some(&picture) {
+        continue;
+      }
+      if !budget.take() {
         continue;
       }
 
@@ -860,37 +1260,24 @@ impl Screen {
     }
 
     if layout.has_scene() {
-      let picked =
-        Some(self.focus.selected).zip(self.focus.selected_window);
-      let window_lift =
-        style.effects.window_lift.clamp(0.0, MAX_WINDOW_LIFT);
-      for index in 0..self.scenes.len() {
-        let looks = self.scenes[index]
-          .windows
-          .iter()
-          .map(|window| {
-            let hwnd = window.preview.hwnd;
-            let search_lift = if self.matches_search(index, hwnd) {
-              SEARCH_LIFT
-            } else {
-              0.0
-            };
-            let pick_lift = if picked == Some((index, hwnd)) {
-              window_lift
-            } else {
-              0.0
-            };
-            let lift = search_lift.max(pick_lift);
-            (self.window_opacity(index, hwnd), lift)
-          })
-          .collect::<Vec<_>>();
-        for (window, (opacity, lift)) in
-          self.scenes[index].windows.iter_mut().zip(looks)
-        {
+      let opacities = self
+        .scenes
+        .iter()
+        .map(|scene| {
+          scene
+            .windows
+            .iter()
+            .map(|window| self.lifted_opacity(window.preview.hwnd))
+            .collect::<Vec<_>>()
+        })
+        .collect::<Vec<_>>();
+      for (scene, opacities) in self.scenes.iter_mut().zip(opacities) {
+        for (window, opacity) in scene.windows.iter_mut().zip(opacities) {
           window.preview.opacity = opacity;
-          window.lift.aim(lift, false);
         }
       }
+
+      self.draw_placeholders(&style, force);
     }
 
     self.refresh_overlays(&style, force);
@@ -901,7 +1288,67 @@ impl Screen {
     self.refresh_search(&style, force);
     self.refresh_spotlight(&style, force);
     self.refresh_sheet(&style, force);
+    self.cards_behind = budget.is_behind();
     self.is_dirty = true;
+  }
+
+  /// Redraws what shows `window`'s icon, which just arrived: the cards
+  /// it's on, and the tag, search and placeholders, which show any
+  /// window's.
+  pub(super) fn icon_ready(&mut self, window: isize) {
+    self.icons += 1;
+    let showing = self
+      .workspaces()
+      .iter()
+      .map(|workspace| workspace.window(window).is_some())
+      .collect::<Vec<_>>();
+    for (card, is_showing) in self.cards.iter_mut().zip(showing) {
+      if is_showing {
+        card.icons += 1;
+      }
+    }
+    self.refresh_pictures(false);
+  }
+
+  /// Draws the placeholders of the scenes' minimized windows, unless they
+  /// show that already, or all of them when `force`.
+  fn draw_placeholders(&mut self, style: &OverviewStyle, force: bool) {
+    let titles = self
+      .workspaces()
+      .iter()
+      .map(|workspace| {
+        workspace
+          .windows
+          .iter()
+          .filter(|window| window.is_minimized)
+          .map(|window| (window.hwnd, window.display_title()))
+          .collect::<Vec<_>>()
+      })
+      .collect::<Vec<_>>();
+    let (scale_factor, notify) = (self.metrics.scale_factor, self.notify);
+    let spreads = self.focus.layout.spreads_windows();
+
+    for (scene, titles) in self.scenes.iter_mut().zip(&titles) {
+      for window in scene.windows.iter_mut().filter(|w| w.is_minimized) {
+        let hwnd = window.preview.hwnd;
+        let Some((_, title)) = titles.iter().find(|(h, _)| *h == hwnd)
+        else {
+          continue;
+        };
+        if force {
+          window.preview.forget_placeholder_drawn();
+        }
+        let target = window.target();
+        let shown = spreads.then_some((target.w, target.h));
+        window.preview.draw_placeholder(
+          title,
+          scale_factor,
+          shown,
+          style,
+          notify,
+        );
+      }
+    }
   }
 
   /// Redraws the search line if it changed, or when `force`.
@@ -987,7 +1434,7 @@ impl Screen {
       return 1.0;
     };
     self.style().map_or(1.0, |style| {
-      zoom.openness(elapsed_ms(started), &style.zoom_curve)
+      zoom.openness(self.since(started), style.zoom_curve(zoom.is_closing))
     })
   }
 
@@ -999,7 +1446,7 @@ impl Screen {
   /// Whether its zoom into the workspace it closes on has ended.
   pub(super) fn is_zoomed_in(&self) -> bool {
     self.zoom.is_some_and(|(zoom, started)| {
-      zoom.is_closing && zoom.is_finished(elapsed_ms(started))
+      zoom.is_closing && zoom.is_finished(self.since(started))
     })
   }
 
@@ -1008,21 +1455,60 @@ impl Screen {
   /// whole screen, so all of it scales as one; for the fade, a little
   /// larger the less open.
   pub(super) fn camera(&self) -> Camera {
-    let (Some((zoom, _)), Some(style)) = (self.zoom, self.style()) else {
-      return Camera::IDENTITY;
-    };
+    self.zoom.map_or(Camera::IDENTITY, |(zoom, _)| {
+      self.zoom_camera(zoom.card, self.openness())
+    })
+  }
 
-    match style.zoom_style {
-      OverviewZoomStyle::Zoom => {
-        self.zoom_rect(zoom.card).map_or(Camera::IDENTITY, |rect| {
-          Camera::zoom(&rect, &self.work_in_view(), self.openness())
+  /// The camera zooming out of or into card `index` at `openness`.
+  fn zoom_camera(&self, index: usize, openness: f32) -> Camera {
+    let layout = self.focus.layout;
+    match self.style().map(|style| style.zoom_style_of(layout).0) {
+      Some(OverviewZoomStyle::Zoom) => {
+        self.zoom_rect(index).map_or(Camera::IDENTITY, |rect| {
+          Camera::zoom(&rect, &self.work_in_view(), openness)
         })
       }
-      OverviewZoomStyle::Fade => {
-        Camera::grown(&self.view(), FADE_GROWTH * (1.0 - self.openness()))
+      Some(OverviewZoomStyle::Fade) => {
+        Camera::grown(&self.view(), FADE_GROWTH * (1.0 - openness))
       }
-      OverviewZoomStyle::None => Camera::IDENTITY,
+      Some(OverviewZoomStyle::None) | None => Camera::IDENTITY,
     }
+  }
+
+  /// The camera each card is seen through on a cascading zoom: those
+  /// further from the zoomed card a step behind it, so they come in after
+  /// it on open and leave before it on close. `None` without one.
+  fn cascade_cameras(&self) -> Option<Vec<Camera>> {
+    let (zoom, _) = self.zoom?;
+    let cascades = self
+      .style()
+      .is_some_and(|style| style.zoom_style_of(self.focus.layout).1);
+    if !cascades {
+      return None;
+    }
+    let openness = self.openness();
+    Some(
+      (0..self.cards.len())
+        .map(|index| {
+          let steps = index.abs_diff(zoom.card);
+          self.zoom_camera(zoom.card, cascaded(openness, steps))
+        })
+        .collect(),
+    )
+  }
+
+  /// `zoom`, ending once nothing on screen is more than half a pixel from
+  /// where it lands, on a spring.
+  fn trimmed(&self, zoom: Zoom) -> Zoom {
+    self.style().map_or(zoom, |style| {
+      let mut travel =
+        self.zoom_camera(zoom.card, 0.0).travel(&self.view());
+      if style.zoom_style_of(self.focus.layout).1 {
+        travel = cascade_reach(travel);
+      }
+      zoom.trimmed(style.zoom_curve(zoom.is_closing), travel)
+    })
   }
 
   /// Where workspace `index` shows its monitor's working area, on its
@@ -1048,9 +1534,9 @@ impl Screen {
 
   /// How strongly it shows over the desktop as a whole.
   fn presence(&self) -> f32 {
-    let fades = self
-      .style()
-      .is_some_and(|style| style.zoom_style == OverviewZoomStyle::Fade);
+    let fades = self.style().is_some_and(|style| {
+      style.zoom_style_of(self.focus.layout).0 == OverviewZoomStyle::Fade
+    });
     if fades && self.zoom.is_some() {
       self.openness().clamp(0.0, 1.0)
     } else {
@@ -1072,20 +1558,27 @@ impl Screen {
     focus: ScreenFocus,
     duration_ms: u32,
   ) {
+    // What the open has yet to register, at once: the zoom may land on it.
+    self.register_pending(None, false);
     let is_switching =
       focus.layout.has_scene() && index != self.focus.selected;
     self.focus = focus;
+    self.picked_card = None;
+    self.entrance = None;
+    let zoom =
+      self.trimmed(Zoom::close(index, self.openness(), duration_ms));
+    self.zoom = Some((zoom, self.frame_time.start(Instant::now())));
+    self.zoomed = Some(zoom.card);
+
+    // Once zooming, so the workspace closed on comes in where it lands.
     if is_switching {
       self.retarget(false);
     }
-
     self.hold();
-    self.entrance = None;
-    let zoom = Zoom::close(index, self.openness(), duration_ms);
-    self.zoom = Some((zoom, Instant::now()));
     // Spread windows head back to where they really are.
     if self.focus.layout.spreads_windows() {
-      self.retarget_scenes(false);
+      let pace = self.switch_pace();
+      self.retarget_scenes(false, &pace);
     }
     self.raise_picked(index);
     self.celebrate_exit(index, zoom.duration());
@@ -1094,7 +1587,7 @@ impl Screen {
       scene
         .windows
         .iter()
-        .filter(|window| window.alpha.value > 0.01)
+        .filter(|window| window.alpha() > 0.01)
         .count()
     });
     tracing::debug!(
@@ -1118,9 +1611,38 @@ impl Screen {
   fn raise_picked(&mut self, index: usize) {
     let picked = self
       .picked_window()
-      .filter(|(card, _)| *card == index && self.focus.layout.has_scene());
-    self.raised = picked.map(|(_, hwnd)| hwnd);
+      .filter(|(card, _)| *card == index && self.focus.layout.has_scene())
+      .map(|(_, hwnd)| hwnd);
+    // Raised already on the pick, while the WM carried it out.
+    if picked.is_none() || picked != self.raised {
+      self.raise(picked);
+    }
+  }
 
+  /// Takes in that a pick landing on card `card` was sent: its own
+  /// drawing goes at once, the picked window rises, and what won't land
+  /// fades where it is, while the WM carries the pick out.
+  pub(super) fn commit_pick(&mut self, card: Option<usize>) {
+    // What the open has yet to register, at once: the zoom may land on it.
+    self.register_pending(None, false);
+    self.is_picked = true;
+    self.picked_card = card;
+    self.dismiss.aim(0.0, false);
+    if let Some(card) = card {
+      self.raise_picked(card);
+    }
+    if self.focus.layout.has_scene() {
+      let pace = self.switch_pace();
+      self.retarget_scenes(false, &pace);
+    }
+    self.is_dirty = true;
+  }
+
+  /// Raises scene window `hwnd` over everything else, if any.
+  fn raise(&mut self, hwnd: Option<isize>) {
+    // Above whatever the open has yet to register, too.
+    self.register_pending(None, true);
+    self.raised = hwnd;
     let host = self.hwnd;
     let mut retired = Vec::new();
     if let Some(window) = self.raised_window() {
@@ -1165,28 +1687,43 @@ impl Screen {
     PlaceContext {
       camera: self.camera(),
       fade: self.openness().clamp(0.0, 1.0),
+      chrome: chrome_opacity(
+        self.openness(),
+        self.style().map_or(0.0, |style| style.chrome_from),
+      ) * self.dismiss.value,
+      overlays: if self.zoom.is_some() {
+        0.0
+      } else {
+        self.overlays_alpha.value
+      },
+      active: self.frame.as_ref().and_then(|frame| frame.focused_window),
+      riding: self.zoomed,
       presence: self.presence(),
       entrance: self
         .entrance
-        .map(|(entrance, started)| (entrance, elapsed_ms(started))),
+        .map(|(entrance, started)| (entrance, self.since(started))),
       view: self.view(),
       zoom_card: self.zoom.map(|(zoom, _)| zoom.card),
     }
   }
 
-  /// Steps its animations by `dt` seconds and places what moved. Returns
-  /// whether anything is still moving.
-  pub(super) fn tick(&mut self, dt: f32) -> bool {
+  /// Steps its animations by `dt` seconds to the frame shown at `now`,
+  /// and places what moved. Returns whether anything is still moving.
+  pub(super) fn tick(&mut self, dt: f32, now: Instant) -> bool {
     if self.frame.is_none() {
       return false;
     }
+    self.frame_time.advance(now);
 
-    let mut is_moving = false;
+    // What an open left for after its first frame, a few steps a frame.
+    let mut is_moving = !self.pending_registration.is_empty();
+    self.register_pending(Some(REGISTRATION_BUDGET), true);
     for card in &mut self.cards {
       is_moving |= card.cx.step(dt);
       is_moving |= card.cy.step(dt);
       is_moving |= card.scale.step(dt);
       is_moving |= card.alpha.step(dt);
+      is_moving |= card.arrival.step(dt);
     }
     for scene in &mut self.scenes {
       is_moving |= scene.step(dt);
@@ -1200,30 +1737,56 @@ impl Screen {
     is_moving |= self.search_y.step(dt);
 
     if let Some((entrance, started)) = self.entrance {
-      if elapsed_ms(started) < entrance.length_ms(self.cards.len()) {
+      if self.since(started) < entrance.length_ms(self.cards.len()) {
         is_moving = true;
       } else {
         self.entrance = None;
         self.is_dirty = true;
       }
     }
+    // Once the wheel rests, the stack settles on the selected workspace.
+    if self.scroll != 0.0 {
+      is_moving = true;
+      if self
+        .scrolled_at
+        .is_none_or(|at| elapsed_ms(at) >= SCROLL_SETTLE_MS)
+      {
+        self.scroll = 0.0;
+        self.scrolled_at = None;
+        self.retarget(false);
+      }
+    }
+
     is_moving |= self.sheet_alpha.step(dt);
     is_moving |= self.spotlight_y.step(dt);
     is_moving |= self.spotlight_alpha.step(dt);
+    // Hidden while a zoom moves everything, in once it rests.
+    if self.zoom.is_some() {
+      self.overlays_alpha.snap(0.0);
+    } else {
+      self.overlays_alpha.target = 1.0;
+    }
+    is_moving |= self.overlays_alpha.step(dt);
+    is_moving |= self.dismiss.step(dt);
 
     if let Some((zoom, started)) = self.zoom {
       is_moving = true;
-      let elapsed = elapsed_ms(started);
-
-      if zoom.is_finished(elapsed) {
+      if zoom.is_finished(self.since(started)) {
         // Zoomed in, it stays as it is until the overview hides.
         if zoom.is_closing {
           return false;
         }
         self.zoom = None;
         self.celebrate_open();
+        if self.plain_cards {
+          self.plain_cards = false;
+          self.refresh_pictures(false);
+        }
       }
       self.show_backdrop();
+    } else if self.cards_behind {
+      is_moving = true;
+      self.refresh_pictures(false);
     }
 
     if is_moving || self.is_dirty || self.is_gliding {
@@ -1239,7 +1802,6 @@ impl Screen {
   fn place(&mut self) -> bool {
     let context = self.place_context();
     let (view, scale_factor) = (context.view, self.metrics.scale_factor);
-    let fade = context.fade;
     let layout = self.focus.layout;
     self.place_backdrop(&context);
 
@@ -1247,52 +1809,21 @@ impl Screen {
     // zoom sets off from is the scene.
     let cards = PlaceContext {
       zoom_card: context.zoom_card.filter(|_| !layout.has_scene()),
+      riding: context.riding.filter(|_| !layout.has_scene()),
       ..context
     };
+    let cameras = self.cascade_cameras();
     for (index, card) in self.cards.iter_mut().enumerate() {
-      place_card(card, index, &cards);
+      let camera = cameras
+        .as_ref()
+        .and_then(|cameras| cameras.get(index))
+        .copied()
+        .unwrap_or(cards.camera);
+      place_card(card, index, &PlaceContext { camera, ..cards });
     }
 
     if layout.has_scene() {
-      let landing = self.closing_card();
-      let workspaces = self
-        .frame
-        .as_ref()
-        .map_or(&[][..], |frame| &frame.workspaces);
-      let mut borders = Vec::new();
-
-      for (index, scene) in self.scenes.iter_mut().enumerate() {
-        for window in &mut scene.windows {
-          let (rect, alpha) = scene_window_shown(
-            window,
-            (landing == Some(index)).then_some(fade),
-          );
-          let rect = context.camera.apply(&rect);
-          let opacity = alpha * window.preview.opacity * context.presence;
-
-          if opacity > 0.002 {
-            window.preview.place(&rect, &view, opacity);
-          } else {
-            window.preview.hide();
-            continue;
-          }
-
-          let params = workspaces
-            .get(index)
-            .and_then(|workspace| drawn_border(workspace, window));
-          let width = window.preview.screen_rect.w;
-          if let (Some(params), true) = (params, width > 0.0) {
-            borders.push(SceneBorder {
-              rect,
-              params,
-              scale: rect.w / width,
-              opacity,
-            });
-          }
-        }
-      }
-
-      self.scene_borders.place(&borders, &view);
+      self.place_scenes(&context);
     }
 
     let is_gliding =
@@ -1306,7 +1837,7 @@ impl Screen {
         search.place(
           &RectF::new(0.0, self.search_y.value, view.w, search_height),
           &view,
-          chrome_opacity(fade),
+          context.chrome,
         );
       } else {
         search.hide();
@@ -1314,8 +1845,7 @@ impl Screen {
     }
 
     let spotlight_rect = self.spotlight_rect();
-    let spotlight_opacity =
-      chrome_opacity(fade) * self.spotlight_alpha.value;
+    let spotlight_opacity = context.chrome * self.spotlight_alpha.value;
     if let Some(spotlight) = &mut self.spotlight {
       match spotlight_rect {
         Some(rect) if spotlight_opacity > 0.002 => {
@@ -1326,7 +1856,7 @@ impl Screen {
     }
 
     let sheet_rect = self.sheet_rect();
-    let sheet_opacity = chrome_opacity(fade) * self.sheet_alpha.value;
+    let sheet_opacity = context.chrome * self.sheet_alpha.value;
     if let Some(sheet) = &mut self.sheet {
       match sheet_rect {
         Some(rect) if sheet_opacity > 0.002 => {
@@ -1358,7 +1888,7 @@ impl Screen {
 
     let scale_factor = self.metrics.scale_factor;
     let fade = context.fade.clamp(0.0, 1.0);
-    let radius = style.backdrop_frame.corner_radius * scale_factor * fade;
+    let radius = style.corner_radius * scale_factor * fade;
     let padding = self.frame_padding() * fade;
     if let Err(err) =
       backdrop.place_panel(&panel, padding, radius, scale_factor)
@@ -1373,10 +1903,10 @@ impl Screen {
     self
       .style()
       .filter(|style| {
-        style.backdrop_style == OverviewBackdropStyle::Framed
+        style.wallpaper.style == OverviewWallpaperStyle::Framed
           && self.focus.layout.has_scene()
       })
-      .map_or(0.0, |style| self.metrics.px(style.backdrop_frame.padding))
+      .map_or(0.0, |style| self.metrics.px(style.wallpaper.padding))
   }
 
   /// Where the framed backdrop's panel shows now: where the workspace
@@ -1400,15 +1930,157 @@ impl Screen {
     Some(camera.apply(&rect))
   }
 
+  /// Places the scenes' windows, with their borders and badges, where
+  /// their animations have them now.
+  fn place_scenes(&mut self, context: &PlaceContext) {
+    let (view, scale_factor, fade) =
+      (context.view, self.metrics.scale_factor, context.fade);
+    let landing = self.closing_card();
+    let (has_titles, has_icons) = self.badges_shown();
+    let picked = self.picked_window().map(|(_, hwnd)| hwnd);
+    let hints = self.focus.hints.clone();
+    let gathered_in = self.gathering_in();
+    let icons = self.icons;
+    let workspaces = self
+      .frame
+      .as_ref()
+      .map_or(&[][..], |frame| &frame.workspaces);
+    let mut borders = Vec::new();
+    let mut badges = Vec::new();
+
+    for (index, scene) in self.scenes.iter_mut().enumerate() {
+      for window in &mut scene.windows {
+        let (rect, alpha) = scene_window_shown(
+          window,
+          (landing == Some(index)).then_some(fade),
+        );
+        let rect = context.camera.apply(&rect);
+        let opacity = alpha
+          * window.preview.opacity
+          * window.arrival()
+          * context.presence;
+
+        if opacity > 0.002 {
+          window.preview.place_faded(
+            &rect,
+            &view,
+            opacity,
+            context.overlays_of(index, window.preview.hwnd),
+          );
+        } else {
+          window.preview.hide();
+          continue;
+        }
+
+        let hwnd = window.preview.hwnd;
+        let badge = |content| SceneBadge {
+          content,
+          rect,
+          opacity: opacity * context.chrome,
+        };
+        if has_titles && picked != Some(hwnd) {
+          let title = workspaces
+            .get(index)
+            .and_then(|workspace| workspace.window(hwnd))
+            .map(OverviewWindow::display_title);
+          if let Some(text) = title {
+            badges.push(badge(BadgeContent::Title(TagPicture {
+              hwnd,
+              text,
+              icons,
+            })));
+          }
+        }
+        // A minimized window's placeholder shows its icon already.
+        if has_icons && !window.is_minimized {
+          badges.push(badge(BadgeContent::Icon(hwnd, icons)));
+        }
+        if let Some((_, letter)) = hints.iter().find(|(h, _)| *h == hwnd) {
+          badges.push(badge(BadgeContent::Hint(*letter)));
+        }
+        let from_elsewhere = gathered_in.is_some_and(|home| home != index);
+        if let Some(workspace) =
+          workspaces.get(index).filter(|_| from_elsewhere)
+        {
+          badges
+            .push(badge(BadgeContent::Workspace(workspace.label.clone())));
+        }
+
+        let params = workspaces
+          .get(index)
+          .and_then(|workspace| drawn_border(workspace, window));
+        let width = window.preview.screen_rect.w;
+        if let (Some(params), true) = (params, width > 0.0) {
+          borders.push(SceneBorder {
+            rect,
+            params,
+            scale: rect.w / width,
+            opacity,
+          });
+        }
+      }
+    }
+
+    self.scene_borders.place(&borders, &view);
+    if let Some(frame) = &self.frame {
+      self.scene_badges.place(
+        &badges,
+        &view,
+        &frame.style,
+        scale_factor,
+        self.notify,
+      );
+    }
+  }
+
+  /// Whether the exposé shows a title on every window, and an app icon
+  /// in each.
+  fn badges_shown(&self) -> (bool, bool) {
+    self
+      .style()
+      .filter(|_| self.focus.layout.spreads_windows())
+      .map_or((false, false), |style| {
+        (
+          style.expose.titles == OverviewExposeTitles::Always,
+          style.expose.app_icons,
+        )
+      })
+  }
+
+  /// How many badges each scene window may show: a title, an icon, a
+  /// hint's letter, and its workspace's name when a search gathers it
+  /// from there.
+  fn badges_per_window(&self) -> usize {
+    let (has_titles, has_icons) = self.badges_shown();
+    let expose = self
+      .style()
+      .filter(|_| self.focus.layout.spreads_windows())
+      .map(|style| style.expose);
+    let has_hints = expose
+      .is_some_and(|expose| expose.hints == OverviewExposeHints::Alt);
+    let gathers = expose.is_some_and(|expose| {
+      expose.search_scope == OverviewExposeSearchScope::All
+    });
+    usize::from(has_titles)
+      + usize::from(has_icons)
+      + usize::from(has_hints)
+      + usize::from(gathers)
+  }
+
   /// Where the search box's picture shows, its shadow included.
   #[allow(clippy::cast_precision_loss)]
   fn spotlight_rect(&self) -> Option<RectF> {
     let (width, height) = self.spotlight.as_ref()?.size();
-    let view = self.view();
+    // Over the scene, which a row in a column pushes aside.
+    let middle = if self.focus.layout.has_scene() {
+      self.scene_area.center().0
+    } else {
+      self.view().w / 2.0
+    };
     let margin = spotlight_margin(self.metrics.scale_factor);
     (width > 0).then(|| {
       RectF::new(
-        ((view.w - width as f32) / 2.0).round(),
+        (middle - width as f32 / 2.0).round(),
         (self.spotlight_y.value - margin).round(),
         width as f32,
         height as f32,
@@ -1563,17 +2235,36 @@ impl Screen {
   }
 
   /// What of the shown workspace's scene is under (`x`, `y`): the
-  /// topmost of its windows there, or else `area` itself.
+  /// topmost of its windows there (or of those a search gathered from
+  /// other workspaces, of theirs), or else `area` itself.
   fn hit_scene(&self, x: f32, y: f32, area: &RectF) -> Hit {
     let selected = self.focus.selected;
-    let hovered = self.scenes.get(selected).and_then(|scene| {
-      scene.windows.iter().rev().find(|window| {
-        window.alpha.target > 0.0 && window.rect().contains(x, y)
-      })
+    let scenes = if self.gather_home.is_some() {
+      0..self.scenes.len()
+    } else {
+      selected..selected + 1
+    };
+    // Later scenes' windows are registered over earlier ones'.
+    let hovered = scenes.rev().find_map(|index| {
+      let window =
+        self
+          .scenes
+          .get(index)?
+          .windows
+          .iter()
+          .rev()
+          .find(|window| {
+            window.alpha_target() > 0.0 && window.rect().contains(x, y)
+          })?;
+      Some((index, window))
     });
+    // The room itself is the shown workspace's, a gathering search's home.
+    let shown = self.gathering_in().unwrap_or(selected);
+    let index = hovered.map_or(shown, |(index, _)| index);
+    let hovered = hovered.map(|(_, window)| window);
 
     if hovered.is_some() || area.contains(x, y) {
-      let workspace = self.workspaces().get(selected);
+      let workspace = self.workspaces().get(index);
       let point = if self.focus.layout.spreads_windows() {
         // The same spot on the window as it really is, so a drop lands
         // beside it as one there would; nowhere off the windows.
@@ -1598,7 +2289,7 @@ impl Screen {
       };
 
       Hit {
-        workspace: Some(selected),
+        workspace: Some(index),
         window: hovered.map(|window| window.preview.hwnd),
         control: None,
         point,

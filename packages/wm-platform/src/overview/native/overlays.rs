@@ -6,7 +6,8 @@ use std::time::Instant;
 use windows::Win32::Foundation::HWND;
 
 use super::{
-  scenes::scene_window_shown, to_f32_size, PlaceContext, Screen,
+  scenes::{scene_window_shown, SHELF_LABEL},
+  to_f32_size, PlaceContext, Screen,
 };
 use crate::{
   dwm_thumbnail::Thumbnail,
@@ -16,12 +17,14 @@ use crate::{
       draw_tag, label_size, note_size, tag_size, with_alpha, ClosePicture,
       LabelPicture, SliceLook, TagPicture, CLOSE_BUTTON,
     },
-    layout::{chrome_opacity, CardMetrics, RectF, SpringRect, LABEL_GAP},
+    glide::GlideRect,
+    layout::{CardMetrics, RectF, LABEL_GAP},
     overlays::{Highlight, Tag},
     state::{Mode, Toward},
     thumbnails::Picture,
   },
-  OverviewLayoutMode, OverviewStyle, OverviewWindowHighlightStyle,
+  OverviewLayoutMode, OverviewStack, OverviewStackDirection,
+  OverviewStackNames, OverviewStyle, OverviewWindowHighlightStyle,
 };
 
 /// Corner radius a workspace's highlight is drawn with, and its gap to
@@ -76,18 +79,21 @@ pub(super) struct Overlays {
   /// Where the shown workspace has no windows.
   pub(super) note: Tag<String>,
 
+  /// Over the exposé's shelf, while it has windows.
+  pub(super) shelf_label: Tag<String>,
+
   /// The shown workspace's working area as the activities' scene lays it
   /// out, which its note centers on.
-  pub(super) workspace_rect: SpringRect,
+  pub(super) workspace_rect: GlideRect,
 
   /// A name per workspace.
   pub(super) labels: Vec<Label>,
 }
 
 impl Overlays {
-  /// Overlays whose highlights and tags settle over `highlight_ms`, and
-  /// whose shown workspace's area changes shape over `switch_ms`.
-  pub(super) fn new(switch_ms: f32, highlight_ms: f32) -> Option<Self> {
+  /// Overlays whose highlights and tags settle over `highlight_ms`; the
+  /// shown workspace's area moves at the pace it is sent with.
+  pub(super) fn new(highlight_ms: f32) -> Option<Self> {
     Some(Self {
       screen_ring: Highlight::new(highlight_ms)?,
       workspace_ring: Highlight::new(highlight_ms)?,
@@ -97,20 +103,14 @@ impl Overlays {
       tag: Tag::new(highlight_ms)?,
       close: Tag::new(highlight_ms)?,
       note: Tag::new(highlight_ms)?,
-      workspace_rect: SpringRect::new(RectF::default(), switch_ms),
+      shelf_label: Tag::new(highlight_ms)?,
+      workspace_rect: GlideRect::new(RectF::default()),
       labels: Vec::new(),
     })
   }
 
-  /// Settles the highlights and tags over `highlight_ms`, and changes the
-  /// shown workspace's area over `switch_ms`, overshooting by `bounce`,
-  /// from now on.
-  pub(super) fn retune(
-    &mut self,
-    switch_ms: f32,
-    highlight_ms: f32,
-    bounce: f32,
-  ) {
+  /// Settles the highlights and tags over `highlight_ms` from now on.
+  pub(super) fn retune(&mut self, highlight_ms: f32) {
     self.screen_ring.mark.retune(highlight_ms);
     self.workspace_ring.mark.retune(highlight_ms);
     self.hover_ring.mark.retune(highlight_ms);
@@ -119,7 +119,7 @@ impl Overlays {
     self.tag.mark.retune(highlight_ms);
     self.close.mark.retune(highlight_ms);
     self.note.mark.retune(highlight_ms);
-    self.workspace_rect.retune(switch_ms, bounce);
+    self.shelf_label.mark.retune(highlight_ms);
   }
 
   /// Registers what `layout` shows of them on `host`, bottom to top.
@@ -144,6 +144,7 @@ impl Overlays {
 
     if layout.has_scene() {
       self.note.picture.register(host);
+      self.shelf_label.picture.register(host);
     }
   }
 
@@ -164,6 +165,7 @@ impl Overlays {
     self.tag.picture.retire(retired);
     self.close.picture.retire(retired);
     self.note.picture.retire(retired);
+    self.shelf_label.picture.retire(retired);
   }
 
   /// Draws the highlights in `style`, at `metrics`' scale; each only if
@@ -225,6 +227,7 @@ impl Overlays {
     self.tag.mark.reset();
     self.close.mark.reset();
     self.note.mark.reset();
+    self.shelf_label.mark.reset();
   }
 
   /// Forgets what the pictures show, so they are all drawn anew.
@@ -232,6 +235,7 @@ impl Overlays {
     self.tag.drawn = None;
     self.close.drawn = None;
     self.note.drawn = None;
+    self.shelf_label.drawn = None;
     for label in &mut self.labels {
       label.drawn = None;
     }
@@ -249,6 +253,7 @@ impl Overlays {
       self.tag.mark.step(dt),
       self.close.mark.step(dt),
       self.note.mark.step(dt),
+      self.shelf_label.mark.step(dt),
       self.workspace_rect.step(dt),
     ]
     .contains(&true)
@@ -287,13 +292,16 @@ impl Screen {
     let scale_factor = metrics.scale_factor;
     let notify = self.notify;
 
-    let labels = if layout.has_scene() {
-      self.label_pictures()
-    } else {
-      Vec::new()
-    };
+    let labels =
+      if layout.has_scene() || layout == OverviewLayoutMode::Stack {
+        self.label_pictures()
+      } else {
+        Vec::new()
+      };
     let tag = self.tag_picture();
     let note = self.note_text();
+    let shelf_text =
+      self.shelf_band().map_or(SHELF_LABEL, |(_, text)| text);
     let max_tag = (560.0 * scale_factor).min(metrics.view.0 * 0.6);
 
     let Some(overlays) = &mut self.overlays else {
@@ -344,6 +352,16 @@ impl Screen {
         });
         overlays.note.drawn = Some(note);
       }
+    }
+
+    // Drawn ahead, so it's ready whenever a shelf comes.
+    let shelf_label = shelf_text.to_string();
+    if overlays.shelf_label.drawn.as_ref() != Some(&shelf_label) {
+      let size = note_size(&shelf_label, style, scale_factor);
+      overlays.shelf_label.picture.draw(size, |surface| {
+        draw_note(surface, &shelf_label, style, scale_factor);
+      });
+      overlays.shelf_label.drawn = Some(shelf_label);
     }
   }
 
@@ -420,18 +438,25 @@ impl Screen {
 
     Some(TagPicture {
       hwnd,
-      text: if window.title.is_empty() {
-        window.process_name.clone()
-      } else {
-        window.title.clone()
-      },
+      text: window.display_title(),
       icons: self.icons,
     })
   }
 
+  /// Band the shown workspace's shelf takes in the exposé, while it has
+  /// windows on one: the one a search gathers matches in, while it does.
+  pub(super) fn shelf_band(&self) -> Option<(RectF, &'static str)> {
+    if !self.focus.layout.spreads_windows() {
+      return None;
+    }
+    let shown = self.gathering_in().unwrap_or(self.focus.selected);
+    self.scenes.get(shown)?.shelf
+  }
+
   /// What shows where the shown workspace has no windows.
   pub(super) fn note_text(&self) -> Option<String> {
-    if !self.focus.layout.has_scene() {
+    // A search's matches gathered from elsewhere fill it.
+    if !self.focus.layout.has_scene() || self.gather_home.is_some() {
       return None;
     }
 
@@ -466,8 +491,7 @@ impl Screen {
     let card = self.cards.get(index)?;
     let rect = context.camera.apply(&card.placement().rect(&card.metrics));
     let scale = rect.w / card.metrics.width.max(1.0);
-    let corner =
-      self.style().map_or(0.0, |style| style.card_corner_radius);
+    let corner = self.style().map_or(0.0, |style| style.corner_radius);
     let radius = card_radius(&card.metrics, corner) * scale + gap;
 
     Some((rect.inset(-gap), radius / self.metrics.px(RING_RADIUS)))
@@ -481,16 +505,18 @@ impl Screen {
     hwnd: isize,
     context: &PlaceContext,
   ) -> Option<RectF> {
-    if self.focus.layout.has_scene() && index == self.focus.selected {
-      let window = self
-        .scenes
-        .get(index)?
-        .windows
-        .iter()
+    // In the scene for the shown workspace, or for a window a search
+    // gathered from another.
+    let shown = self.scenes.get(index).and_then(|scene| {
+      scene.windows.iter().find(|window| {
         // Not a stack's other tab, outside the exposé.
-        .find(|window| {
-          window.preview.hwnd == hwnd && window.alpha.target > 0.0
-        })?;
+        window.preview.hwnd == hwnd && window.alpha_target() > 0.0
+      })
+    });
+    if self.focus.layout.has_scene()
+      && (index == self.focus.selected || shown.is_some())
+    {
+      let window = shown?;
       let landing =
         (self.closing_card() == Some(index)).then_some(context.fade);
       let (rect, _) = scene_window_shown(window, landing);
@@ -528,8 +554,7 @@ impl Screen {
     let layout = focus.layout;
     let selected = focus.selected;
     let view = context.view;
-    let fade = context.fade;
-    let chrome = chrome_opacity(fade);
+    let chrome = context.chrome;
     let px = |length: f32| length * self.metrics.scale_factor;
 
     let ringed = self.ringed();
@@ -622,6 +647,22 @@ impl Screen {
           )
         });
 
+    // Centered over the shelf, at the top of its band.
+    let shelf_target = self.shelf_band().zip(self.overlays.as_ref()).map(
+      |((band, _), overlays)| {
+        let (width, height) =
+          to_f32_size(overlays.shelf_label.picture.size());
+        let cx = band.center().0;
+        #[allow(clippy::cast_possible_wrap)]
+        let key = selected as isize;
+        (
+          key,
+          RectF::new(cx - width / 2.0, band.y, width, height),
+          1.0,
+        )
+      },
+    );
+
     let screen_target = focus
       .marks_keyboard
       .then(|| ((), view.inset(px(SCREEN_RING_GAP)), 1.0));
@@ -660,18 +701,25 @@ impl Screen {
     overlays.close.place(&view, chrome);
     is_gliding |= overlays.note.mark.follow(note_target, now);
     overlays.note.place(&view, chrome);
+    is_gliding |= overlays.shelf_label.mark.follow(shelf_target, now);
+    overlays.shelf_label.place(&view, chrome);
 
     is_gliding
   }
 
   /// Where each workspace's name shows now, and how strongly: under its
-  /// miniature, in the activities.
+  /// miniature in the activities, and beside its card in the stack.
   pub(super) fn label_rects(
     &self,
     context: &PlaceContext,
   ) -> Vec<Option<(RectF, f32)>> {
     let layout = self.focus.layout;
     let gap = self.metrics.px(LABEL_GAP);
+    let view = context.view;
+    let stack_names =
+      self.style().map_or(OverviewStackNames::Beside, |style| {
+        stack_name_place(&style.stack)
+      });
     let Some(overlays) = &self.overlays else {
       return Vec::new();
     };
@@ -682,15 +730,35 @@ impl Screen {
       .zip(&overlays.labels)
       .enumerate()
       .map(|(index, (card, label))| {
+        let is_stack = layout == OverviewLayoutMode::Stack;
         // No names without their row.
-        if !layout.has_scene() || !self.scene_chrome().has_row() {
+        if !is_stack
+          && (!layout.has_scene() || !self.scene_chrome().has_row())
+        {
           return None;
         }
         let rect =
           context.camera.apply(&card.placement().rect(&card.metrics));
         let (width, height) = to_f32_size(label.picture.size());
-        let (x, y) =
-          (rect.x + rect.w / 2.0 - width / 2.0, rect.bottom() + gap);
+        // Centered across a card, kept on screen however far its strip
+        // reaches.
+        let across = (rect.x + rect.w / 2.0 - width / 2.0)
+          .clamp(gap, (view.w - width - gap).max(gap));
+        let (x, y) = match (is_stack, stack_names) {
+          (false, _) => {
+            (rect.x + rect.w / 2.0 - width / 2.0, rect.bottom() + gap)
+          }
+          (true, OverviewStackNames::Beside) => {
+            (rect.x - gap - width, rect.y + rect.h / 2.0 - height / 2.0)
+          }
+          (true, OverviewStackNames::Above) => {
+            (across, rect.y - gap - height)
+          }
+          (true, OverviewStackNames::Below) => {
+            (across, rect.bottom() + gap)
+          }
+          (true, OverviewStackNames::Hidden) => return None,
+        };
 
         // In with its card as it pops in.
         let appear =
@@ -699,10 +767,24 @@ impl Screen {
           });
         Some((
           RectF::new(x, y, width, height),
-          chrome_opacity(context.fade) * card.alpha.value * appear,
+          context.chrome
+            * card.alpha.value()
+            * card.arrival.value
+            * appear,
         ))
       })
       .collect()
+  }
+}
+
+/// Where the stack shows its names: `beside` a card is above it in a
+/// horizontal stack, where its neighbour is beside it.
+fn stack_name_place(stack: &OverviewStack) -> OverviewStackNames {
+  match (stack.names, stack.direction) {
+    (OverviewStackNames::Beside, OverviewStackDirection::Horizontal) => {
+      OverviewStackNames::Above
+    }
+    (names, _) => names,
   }
 }
 

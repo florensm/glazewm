@@ -4,10 +4,10 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use wm_platform::{
   BackdropOverlayParams, BorderGlow, BorderOverlayParams, Color,
   CornerStyle, GrabModifier, Key, Keybinding, LengthUnit, LengthValue,
-  OpacityValue, OverviewBackdropStyle, OverviewEffects, OverviewExpose,
-  OverviewStripView, OverviewSwitchStyle, OverviewWindowHighlight,
-  OverviewWorkspaceRow, OverviewZoomStyle, ParticleEffects, ParticleLook,
-  RectDelta,
+  OpacityValue, OverviewActivities, OverviewEffects, OverviewExpose,
+  OverviewStack, OverviewStripView, OverviewSwitchStyle,
+  OverviewWallpaperStyle, OverviewWindowHighlight, OverviewWorkspaceRow,
+  OverviewZoomStyle, ParticleEffects, ParticleLook, RectDelta,
 };
 
 use crate::{app_command::InvokeCommand, Layout};
@@ -669,106 +669,12 @@ pub struct KeybindingConfig {
   pub cooldown_ms: Option<u32>,
 }
 
-/// Look of the window overview opened by `toggle-overview`.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+/// The window overview opened by `toggle-overview`.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default, rename_all(serialize = "camelCase"))]
 pub struct OverviewConfig {
-  /// Blur radius of the wallpaper behind the cards.
-  pub backdrop_blur: f32,
-
-  /// Tint over the blurred wallpaper; its alpha is how dark it gets.
-  pub backdrop_tint: Color,
-
-  /// What shows behind the cards: the blurred wallpaper, or the sharp
-  /// wallpaper framed on a panel.
-  pub backdrop_style: OverviewBackdropStyle,
-
-  /// Look of the `framed` backdrop.
-  pub backdrop_frame: OverviewBackdropFrameConfig,
-
-  /// Selection and highlights, given like a border's color (see
-  /// [`BorderColorSource`]). The focused window's border color when
-  /// `None`.
-  pub accent_color: Option<BorderColorSource>,
-
-  /// Background of a workspace card.
-  pub card_color: Color,
-
-  /// Corner radius of a workspace card, in logical pixels, which the
-  /// windows drawn on it are rounded by too, at most their own few
-  /// pixels: `0` for square ones, e.g. to go with square windows.
-  pub card_corner_radius: f32,
-
-  /// Background of a hovered card, and of a window without a preview.
-  pub surface_color: Color,
-
-  /// Strip a window's title sits on.
-  pub caption_color: Color,
-
-  pub text_color: Color,
-
-  /// Secondary text, e.g. the search's hit count.
-  pub subtext_color: Color,
-
-  /// What matched, in the search box's list.
-  pub search_color: Color,
-
-  /// Font of the overview's text; Segoe UI when it isn't installed.
-  pub font_family: String,
-
   /// Layout `toggle-overview` opens on, unless it names one.
   pub layout: OverviewLayout,
-
-  /// Corner of a monitor that opens the overview as the cursor rests in
-  /// it, as `toggle-overview` does.
-  pub hot_corner: HotCorner,
-
-  /// How long the cursor rests in the hot corner before it opens the
-  /// overview; `0` opens it at once.
-  pub hot_corner_delay_ms: u32,
-
-  /// How the overview opens and closes.
-  pub zoom_style: OverviewZoomStyle,
-
-  /// Pace of the open and close, written as an animation's `easing`. A
-  /// spring takes as long as it needs to settle, whatever the durations.
-  pub zoom_easing: EasingFunction,
-
-  /// Length of the open; `0` opens it instantly.
-  pub open_duration_ms: u32,
-
-  /// Length of the close, into the picked workspace; `0` closes it
-  /// instantly.
-  pub close_duration_ms: u32,
-
-  /// How the activities change the workspace they show large.
-  pub switch_style: OverviewSwitchStyle,
-
-  /// About how long cards and windows take to move to a new selection or
-  /// layout, e.g. the shown workspace sliding over to the next; `0` moves
-  /// them at once.
-  pub switch_duration_ms: u32,
-
-  /// How long the selection and hover highlights take to settle onto
-  /// what they mark next and to fade in or out, as the shortcut sheet
-  /// does; `0` snaps them.
-  pub highlight_duration_ms: u32,
-
-  /// How far cards and windows overshoot where they head before settling
-  /// back, from `0` (not at all) to `0.8` (wobbly).
-  pub bounce: f32,
-
-  /// Glow, ripples and particles, each of which can be turned off.
-  pub effects: OverviewEffects,
-
-  /// How the selected or hovered window is marked.
-  pub window_highlight: OverviewWindowHighlight,
-
-  /// How much of a scrolling workspace's strip the activities show.
-  pub strip_view: OverviewStripView,
-
-  /// How the exposé spreads the windows.
-  pub expose: OverviewExpose,
 
   /// Whether the activities and the exposé show their row of miniatures.
   pub workspace_row: OverviewWorkspaceRow,
@@ -776,36 +682,274 @@ pub struct OverviewConfig {
   /// Whether the search field shows along the bottom; without it, typing
   /// still searches, and `F1` still shows the shortcuts.
   pub search_hint: bool,
+
+  /// How much of a scrolling workspace's strip the activities show.
+  pub strip_view: OverviewStripView,
+
+  /// Opening the overview by resting the cursor in a corner.
+  pub hot_corner: OverviewHotCornerConfig,
+
+  /// How the exposé spreads the windows.
+  pub expose: OverviewExpose,
+
+  /// How the activities frame the workspace they show large.
+  pub activities: OverviewActivities,
+
+  /// How the stack shows the workspaces.
+  pub stack: OverviewStack,
+
+  /// Corners, font, colors and the window highlight.
+  pub look: OverviewLookConfig,
+
+  /// What shows behind the cards.
+  pub wallpaper: OverviewWallpaperConfig,
+
+  /// Opening, closing and moving between selections and layouts.
+  pub animation: OverviewAnimationConfig,
+
+  /// Flourishes, all off by default but the picked window growing a
+  /// little. The sample config sets only the lift, dim and stagger.
+  pub effects: OverviewEffects,
 }
 
-/// Look of the overview's `framed` backdrop.
+/// Opening the overview by resting the cursor in a corner of a monitor.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default, rename_all(serialize = "camelCase"))]
-pub struct OverviewBackdropFrameConfig {
-  /// Around the panel, given like a border's color (see
+pub struct OverviewHotCornerConfig {
+  /// Corner that opens the overview as the cursor rests in it, as
+  /// `toggle-overview` does.
+  pub corner: HotCorner,
+
+  /// How long the cursor rests in the corner before it opens the
+  /// overview; `0` opens it at once.
+  pub delay_ms: u32,
+}
+
+impl Default for OverviewHotCornerConfig {
+  fn default() -> Self {
+    Self {
+      corner: HotCorner::default(),
+      delay_ms: 300,
+    }
+  }
+}
+
+/// How the overview's cards, text and highlights look.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(default, rename_all(serialize = "camelCase"))]
+pub struct OverviewLookConfig {
+  /// Corner radius of the cards and the framed wallpaper's panel, in
+  /// logical pixels, which the windows on them are rounded by too, at
+  /// most their own few pixels: `0` for square ones.
+  pub corner_radius: f32,
+
+  /// Font of the overview's text; Segoe UI when it isn't installed.
+  pub font_family: String,
+
+  pub colors: OverviewColorsConfig,
+
+  /// How the selected or hovered window is marked.
+  pub window_highlight: OverviewWindowHighlight,
+}
+
+impl Default for OverviewLookConfig {
+  fn default() -> Self {
+    Self {
+      corner_radius: 14.0,
+      font_family: "Segoe UI Variable Text".to_string(),
+      colors: OverviewColorsConfig::default(),
+      window_highlight: OverviewWindowHighlight::default(),
+    }
+  }
+}
+
+/// The wallpaper behind the overview's cards.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(default, rename_all(serialize = "camelCase"))]
+pub struct OverviewWallpaperConfig {
+  /// The sharp wallpaper framed on a panel, or the blurred wallpaper.
+  pub style: OverviewWallpaperStyle,
+
+  /// Around the framed panel, given like a border's color (see
   /// [`BorderColorSource`]), e.g. `"accent"` for the OS accent color.
   pub color: BorderColorSource,
 
-  /// Of the panel's corners once open, in logical pixels.
-  pub corner_radius: f32,
-
-  /// Wallpaper showing around the shown workspace's windows, on the
-  /// panel, in logical pixels.
+  /// Wallpaper showing around the shown workspace's windows on the
+  /// framed panel, in logical pixels.
   pub padding: f32,
 
-  /// Whether the panel casts a soft shadow.
+  /// Whether the framed panel casts a soft shadow.
   pub shadow: bool,
+
+  /// Blur radius of the blurred wallpaper.
+  pub blur: f32,
+
+  /// Tint over the blurred wallpaper; its alpha is how dark it gets.
+  pub tint: Color,
 }
 
-impl Default for OverviewBackdropFrameConfig {
+impl Default for OverviewWallpaperConfig {
   fn default() -> Self {
     Self {
+      style: OverviewWallpaperStyle::default(),
       color: BorderColorSource::Value("#141416ff".to_string()),
-      corner_radius: 14.0,
-      padding: 24.0,
+      padding: 16.0,
       shadow: true,
+      blur: 40.0,
+      tint: rgba(0x0000_0066),
     }
   }
+}
+
+/// Colors of the overview.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(default, rename_all(serialize = "camelCase"))]
+pub struct OverviewColorsConfig {
+  /// Selection and highlights, given like a border's color (see
+  /// [`BorderColorSource`]). The focused window's border color when
+  /// `None`.
+  pub accent: Option<BorderColorSource>,
+
+  /// Background of a workspace card.
+  pub card: Color,
+
+  /// Background of a hovered card, and of a window without a preview.
+  pub surface: Color,
+
+  /// Strip a window's title sits on.
+  pub caption: Color,
+
+  pub text: Color,
+
+  /// Secondary text, e.g. the search's hit count.
+  pub subtext: Color,
+
+  /// What matched, in the search box's list.
+  pub search: Color,
+}
+
+impl Default for OverviewColorsConfig {
+  fn default() -> Self {
+    Self {
+      accent: None,
+      card: rgba(0x1c1c_20e6),
+      surface: rgba(0x2a2a_30ff),
+      caption: rgba(0x1414_18c7),
+      text: rgba(0xf2f2_f5ff),
+      subtext: rgba(0xb4b4_bcff),
+      search: rgba(0x89b4_faff),
+    }
+  }
+}
+
+/// How the overview animates.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(default, rename_all(serialize = "camelCase"))]
+pub struct OverviewAnimationConfig {
+  /// How the overview opens and closes.
+  pub style: OverviewZoomStyle,
+
+  /// Pace of the open and close, written as an animation's `easing`. A
+  /// spring takes as long as it needs to settle, whatever the durations.
+  pub easing: EasingFunction,
+
+  /// Pace of the open alone; unset opens at `easing`'s.
+  pub open_easing: Option<EasingFunction>,
+
+  /// Length of the open; `0` opens it instantly.
+  pub open_ms: u32,
+
+  /// Length of the close, into the picked workspace; `0` closes it
+  /// instantly.
+  pub close_ms: u32,
+
+  /// How the activities change the workspace they show large.
+  pub switch: OverviewSwitchStyle,
+
+  /// About how long cards and windows take to move to a new selection or
+  /// layout, e.g. the shown workspace sliding over to the next; `0` moves
+  /// them at once.
+  pub switch_ms: u32,
+
+  /// How long the selection and hover highlights take to settle onto
+  /// what they mark next and to fade in or out, as the shortcut sheet
+  /// does; `0` snaps them.
+  pub highlight_ms: u32,
+
+  /// Pace of what a search moves as its query changes (windows spreading,
+  /// growing and fading, cards dimming), written as an animation's
+  /// `easing`; unset moves it as a switch does, overshooting by `bounce`.
+  /// A spring takes as long as it needs to settle, whatever `search_ms`.
+  pub search_easing: Option<EasingFunction>,
+
+  /// Length of what a search moves; unset takes `switch_ms`. `0` moves it
+  /// at once.
+  pub search_ms: Option<u32>,
+
+  /// How far cards and windows overshoot where they head before settling
+  /// back, from `0` (not at all) to `0.8` (wobbly).
+  pub bounce: f32,
+
+  /// Openness from which names and highlights start to show, from `0` to
+  /// `0.95`.
+  pub chrome_from: f32,
+}
+
+impl OverviewAnimationConfig {
+  /// Pace of the open.
+  #[must_use]
+  pub fn open_easing(&self) -> &EasingFunction {
+    self.open_easing.as_ref().unwrap_or(&self.easing)
+  }
+
+  /// Length of what a search moves.
+  #[must_use]
+  pub fn search_ms(&self) -> u32 {
+    self.search_ms.unwrap_or(self.switch_ms)
+  }
+
+  /// `chrome_from`, within 0 to 0.95.
+  #[must_use]
+  pub fn clamped_chrome_from(&self) -> f32 {
+    if self.chrome_from.is_finite() {
+      self.chrome_from.clamp(0.0, 0.95)
+    } else {
+      Self::default().chrome_from
+    }
+  }
+}
+
+impl Default for OverviewAnimationConfig {
+  fn default() -> Self {
+    Self {
+      style: OverviewZoomStyle::default(),
+      // Stiffer than other animations' springs, so the zoom moves on its
+      // first frame rather than seeming to start late.
+      easing: EasingFunction::Spring(SpringParams {
+        stiffness: 1200.,
+        ..SpringParams::default()
+      }),
+      open_easing: Some(EasingFunction::Spring(SpringParams {
+        stiffness: 1400.,
+        ..SpringParams::default()
+      })),
+      open_ms: 280,
+      close_ms: 220,
+      switch: OverviewSwitchStyle::default(),
+      switch_ms: 260,
+      highlight_ms: 140,
+      search_easing: None,
+      search_ms: None,
+      bounce: 0.0,
+      chrome_from: 0.3,
+    }
+  }
+}
+
+/// A color written as `0xRRGGBBAA`, as in the config.
+const fn rgba(hex: u32) -> Color {
+  let [r, g, b, a] = hex.to_be_bytes();
+  Color { r, g, b, a }
 }
 
 /// How the overview lays out the workspaces.
@@ -847,49 +991,6 @@ pub enum HotCorner {
   TopRight,
   BottomLeft,
   BottomRight,
-}
-
-impl Default for OverviewConfig {
-  fn default() -> Self {
-    // `0xRRGGBBAA`, as in the config.
-    let color = |hex: u32| {
-      let [r, g, b, a] = hex.to_be_bytes();
-      Color { r, g, b, a }
-    };
-
-    OverviewConfig {
-      backdrop_blur: 40.0,
-      backdrop_tint: color(0x0000_0066),
-      backdrop_style: OverviewBackdropStyle::default(),
-      backdrop_frame: OverviewBackdropFrameConfig::default(),
-      accent_color: None,
-      card_color: color(0x1c1c_20e6),
-      card_corner_radius: 14.0,
-      surface_color: color(0x2a2a_30ff),
-      caption_color: color(0x1414_18c7),
-      text_color: color(0xf2f2_f5ff),
-      subtext_color: color(0xb4b4_bcff),
-      search_color: color(0x89b4_faff),
-      font_family: "Segoe UI Variable Text".to_string(),
-      layout: OverviewLayout::default(),
-      hot_corner: HotCorner::default(),
-      hot_corner_delay_ms: 300,
-      zoom_style: OverviewZoomStyle::default(),
-      zoom_easing: EasingFunction::CubicBezier(0.22, 1.0, 0.36, 1.0),
-      open_duration_ms: 280,
-      close_duration_ms: 220,
-      switch_style: OverviewSwitchStyle::default(),
-      switch_duration_ms: 260,
-      highlight_duration_ms: 140,
-      bounce: 0.0,
-      effects: OverviewEffects::default(),
-      window_highlight: OverviewWindowHighlight::default(),
-      strip_view: OverviewStripView::default(),
-      expose: OverviewExpose::default(),
-      workspace_row: OverviewWorkspaceRow::default(),
-      search_hint: false,
-    }
-  }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -2384,7 +2485,8 @@ pub enum ResizeStyle {
 /// interchangeably with `cubic_bezier(x1, y1, x2, y2)` notation:
 /// `linear`, `ease_in`, `ease_out`, `ease_in_out`,
 /// `ease_in_cubic`, `ease_out_cubic`, `ease_in_out_cubic`,
-/// `ease_out_spring`. A physical spring is written
+/// `ease_out_spring`, `snappy` (a fast start and a crisp stop, no
+/// overshoot). A physical spring is written
 /// `spring(damping_ratio, stiffness, epsilon)`, or just `spring`.
 #[derive(Clone, Debug, PartialEq)]
 pub enum EasingFunction {
@@ -2600,6 +2702,7 @@ impl<'de> Deserialize<'de> for EasingFunction {
         Ok(EasingFunction::CubicBezier(0.33, 1.0, 0.68, 1.0))
       }
       "ease_out_spring" => Ok(EasingFunction::EaseOutSpring),
+      "snappy" => Ok(EasingFunction::CubicBezier(0.16, 1.0, 0.3, 1.0)),
       "spring" => Ok(EasingFunction::Spring(SpringParams::default())),
       s if s.starts_with("spring(") => parse_spring(s)
         .map(EasingFunction::Spring)
@@ -2637,7 +2740,7 @@ impl<'de> Deserialize<'de> for EasingFunction {
           Err(serde::de::Error::custom(format!(
             "unknown easing function '{s}'; valid values: linear, \
              ease_in, ease_out, ease_in_out, ease_in_cubic, \
-             ease_out_cubic, ease_in_out_cubic, ease_out_spring, \
+             ease_out_cubic, ease_in_out_cubic, ease_out_spring, snappy, \
              cubic_bezier(x1, y1, x2, y2), spring, \
              spring(damping_ratio, stiffness, epsilon)"
           )))
@@ -2679,6 +2782,8 @@ impl Serialize for EasingFunction {
           "ease_in_cubic".to_string()
         } else if *x1 == 0.33 && *y1 == 1.0 && *x2 == 0.68 && *y2 == 1.0 {
           "ease_out_cubic".to_string()
+        } else if *x1 == 0.16 && *y1 == 1.0 && *x2 == 0.3 && *y2 == 1.0 {
+          "snappy".to_string()
         } else {
           format!("cubic_bezier({x1}, {y1}, {x2}, {y2})")
         };
@@ -2810,13 +2915,14 @@ mod tests {
   use wm_platform::{OverviewWindowHighlightStyle, ParticleStyle};
 
   use super::{
-    BackdropEffectConfig, BorderEffectConfig, BorderGlow,
+    rgba, BackdropEffectConfig, BorderEffectConfig, BorderGlow,
     BorderGlowConfig, Color, EasingFunction, GapsConfig, GeneralConfig,
-    GrabAndMoveConfig, GrabDraw, GrabModifier, LengthValue,
+    GrabAndMoveConfig, GrabDraw, GrabModifier, HotCorner, LengthValue,
     OverviewConfig, OverviewEffects, OverviewLayout, OverviewSwitchStyle,
-    OverviewZoomStyle, ParticlesConfig, ScrollingLayoutConfig,
-    SpringParams, WindowEffectConfig, WindowEffectsConfig,
-    WorkspaceSwitchAnimationConfig, WorkspaceSwitchStyle,
+    OverviewWallpaperStyle, OverviewZoomStyle, ParticlesConfig,
+    ScrollingLayoutConfig, SpringParams, WindowEffectConfig,
+    WindowEffectsConfig, WorkspaceSwitchAnimationConfig,
+    WorkspaceSwitchStyle,
   };
 
   /// Grabbing is off by default, and only `alt` and `win` are modifiers.
@@ -3055,49 +3161,447 @@ mod tests {
   fn overview_zoom_and_switch_styles_read_their_names() {
     let config =
       serde_json::from_value::<OverviewConfig>(serde_json::json!({
-        "zoom_style": "fade",
-        "zoom_easing": "spring(1.0, 600, 0.001)",
-        "switch_style": "miniature",
+        "animation": {
+          "style": "fade",
+          "easing": "spring(1.0, 600, 0.001)",
+          "switch": "miniature",
+        },
       }))
       .expect("parses");
 
-    assert_eq!(config.zoom_style, OverviewZoomStyle::Fade);
-    assert_eq!(config.switch_style, OverviewSwitchStyle::Miniature);
-    assert!(matches!(config.zoom_easing, EasingFunction::Spring(_)));
+    assert_eq!(config.animation.style, OverviewZoomStyle::Fade);
+    assert_eq!(config.animation.switch, OverviewSwitchStyle::Miniature);
+    assert!(matches!(config.animation.easing, EasingFunction::Spring(_)));
+    // The rest of the group keeps its defaults.
+    assert_eq!(config.animation.open_ms, 280);
 
-    // As the sample config and the docs write the default.
     assert_eq!(
-      easing("cubic_bezier(0.22, 1, 0.36, 1)").ok(),
-      Some(OverviewConfig::default().zoom_easing)
+      easing("snappy").ok(),
+      Some(EasingFunction::CubicBezier(0.16, 1.0, 0.3, 1.0))
+    );
+
+    // As the docs write the default.
+    assert_eq!(
+      easing("spring").ok(),
+      Some(OverviewConfig::default().animation.easing)
     );
 
     let defaults = OverviewConfig::default();
-    assert_eq!(defaults.zoom_style, OverviewZoomStyle::Zoom);
-    assert_eq!(defaults.switch_style, OverviewSwitchStyle::Slide);
+    assert_eq!(defaults.animation.style, OverviewZoomStyle::Zoom);
+    assert_eq!(defaults.animation.switch, OverviewSwitchStyle::Slide);
+  }
+
+  #[test]
+  fn overview_groups_read_partial_settings_and_keep_their_defaults() {
+    let config =
+      serde_json::from_value::<OverviewConfig>(serde_json::json!({
+        "hot_corner": { "corner": "top_left" },
+        "wallpaper": { "style": "blurred", "blur": 12, "padding": 8 },
+        "look": { "colors": { "card": "#ff0000ff" } },
+      }))
+      .expect("parses");
+
+    assert_eq!(config.hot_corner.corner, HotCorner::TopLeft);
+    assert_eq!(config.hot_corner.delay_ms, 300);
+    assert_eq!(config.wallpaper.style, OverviewWallpaperStyle::Blurred);
+    assert!((config.wallpaper.blur - 12.0).abs() < f32::EPSILON);
+    assert!((config.wallpaper.padding - 8.0).abs() < f32::EPSILON);
+    assert_eq!(config.wallpaper.tint, rgba(0x0000_0066));
+    assert_eq!(config.look.colors.card, rgba(0xff00_00ff));
+    assert_eq!(config.look.colors.text, rgba(0xf2f2_f5ff));
+
+    let defaults = OverviewConfig::default();
+    assert_eq!(defaults.wallpaper.style, OverviewWallpaperStyle::Framed);
+    assert!((defaults.look.corner_radius - 14.0).abs() < f32::EPSILON);
+    assert_eq!(defaults.look.font_family, "Segoe UI Variable Text");
+  }
+
+  #[test]
+  fn overview_sizes_and_motion_read_and_default_to_the_proposed_values() {
+    let parse = |value: serde_json::Value| {
+      serde_json::from_value::<OverviewConfig>(value)
+    };
+    let config = parse(serde_json::json!({
+      "expose": { "largest": 0.94, "margin": 32 },
+      "activities": { "margin": 24 },
+      "animation": {
+        "chrome_from": 0.6,
+        "open_easing": "spring(0.85, 520, 0.0001)",
+      },
+    }))
+    .expect("parses");
+
+    assert!((config.expose.clamped_largest() - 0.94).abs() < 1e-6);
+    assert!((config.expose.clamped_margin() - 32.0).abs() < 1e-6);
+    assert!((config.expose.gap - 24.0).abs() < 1e-6, "keeps the gap");
+    assert!((config.activities.clamped_margin() - 24.0).abs() < 1e-6);
+    assert!((config.animation.clamped_chrome_from() - 0.6).abs() < 1e-6);
+    assert!(matches!(
+      config.animation.open_easing(),
+      EasingFunction::Spring(spring) if (spring.stiffness - 520.).abs() < 1e-3
+    ));
+    assert_eq!(
+      config.animation.easing,
+      easing("spring(1, 1200)").expect("parses"),
+      "the close keeps its own"
+    );
+
+    // Out of range is held to the range.
+    let wild = parse(serde_json::json!({
+      "expose": { "largest": 3, "margin": 0 },
+      "activities": { "margin": 500 },
+      "animation": { "chrome_from": 2 },
+    }))
+    .expect("parses");
+    assert!((wild.expose.clamped_largest() - 1.0).abs() < 1e-6);
+    assert!((wild.expose.clamped_margin() - 8.0).abs() < 1e-6);
+    assert!((wild.activities.clamped_margin() - 120.0).abs() < 1e-6);
+    assert!((wild.animation.clamped_chrome_from() - 0.95).abs() < 1e-6);
+
+    // Not a value of their kind at all is an error.
+    assert!(parse(serde_json::json!({ "expose": { "largest": "big" } }))
+      .is_err());
+    assert!(parse(
+      serde_json::json!({ "activities": { "margin": "wide" } })
+    )
+    .is_err());
+    assert!(parse(
+      serde_json::json!({ "animation": { "chrome_from": [] } })
+    )
+    .is_err());
+    assert!(parse(
+      serde_json::json!({ "animation": { "open_easing": "nope" } })
+    )
+    .is_err());
+
+    let defaults = OverviewConfig::default();
+    assert!((defaults.expose.clamped_largest() - 0.94).abs() < 1e-6);
+    assert!((defaults.expose.clamped_margin() - 32.0).abs() < 1e-6);
+    assert!((defaults.expose.gap - 24.0).abs() < 1e-6);
+    assert!((defaults.activities.clamped_margin() - 48.0).abs() < 1e-6);
+    assert!((defaults.wallpaper.padding - 16.0).abs() < 1e-6);
+    assert!((defaults.animation.clamped_chrome_from() - 0.3).abs() < 1e-6);
+    assert_eq!(
+      defaults.animation.open_easing(),
+      &easing("spring(1, 1400)").expect("parses"),
+      "as the docs write it"
+    );
+    assert!((defaults.effects.window_lift - 0.04).abs() < 1e-6);
+    assert!((defaults.effects.dim - 0.12).abs() < 1e-6);
+    assert_eq!(defaults.effects.stagger_ms, 0);
+
+    // Unset, the open takes the close's pace.
+    let unset = parse(serde_json::json!({
+      "animation": { "open_easing": null },
+    }))
+    .expect("parses");
+    assert_eq!(unset.animation.open_easing(), &unset.animation.easing);
+  }
+
+  #[test]
+  fn overview_search_motion_reads_and_defaults_to_a_switch() {
+    let parse = |value: serde_json::Value| {
+      serde_json::from_value::<OverviewConfig>(value)
+    };
+
+    let defaults = OverviewConfig::default();
+    assert_eq!(defaults.animation.search_easing, None);
+    assert_eq!(
+      defaults.animation.search_ms(),
+      defaults.animation.switch_ms
+    );
+
+    let config = parse(serde_json::json!({
+      "animation": {
+        "switch_ms": 300,
+        "search_easing": "ease_out_cubic",
+        "search_ms": 120,
+      },
+    }))
+    .expect("parses");
+    assert_eq!(
+      config.animation.search_easing,
+      Some(easing("ease_out_cubic").expect("parses"))
+    );
+    assert_eq!(config.animation.search_ms(), 120);
+
+    let off =
+      parse(serde_json::json!({ "animation": { "search_ms": 0 } }))
+        .expect("parses");
+    assert_eq!(off.animation.search_ms(), 0);
+
+    let follows = parse(serde_json::json!({
+      "animation": { "switch_ms": 180, "search_ms": null },
+    }))
+    .expect("parses");
+    assert_eq!(follows.animation.search_ms(), 180);
+
+    assert!(parse(
+      serde_json::json!({ "animation": { "search_easing": "nope" } })
+    )
+    .is_err());
+    assert!(parse(
+      serde_json::json!({ "animation": { "search_ms": -5 } })
+    )
+    .is_err());
+  }
+
+  #[test]
+  fn overview_workspace_row_reads_its_size_and_edge_per_layout() {
+    use wm_platform::{
+      OverviewExposeRow, OverviewRowSide, OverviewWorkspaceRow,
+    };
+
+    let parse = |value: serde_json::Value| {
+      serde_json::from_value::<OverviewConfig>(value)
+    };
+    let config = parse(serde_json::json!({
+      "workspace_row": "shown",
+      "expose": {
+        "workspace_row": "hidden",
+        "workspace_row_position": "left",
+      },
+      "activities": { "workspace_row_position": "bottom" },
+    }))
+    .expect("parses");
+    assert_eq!(config.expose.workspace_row, OverviewExposeRow::Hidden);
+    assert_eq!(
+      config.expose.workspace_row_position,
+      OverviewRowSide::Left
+    );
+    assert_eq!(
+      config.activities.workspace_row_position,
+      OverviewRowSide::Bottom
+    );
+    assert_eq!(
+      config.expose.workspace_row.or(config.workspace_row),
+      OverviewWorkspaceRow::Hidden
+    );
+
+    // `inherit` takes the shared row, which can't itself inherit.
+    let inherit = parse(serde_json::json!({
+      "workspace_row": "shown",
+      "expose": { "workspace_row": "inherit" },
+    }))
+    .expect("parses");
+    assert_eq!(
+      inherit.expose.workspace_row.or(inherit.workspace_row),
+      OverviewWorkspaceRow::Shown
+    );
+    assert!(
+      parse(serde_json::json!({ "workspace_row": "inherit" })).is_err()
+    );
+
+    for bad in [
+      serde_json::json!({ "expose": { "workspace_row": "large" } }),
+      serde_json::json!({ "expose": { "workspace_row_position": "middle" } }),
+      serde_json::json!({ "activities": { "workspace_row_position": 3 } }),
+    ] {
+      assert!(parse(bad.clone()).is_err(), "{bad}");
+    }
+
+    let defaults = OverviewConfig::default();
+    assert_eq!(defaults.expose.workspace_row, OverviewExposeRow::Inherit);
+    assert_eq!(
+      defaults.expose.workspace_row_position,
+      OverviewRowSide::Top
+    );
+    assert_eq!(
+      defaults.activities.workspace_row_position,
+      OverviewRowSide::Top
+    );
+  }
+
+  #[test]
+  fn overview_expose_arrangement_and_looks_read_and_keep_todays_defaults()
+  {
+    use wm_platform::{
+      OverviewExposeArrange, OverviewExposeMinimized, OverviewExposeTitles,
+    };
+
+    let parse = |value: serde_json::Value| {
+      serde_json::from_value::<OverviewConfig>(value)
+    };
+    let config = parse(serde_json::json!({
+      "expose": {
+        "arrange": "rows",
+        "small_window_boost": 0.35,
+        "readable_floor": 0.5,
+        "titles": "always",
+        "app_icons": true,
+        "minimized": "shelf",
+      },
+    }))
+    .expect("parses");
+    let expose = config.expose;
+    assert_eq!(expose.arrange, OverviewExposeArrange::Rows);
+    assert!((expose.clamped_small_window_boost() - 0.35).abs() < 1e-6);
+    assert!((expose.clamped_readable_floor() - 0.5).abs() < 1e-6);
+    assert_eq!(expose.titles, OverviewExposeTitles::Always);
+    assert!(expose.app_icons);
+    assert_eq!(expose.minimized, OverviewExposeMinimized::Shelf);
+    let grid =
+      parse(serde_json::json!({ "expose": { "arrange": "grid" } }))
+        .expect("parses");
+    assert_eq!(grid.expose.arrange, OverviewExposeArrange::Grid);
+
+    // Out of range is held to the range.
+    let wild = parse(serde_json::json!({
+      "expose": { "small_window_boost": 2, "readable_floor": -1 },
+    }))
+    .expect("parses")
+    .expose;
+    assert!((wild.clamped_small_window_boost() - 0.6).abs() < 1e-6);
+    assert!(wild.clamped_readable_floor().abs() < 1e-6);
+
+    for bad in [
+      serde_json::json!({ "expose": { "arrange": "spiral" } }),
+      serde_json::json!({ "expose": { "titles": "never" } }),
+      serde_json::json!({ "expose": { "app_icons": "yes" } }),
+      serde_json::json!({ "expose": { "minimized": "hidden" } }),
+      serde_json::json!({ "expose": { "readable_floor": "half" } }),
+    ] {
+      assert!(parse(bad.clone()).is_err(), "{bad}");
+    }
+
+    let defaults = OverviewConfig::default().expose;
+    assert_eq!(defaults.arrange, OverviewExposeArrange::Cluster);
+    assert!(defaults.clamped_small_window_boost().abs() < 1e-6);
+    assert!(defaults.clamped_readable_floor().abs() < 1e-6);
+    assert_eq!(defaults.titles, OverviewExposeTitles::Hover);
+    assert!(!defaults.app_icons);
+    assert_eq!(defaults.minimized, OverviewExposeMinimized::Inline);
+  }
+
+  #[test]
+  fn overview_expose_search_and_keys_read_and_keep_todays_defaults() {
+    use wm_platform::{
+      OverviewExposeHints, OverviewExposeSearch,
+      OverviewExposeSearchScope, OverviewPeekKey,
+    };
+
+    let parse = |value: serde_json::Value| {
+      serde_json::from_value::<OverviewConfig>(value)
+    };
+    let expose = parse(serde_json::json!({
+      "expose": {
+        "search_mode": "shelf",
+        "search_scope": "all",
+        "hints": "alt",
+        "peek_key": "ctrl",
+        "release_picks": true,
+      },
+    }))
+    .expect("parses")
+    .expose;
+    assert_eq!(expose.search_mode, OverviewExposeSearch::Shelf);
+    assert_eq!(expose.search_scope, OverviewExposeSearchScope::All);
+    assert_eq!(expose.hints, OverviewExposeHints::Alt);
+    assert_eq!(expose.peek_key, OverviewPeekKey::Ctrl);
+    assert!(expose.release_picks);
+    let dim =
+      parse(serde_json::json!({ "expose": { "search_mode": "dim" } }))
+        .expect("parses");
+    assert_eq!(dim.expose.search_mode, OverviewExposeSearch::Dim);
+
+    for bad in [
+      serde_json::json!({ "expose": { "search_mode": "hide" } }),
+      serde_json::json!({ "expose": { "search_scope": "monitor" } }),
+      serde_json::json!({ "expose": { "hints": "ctrl" } }),
+      serde_json::json!({ "expose": { "peek_key": "space" } }),
+      serde_json::json!({ "expose": { "release_picks": 1 } }),
+    ] {
+      assert!(parse(bad.clone()).is_err(), "{bad}");
+    }
+
+    let defaults = OverviewConfig::default().expose;
+    assert_eq!(defaults.search_mode, OverviewExposeSearch::Spread);
+    assert_eq!(
+      defaults.search_scope,
+      OverviewExposeSearchScope::Workspace
+    );
+    assert_eq!(defaults.hints, OverviewExposeHints::Off);
+    assert_eq!(defaults.peek_key, OverviewPeekKey::None);
+    assert!(!defaults.release_picks);
+  }
+
+  #[test]
+  fn overview_stack_options_read_and_keep_todays_defaults() {
+    use wm_platform::{
+      OverviewStackDirection, OverviewStackNames, OverviewStackOpen,
+    };
+
+    let parse = |value: serde_json::Value| {
+      serde_json::from_value::<OverviewConfig>(value)
+    };
+    let stack = parse(serde_json::json!({
+      "stack": {
+        "direction": "horizontal",
+        "gap": 40,
+        "names": "below",
+        "neighbour_opacity": 0.6,
+        "neighbour_scale": 0.94,
+        "open_style": "cascade",
+      },
+    }))
+    .expect("parses")
+    .stack;
+    assert_eq!(stack.direction, OverviewStackDirection::Horizontal);
+    assert!((stack.clamped_gap() - 40.0).abs() < 1e-6);
+    assert_eq!(stack.names, OverviewStackNames::Below);
+    assert!((stack.clamped_neighbour_opacity() - 0.6).abs() < 1e-6);
+    assert!((stack.clamped_neighbour_scale() - 0.94).abs() < 1e-6);
+    assert_eq!(stack.open_style, OverviewStackOpen::Cascade);
+    assert!((stack.clamped_zoom() - 0.5).abs() < 1e-6, "keeps its zoom");
+
+    // Out of range is held to the range.
+    let wild = parse(serde_json::json!({
+      "stack": { "gap": 999, "neighbour_opacity": 0, "neighbour_scale": 2 },
+    }))
+    .expect("parses")
+    .stack;
+    assert!((wild.clamped_gap() - 200.0).abs() < 1e-6);
+    assert!((wild.clamped_neighbour_opacity() - 0.2).abs() < 1e-6);
+    assert!((wild.clamped_neighbour_scale() - 1.0).abs() < 1e-6);
+
+    for bad in [
+      serde_json::json!({ "stack": { "direction": "diagonal" } }),
+      serde_json::json!({ "stack": { "names": "inside" } }),
+      serde_json::json!({ "stack": { "open_style": "spin" } }),
+      serde_json::json!({ "stack": { "gap": "wide" } }),
+    ] {
+      assert!(parse(bad.clone()).is_err(), "{bad}");
+    }
+
+    let defaults = OverviewConfig::default().stack;
+    assert_eq!(defaults.direction, OverviewStackDirection::Vertical);
+    assert!((defaults.clamped_gap() - 28.0).abs() < 1e-6);
+    assert_eq!(defaults.names, OverviewStackNames::Beside);
+    assert!((defaults.clamped_neighbour_opacity() - 1.0).abs() < 1e-6);
+    assert!((defaults.clamped_neighbour_scale() - 1.0).abs() < 1e-6);
+    assert_eq!(defaults.open_style, OverviewStackOpen::Inherit);
   }
 
   #[test]
   fn overview_window_highlight_reads_partial_settings() {
     let config =
       serde_json::from_value::<OverviewConfig>(serde_json::json!({
-        "window_highlight": { "style": "glow", "width": 6 },
+        "look": { "window_highlight": { "style": "glow", "width": 6 } },
       }))
       .expect("parses");
 
-    assert_eq!(
-      config.window_highlight.style,
-      OverviewWindowHighlightStyle::Glow
-    );
-    assert!((config.window_highlight.width - 6.0).abs() < f32::EPSILON);
-    assert!(config.window_highlight.gap.abs() < f32::EPSILON);
+    let highlight = config.look.window_highlight;
+    assert_eq!(highlight.style, OverviewWindowHighlightStyle::Glow);
+    assert!((highlight.width - 6.0).abs() < f32::EPSILON);
+    assert!(highlight.gap.abs() < f32::EPSILON);
 
     let none =
       serde_json::from_value::<OverviewConfig>(serde_json::json!({
-        "window_highlight": { "style": "none" },
+        "look": { "window_highlight": { "style": "none" } },
       }))
       .expect("parses");
     assert_eq!(
-      none.window_highlight.style,
+      none.look.window_highlight.style,
       OverviewWindowHighlightStyle::None
     );
   }

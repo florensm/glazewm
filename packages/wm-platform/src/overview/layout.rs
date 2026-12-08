@@ -8,7 +8,10 @@
 
 use std::time::Instant;
 
-use crate::{OverviewCurve, OverviewLayoutMode, OverviewWorkspaceRow};
+use crate::{
+  OverviewCurve, OverviewLayoutMode, OverviewRowSide, OverviewStack,
+  OverviewStackDirection, OverviewWorkspaceRow,
+};
 
 /// A rectangle with fractional coordinates.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -172,10 +175,6 @@ struct DrawnSize {
 /// wide takes; wider layouts' cards may be drawn that much wider.
 const REFERENCE_CARD_WIDTH: f32 = 0.26;
 
-/// Part of the overview's width the stack shows a monitor's width of a
-/// workspace at.
-const STACK_CARD_WIDTH: f32 = 0.45;
-
 /// Most monitor widths of a strip the stack shows at full length; a
 /// strip wider still is shrunk to fit that, as its `CardView` does. Kept
 /// low as a card's picture is drawn as wide as its strip.
@@ -185,18 +184,16 @@ const STACK_MAX_WIDTHS: f32 = 4.0;
 ///
 /// Cards are drawn at the size the layout mostly shows them at, since
 /// DWM only scales the drawing: shown much larger, its text would blur.
-fn drawn_size(layout: OverviewLayoutMode) -> DrawnSize {
+fn drawn_size(layout: OverviewLayoutMode, stack_zoom: f32) -> DrawnSize {
   let (part, chrome, max_widths, min_width, look) = match layout {
     OverviewLayoutMode::Activities | OverviewLayoutMode::Expose => {
       (0.12, 0.8, MINIATURE_WIDTHS, 120.0, CardLook::Clean)
     }
-    OverviewLayoutMode::Stack => (
-      STACK_CARD_WIDTH,
-      1.1,
-      STACK_MAX_WIDTHS,
-      380.0,
-      CardLook::Classic,
-    ),
+    // Just the windows, as the workspace looks on screen; its name shows
+    // beside it.
+    OverviewLayoutMode::Stack => {
+      (stack_zoom, 1.1, STACK_MAX_WIDTHS, 380.0, CardLook::Clean)
+    }
   };
 
   DrawnSize {
@@ -210,12 +207,14 @@ fn drawn_size(layout: OverviewLayoutMode) -> DrawnSize {
 
 impl CardMetrics {
   /// Cards for an overview of `width` x `height` covering a monitor with
-  /// that same area, opened as `layout`, in a sensible range of sizes.
+  /// that same area, opened as `layout`, in a sensible range of sizes; the
+  /// stack's a monitor's width of a workspace `stack_zoom` of `width`.
   pub fn new(
     width: f32,
     height: f32,
     scale_factor: f32,
     layout: OverviewLayoutMode,
+    stack_zoom: f32,
   ) -> Self {
     let width = width.max(1.0);
     let height = height.max(1.0);
@@ -232,7 +231,7 @@ impl CardMetrics {
       max_widths,
       min_width,
       look,
-    } = drawn_size(layout);
+    } = drawn_size(layout, stack_zoom);
     let max_width = px(900.0) * part / REFERENCE_CARD_WIDTH;
     let card_width =
       (width * part).min(max_width).max(px(min_width)).min(width);
@@ -432,19 +431,27 @@ pub(crate) const LABEL_GAP: f32 = 6.0;
 const MINIATURE_WIDTHS: f32 = 2.0;
 
 /// What the activities and the exposé show around their scene.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct SceneChrome {
-  /// The row of miniatures over it, and how large.
+  /// The row of miniatures beside it, and how large.
   pub row: OverviewWorkspaceRow,
+
+  /// Edge the row sits along.
+  pub side: OverviewRowSide,
 
   /// The search field under it, while no search is on.
   pub has_search_line: bool,
+
+  /// Space kept free along the screen's edges, in logical pixels.
+  pub margin: f32,
 }
 
 impl SceneChrome {
   pub const FULL: Self = Self {
     row: OverviewWorkspaceRow::Shown,
+    side: OverviewRowSide::Top,
     has_search_line: true,
+    margin: 48.0,
   };
 
   /// Whether it shows the row of miniatures at all.
@@ -458,78 +465,162 @@ impl SceneChrome {
 const ROW_HEIGHT: (f32, f32, f32) = (0.12, 64.0, 170.0);
 const COMPACT_ROW_HEIGHT: (f32, f32, f32) = (0.07, 44.0, 96.0);
 
-/// Every card in miniature in a row along the top, their names under
-/// them, and below them the scene: where the selected workspace shows
-/// large. Without the row or the search line in `chrome`, the scene takes
-/// their room, the cards waiting unseen above the top. Returns the cards'
-/// targets and the scene.
+/// Scale of a row's miniatures: as tall as a part of the overview, which
+/// a long row shrinks from to fit.
+fn row_scale(metrics: &CardMetrics, row: OverviewWorkspaceRow) -> f32 {
+  let (part, least, most) = match row {
+    OverviewWorkspaceRow::Compact => COMPACT_ROW_HEIGHT,
+    OverviewWorkspaceRow::Shown | OverviewWorkspaceRow::Hidden => {
+      ROW_HEIGHT
+    }
+  };
+  let height = (metrics.view.1 * part)
+    .clamp(metrics.px(least), metrics.px(most))
+    .min(metrics.height);
+  height / metrics.height
+}
+
+/// The band `thickness` across along `chrome`'s side of `view` that its
+/// row takes, names included, from `inset` off a side edge (or the top)
+/// to `floor`; without the row, just past that edge.
+fn row_band(
+  chrome: SceneChrome,
+  view: (f32, f32),
+  (inset, floor): (f32, f32),
+  thickness: f32,
+) -> RectF {
+  let (view_width, view_height) = view;
+  let band = match chrome.side {
+    OverviewRowSide::Top => RectF::new(0.0, inset, view_width, thickness),
+    OverviewRowSide::Bottom => {
+      RectF::new(0.0, floor - thickness, view_width, thickness)
+    }
+    OverviewRowSide::Left => {
+      RectF::new(inset, 0.0, thickness, view_height)
+    }
+    OverviewRowSide::Right => RectF::new(
+      view_width - inset - thickness,
+      0.0,
+      thickness,
+      view_height,
+    ),
+  };
+  if chrome.has_row() {
+    return band;
+  }
+  match chrome.side {
+    OverviewRowSide::Top => band.translate(0.0, -band.bottom()),
+    OverviewRowSide::Bottom => band.translate(0.0, view_height - band.y),
+    OverviewRowSide::Left => band.translate(-band.right(), 0.0),
+    OverviewRowSide::Right => band.translate(view_width - band.x, 0.0),
+  }
+}
+
+/// Every card in miniature in a row along `chrome`'s side (a column on
+/// the left or right), each name under its card, and beside them the
+/// scene: where the selected workspace shows large. Without the row or
+/// the search line in `chrome`, the scene takes their room, the cards
+/// waiting unseen past their edge. Returns the cards' targets and the
+/// scene.
 pub(crate) fn activities(
   metrics: &CardMetrics,
   slots: &[CardSlot],
   chrome: SceneChrome,
 ) -> (Targets, RectF) {
   let (view_width, view_height) = metrics.view;
-  let (margin, gap, top) =
-    (metrics.px(48.0), metrics.px(16.0), metrics.px(18.0));
+  let (margin, gap, inset, apart) = (
+    metrics.px(chrome.margin),
+    metrics.px(16.0),
+    metrics.px(18.0),
+    metrics.px(22.0),
+  );
   let label = metrics.px(LABEL_GAP + LABEL_HEIGHT);
-
-  // As tall as a part of the overview, shrunk for a long row to fit.
-  let (part, least, most) = match chrome.row {
-    OverviewWorkspaceRow::Compact => COMPACT_ROW_HEIGHT,
-    OverviewWorkspaceRow::Shown | OverviewWorkspaceRow::Hidden => {
-      ROW_HEIGHT
-    }
+  let search_y = metrics.bottom_search_y();
+  let above_search = search_y - metrics.px(16.0);
+  // Lowest the row reaches, and the scene.
+  let (row_floor, scene_floor) = if chrome.has_search_line {
+    (above_search, above_search)
+  } else {
+    (view_height - inset, view_height - margin)
   };
-  let height = (view_height * part)
-    .clamp(metrics.px(least), metrics.px(most))
-    .min(metrics.height);
-  let widths = slots.iter().map(|slot| slot.width).sum::<f32>();
+
   #[allow(clippy::cast_precision_loss)]
-  let gaps = gap * slots.len().saturating_sub(1) as f32;
-  let scale = (height / metrics.height)
-    .min((view_width - 2.0 * margin - gaps) / widths.max(1.0))
+  let count = slots.len() as f32;
+  let gaps = gap * (count - 1.0).max(0.0);
+  let is_column =
+    matches!(chrome.side, OverviewRowSide::Left | OverviewRowSide::Right);
+  // Room along the row for the cards alone, at scale 1 and as they are.
+  let (room, length) = if is_column {
+    (
+      row_floor - inset - gaps - label * count,
+      metrics.height * count,
+    )
+  } else {
+    (
+      view_width - 2.0 * margin - gaps,
+      slots.iter().map(|slot| slot.width).sum::<f32>(),
+    )
+  };
+  let scale = row_scale(metrics, chrome.row)
+    .min(room / length.max(1.0))
     .max(0.01);
 
-  let row_width = widths * scale + gaps;
   let card_height = metrics.height * scale;
-  let (cy, opacity) = if chrome.has_row() {
-    (top + card_height / 2.0, 1.0)
+  let widest =
+    slots.iter().map(|slot| slot.width).fold(0.0, f32::max) * scale;
+  let has_row = chrome.has_row();
+
+  let thickness = if is_column {
+    widest
   } else {
-    (-card_height, 0.0)
+    card_height + label
   };
-  let mut x = (view_width - row_width) / 2.0;
+  let band = row_band(chrome, metrics.view, (inset, row_floor), thickness);
+
+  let mut along = if is_column {
+    let length = (card_height + label) * count + gaps;
+    inset + (row_floor - inset - length).max(0.0) / 2.0
+  } else {
+    (view_width - length * scale - gaps) / 2.0
+  };
   let cards = slots
     .iter()
     .map(|slot| {
-      let width = slot.width * scale;
-      let placement = Placement {
-        opacity,
-        ..Placement::new(x + width / 2.0, cy, scale)
+      let (cx, cy) = if is_column {
+        let cy = along + card_height / 2.0;
+        along += card_height + label + gap;
+        (band.x + band.w / 2.0, cy)
+      } else {
+        let width = slot.width * scale;
+        let cx = along + width / 2.0;
+        along += width + gap;
+        (cx, band.y + card_height / 2.0)
       };
-      x += width + gap;
-      placement
+      Placement {
+        opacity: if has_row { 1.0 } else { 0.0 },
+        ..Placement::new(cx, cy, scale)
+      }
     })
     .collect();
 
-  let search_y = metrics.bottom_search_y();
-  let scene_top = if chrome.has_row() {
-    top + card_height + label + metrics.px(22.0)
-  } else {
-    margin
-  };
-  let scene_bottom = if chrome.has_search_line {
-    search_y - metrics.px(16.0)
-  } else {
-    view_height - margin
-  };
+  let (mut left, mut top, mut right, mut bottom) =
+    (margin, margin, view_width - margin, scene_floor);
+  if has_row {
+    match chrome.side {
+      OverviewRowSide::Top => top = band.bottom() + apart,
+      OverviewRowSide::Bottom => bottom = band.y - apart,
+      OverviewRowSide::Left => left = band.right() + apart,
+      OverviewRowSide::Right => right = band.x - apart,
+    }
+  }
   let scene = RectF::new(
-    margin,
-    scene_top,
-    view_width - 2.0 * margin,
-    (scene_bottom - scene_top).max(0.0),
+    left,
+    top,
+    (right - left).max(0.0),
+    (bottom - top).max(0.0),
   );
 
-  let spotlight_y = scene_top + metrics.px(SPOTLIGHT_INSET);
+  let spotlight_y = top + metrics.px(SPOTLIGHT_INSET);
   (
     Targets {
       cards,
@@ -540,15 +631,17 @@ pub(crate) fn activities(
   )
 }
 
-/// Space kept free beside a panned strip's picked window, and between the
-/// stack's cards, in logical pixels.
+/// Space kept free beside a panned strip's picked window, in logical
+/// pixels.
 const STACK_MARGIN: f32 = 48.0;
-const STACK_GAP: f32 = 28.0;
 
-/// Every card at scale 1 in a column, the `selected` one in the middle of
-/// the room above the search line. Each card lines up the middle of what
-/// its monitor shows with the middle of the overview, so a strip reaches
-/// past either side as far as its columns do.
+/// Every card in a column (or a row, as `look` has it), the `selected`
+/// one at scale 1 in the middle of the room above the search line, the
+/// others at `look`'s neighbour scale and opacity, `look`'s gap apart. In
+/// a column, each card lines up the middle of what its monitor shows with
+/// the middle of the overview, so a strip reaches past either side as far
+/// as its columns do; in a row, they sit side by side, each as wide as
+/// its strip.
 ///
 /// The selected card is panned `pan` further along its strip, in card
 /// units at scale 1, but only as far as keeps the overview's middle on
@@ -565,47 +658,86 @@ pub(crate) fn stack(
   slots: &[CardSlot],
   selected: usize,
   pan: f32,
+  look: &OverviewStack,
 ) -> (Targets, f32) {
   let view_width = metrics.view.0;
   let margin = metrics.px(STACK_MARGIN);
+  let gap = metrics.px(look.clamped_gap());
+  let (scale, opacity) = (
+    look.clamped_neighbour_scale(),
+    look.clamped_neighbour_opacity(),
+  );
   let search_y = metrics.bottom_search_y();
   let middle = (view_width / 2.0, (search_y - metrics.px(16.0)) / 2.0);
-  let step = metrics.height + metrics.px(STACK_GAP);
+
+  // Where the selected card's left edge goes.
+  let mut selected_left = middle.0;
   let mut panned = 0.0;
-
-  let cards = slots
-    .iter()
-    .enumerate()
-    .map(|(index, slot)| {
-      let resting = middle.0 - slot.view_center;
-      let mut left = resting;
-
-      if index == selected {
-        left -=
-          pan.clamp(-slot.view_center, slot.width - slot.view_center);
-
-        let is_strip = slot.width > metrics.width + 0.5;
-        if let Some((from, to)) = slot.keep.filter(|_| is_strip) {
-          left = middle.0 - f32::midpoint(from, to);
-        } else if let Some((from, to)) = slot.keep {
-          let (low, high) = (margin, view_width - margin);
-          if to - from > high - low || left + from < low {
-            left = low - from;
-          } else if left + to > high {
-            left = high - to;
-          }
-        }
-        panned = resting - left;
+  if let Some(slot) = slots.get(selected) {
+    let resting = middle.0 - slot.view_center;
+    let mut left = resting
+      - pan.clamp(-slot.view_center, slot.width - slot.view_center);
+    let is_strip = slot.width > metrics.width + 0.5;
+    if let Some((from, to)) = slot.keep.filter(|_| is_strip) {
+      left = middle.0 - f32::midpoint(from, to);
+    } else if let Some((from, to)) = slot.keep {
+      let (low, high) = (margin, view_width - margin);
+      if to - from > high - low || left + from < low {
+        left = low - from;
+      } else if left + to > high {
+        left = high - to;
       }
+    }
+    panned = resting - left;
+    selected_left = left;
+  }
 
-      let offset = index as f32 - selected as f32;
-      Placement::new(
-        left + slot.width / 2.0,
-        middle.1 + offset * step,
-        1.0,
-      )
-    })
-    .collect();
+  let neighbour = |cx: f32, cy: f32| Placement {
+    opacity,
+    ..Placement::new(cx, cy, scale)
+  };
+  let mut cards = vec![Placement::new(0.0, 0.0, 1.0); slots.len()];
+  if let Some(slot) = slots.get(selected) {
+    cards[selected] =
+      Placement::new(selected_left + slot.width / 2.0, middle.1, 1.0);
+  }
+
+  match look.direction {
+    OverviewStackDirection::Vertical => {
+      // From the selected card's edge to a neighbour's middle, and on to
+      // the next neighbour's.
+      let height = metrics.height;
+      let first = height / 2.0 + gap + height * scale / 2.0;
+      let step = height * scale + gap;
+      for (index, slot) in slots.iter().enumerate() {
+        if index == selected {
+          continue;
+        }
+        let steps = index.abs_diff(selected) as f32 - 1.0;
+        let way = if index < selected { -1.0 } else { 1.0 };
+        // Its monitor's middle on the overview's, at its own scale.
+        let cx = middle.0 - (slot.view_center - slot.width / 2.0) * scale;
+        cards[index] =
+          neighbour(cx, middle.1 + way * (first + steps * step));
+      }
+    }
+    OverviewStackDirection::Horizontal => {
+      let selected_width =
+        slots.get(selected).map_or(0.0, |slot| slot.width);
+      let mut right = selected_left + selected_width + gap;
+      for index in selected + 1..slots.len() {
+        let width = slots[index].width * scale;
+        cards[index] = neighbour(right + width / 2.0, middle.1);
+        right += width + gap;
+      }
+      let mut left = selected_left - gap;
+      for index in (0..selected.min(slots.len())).rev() {
+        let width = slots[index].width * scale;
+        cards[index] = neighbour(left - width / 2.0, middle.1);
+        left -= width + gap;
+      }
+    }
+  }
 
   let spotlight_y = metrics.px(SPOTLIGHT_INSET);
   (
@@ -616,6 +748,42 @@ pub(crate) fn stack(
     },
     panned,
   )
+}
+
+/// How far the stack's cards move, along its way, for a scroll of
+/// `scroll` workspaces from `selected`: that part of the way to the next
+/// one, or the previous one for less than 0, or of a card's size and gap
+/// where there is none.
+pub(crate) fn stack_shift(
+  metrics: &CardMetrics,
+  targets: &Targets,
+  selected: usize,
+  scroll: f32,
+  look: &OverviewStack,
+) -> f32 {
+  let is_horizontal = look.direction == OverviewStackDirection::Horizontal;
+  let along =
+    |card: &Placement| if is_horizontal { card.cx } else { card.cy };
+  let neighbour = if scroll < 0.0 {
+    selected.checked_sub(1)
+  } else {
+    selected.checked_add(1)
+  };
+  let distance = neighbour
+    .and_then(|index| targets.cards.get(index))
+    .zip(targets.cards.get(selected))
+    .map_or_else(
+      || {
+        let size = if is_horizontal {
+          metrics.width
+        } else {
+          metrics.height
+        };
+        size + metrics.px(look.clamped_gap())
+      },
+      |(next, selected)| (along(next) - along(selected)).abs(),
+    );
+  scroll * distance
 }
 
 /// How a workspace's screen space maps onto its card at scale 1.
@@ -751,6 +919,21 @@ pub(crate) struct Tile {
   pub crop: RectF,
 }
 
+impl Tile {
+  /// Where the whole window shows, the part past its card's content
+  /// included.
+  pub fn whole(&self) -> RectF {
+    let w = self.rect.w / self.crop.w.max(f32::EPSILON);
+    let h = self.rect.h / self.crop.h.max(f32::EPSILON);
+    RectF::new(
+      self.rect.x - self.crop.x * w,
+      self.rect.y - self.crop.y * h,
+      w,
+      h,
+    )
+  }
+}
+
 /// The zoom the overview opens with: at progress 0 it shows `from` filling
 /// `to`, and at 1 everything sits where it belongs.
 ///
@@ -821,6 +1004,24 @@ impl Camera {
       rect.h * self.scale_y,
     )
   }
+
+  /// Farthest a point of `view` is from where this camera shows it.
+  pub fn travel(&self, view: &RectF) -> f32 {
+    let (right, bottom) = (view.x + view.w, view.y + view.h);
+    [
+      (view.x, view.y),
+      (right, view.y),
+      (view.x, bottom),
+      (right, bottom),
+    ]
+    .into_iter()
+    .map(|(x, y)| {
+      let dx = x * (self.scale_x - 1.0) + self.offset_x;
+      let dy = y * (self.scale_y - 1.0) + self.offset_y;
+      dx.hypot(dy)
+    })
+    .fold(0.0, f32::max)
+  }
 }
 
 /// The part of a `source`-sized image that fills `dest` without
@@ -853,7 +1054,13 @@ pub(crate) struct Zoom {
   pub is_closing: bool,
   from: f32,
   duration_ms: f32,
+  /// Progress along its curve at which it lands, cutting off the rest.
+  end: f32,
 }
+
+/// Fewest pixels a zoom counts as moving: openness also fades things,
+/// whose half an 8-bit step is this part of the way.
+const LEAST_ZOOM_TRAVEL: f32 = 255.0;
 
 impl Zoom {
   /// Zooms out of `card` over `duration_ms`.
@@ -864,6 +1071,7 @@ impl Zoom {
       is_closing: false,
       from: 0.0,
       duration_ms: duration_ms as f32,
+      end: 1.0,
     }
   }
 
@@ -877,14 +1085,44 @@ impl Zoom {
       is_closing: true,
       from,
       duration_ms: duration_ms as f32 * from,
+      end: 1.0,
     }
   }
 
-  /// Openness `elapsed_ms` in, paced by `curve`. A curve overshooting
-  /// takes it past where it heads for a moment.
+  /// The same zoom on a spring's `curve`, ending as soon as what moves
+  /// `travel` pixels over a whole zoom is within half a pixel of where
+  /// it lands. A spring otherwise creeps the last fraction of a pixel
+  /// for about a fifth of its time. Other curves play to their end.
+  #[must_use]
+  pub fn trimmed(mut self, curve: &OverviewCurve, travel: f32) -> Self {
+    let span = (self.target() - self.from).abs();
+    let travel = travel.max(LEAST_ZOOM_TRAVEL) * span;
+    if curve.is_spring() && travel > 0.0 {
+      self.end = curve.settled_from(0.5 / travel);
+      self.duration_ms *= self.end;
+    }
+    self
+  }
+
+  fn target(&self) -> f32 {
+    if self.is_closing {
+      0.0
+    } else {
+      1.0
+    }
+  }
+
+  /// Openness `elapsed_ms` in, paced by `curve`, exactly where it heads
+  /// once finished. A curve overshooting takes it past there for a
+  /// moment.
   pub fn openness(&self, elapsed_ms: f32, curve: &OverviewCurve) -> f32 {
-    let to = if self.is_closing { 0.0 } else { 1.0 };
-    self.from + (to - self.from) * curve.at(self.progress(elapsed_ms))
+    let progress = self.progress(elapsed_ms);
+    let eased = if progress >= 1.0 {
+      1.0
+    } else {
+      curve.at(progress * self.end)
+    };
+    self.from + (self.target() - self.from) * eased
   }
 
   pub fn is_finished(&self, elapsed_ms: f32) -> bool {
@@ -919,15 +1157,34 @@ pub(crate) fn ease_out_back(progress: f32, bounce: f32) -> f32 {
   1.0 + t * t * ((c + 1.0) * t + c)
 }
 
-/// Openness from which the overview's chrome starts to show.
-const CHROME_FROM: f32 = 0.8;
+/// Part of the way a cascading zoom's card lags per step from the zoomed
+/// one, and most steps it lags.
+const CASCADE_STEP: f32 = 0.16;
+const CASCADE_STEPS: usize = 3;
+
+/// Openness of a card `steps` from the zoomed one on a cascading zoom at
+/// `openness`: it sets off a step later on open, and arrives a step
+/// sooner on close, both ending together.
+#[allow(clippy::cast_precision_loss)]
+pub(crate) fn cascaded(openness: f32, steps: usize) -> f32 {
+  let delay = CASCADE_STEP * steps.min(CASCADE_STEPS) as f32;
+  ((openness - delay) / (1.0 - delay)).max(0.0)
+}
+
+/// How far the zoom's `travel` reaches for the card lagging most on a
+/// cascade, which is that much further from where it lands as it ends.
+#[allow(clippy::cast_precision_loss)]
+pub(crate) fn cascade_reach(travel: f32) -> f32 {
+  travel / (1.0 - CASCADE_STEP * CASCADE_STEPS as f32)
+}
 
 /// How strongly the overview's chrome (hints, names, highlights) shows at
-/// `openness`: only once the zoom has nearly settled, so an open shows
-/// the windows shrinking first, and gone as soon as a close starts.
-pub(crate) fn chrome_opacity(openness: f32) -> f32 {
-  let progress =
-    ((openness - CHROME_FROM) / (1.0 - CHROME_FROM)).clamp(0.0, 1.0);
+/// `openness`, starting `from` an openness below 1: only once the zoom
+/// has nearly settled, so an open shows the windows shrinking first, and
+/// gone as soon as a close starts.
+pub(crate) fn chrome_opacity(openness: f32, from: f32) -> f32 {
+  let from = from.clamp(0.0, 0.95);
+  let progress = ((openness - from) / (1.0 - from)).clamp(0.0, 1.0);
   progress * progress * (3.0 - 2.0 * progress)
 }
 
@@ -1044,92 +1301,13 @@ impl<K: Copy + PartialEq> Mark<K> {
   }
 }
 
-/// A rect whose every side eases toward its target, like a `Spring`.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct SpringRect {
-  x: Spring,
-  y: Spring,
-  width: Spring,
-  height: Spring,
-}
-
-impl SpringRect {
-  /// One resting at `rect` that settles within about `settle_ms`.
-  pub fn new(rect: RectF, settle_ms: f32) -> Self {
-    Self {
-      x: Spring::new(rect.x, settle_ms, 0.25),
-      y: Spring::new(rect.y, settle_ms, 0.25),
-      width: Spring::new(rect.w, settle_ms, 0.25),
-      height: Spring::new(rect.h, settle_ms, 0.25),
-    }
-  }
-
-  /// Settles within about `settle_ms`, overshooting by `bounce`, from
-  /// now on.
-  pub fn retune(&mut self, settle_ms: f32, bounce: f32) {
-    for spring in
-      [&mut self.x, &mut self.y, &mut self.width, &mut self.height]
-    {
-      spring.retune(settle_ms);
-      spring.set_bounce(bounce);
-    }
-  }
-
-  /// Where it is now.
-  pub fn value(&self) -> RectF {
-    RectF::new(
-      self.x.value,
-      self.y.value,
-      self.width.value,
-      self.height.value,
-    )
-  }
-
-  /// Where it heads.
-  pub fn target(&self) -> RectF {
-    RectF::new(
-      self.x.target,
-      self.y.target,
-      self.width.target,
-      self.height.target,
-    )
-  }
-
-  /// Points it at `rect`; there at once if `snap`.
-  pub fn retarget(&mut self, rect: &RectF, snap: bool) {
-    for (spring, value) in [
-      (&mut self.x, rect.x),
-      (&mut self.y, rect.y),
-      (&mut self.width, rect.w),
-      (&mut self.height, rect.h),
-    ] {
-      spring.aim(value, snap);
-    }
-  }
-
-  /// Stops it where it is now.
-  pub fn hold(&mut self) {
-    self.retarget(&self.value(), true);
-  }
-
-  /// Knocks it about `dx` and `dy` off where it heads, from where it
-  /// springs back.
-  pub fn kick(&mut self, dx: f32, dy: f32) {
-    self.x.kick(dx);
-    self.y.kick(dy);
-  }
-
-  /// Advances by `dt` seconds. Returns whether it is still moving.
-  pub fn step(&mut self, dt: f32) -> bool {
-    [&mut self.x, &mut self.y, &mut self.width, &mut self.height]
-      .into_iter()
-      .fold(false, |is_moving, spring| spring.step(dt) | is_moving)
-  }
-}
-
 /// Most bounce a `Spring` takes: past it, things wobble more than they
 /// settle.
 pub(crate) const MAX_BOUNCE: f32 = 0.8;
+
+/// How far a `Spring`'s distance to its target has decayed, as a power of
+/// `e`, once it counts as settled: to 1%.
+pub(crate) const SETTLED_DECAY: f32 = 4.6;
 
 /// A number that eases toward its target instead of jumping to it.
 ///
@@ -1174,7 +1352,7 @@ impl Spring {
   }
 
   fn decay(settle_ms: f32) -> Option<f32> {
-    (settle_ms > 0.0).then(|| 4.6 / (settle_ms / 1000.0))
+    (settle_ms > 0.0).then(|| SETTLED_DECAY / (settle_ms / 1000.0))
   }
 
   /// Settles within about `settle_ms` from now on, carrying on from where
@@ -1245,6 +1423,13 @@ impl Spring {
     self.velocity
   }
 
+  /// Puts it at `value`, moving at `velocity`, still heading where it
+  /// did, e.g. taking over from a curve it followed meanwhile.
+  pub fn take_over(&mut self, value: f32, velocity: f32) {
+    self.value = value;
+    self.velocity = velocity;
+  }
+
   #[allow(clippy::float_cmp)]
   pub fn is_settled(&self) -> bool {
     self.value == self.target && self.velocity == 0.0
@@ -1294,12 +1479,16 @@ mod tests {
   use std::time::{Duration, Instant};
 
   use super::{
-    activities, chrome_opacity, cover_crop, ease_out_back, ease_out_cubic,
-    stack, Camera, CardLook, CardMetrics, CardSlot, CardView, Mark,
-    Placement, RectF, SceneChrome, Spring, SpringRect, Targets, Tile,
-    Zoom, STACK_MAX_WIDTHS,
+    activities, cascade_reach, cascaded, chrome_opacity, cover_crop,
+    ease_out_back, ease_out_cubic, stack, stack_shift, Camera, CardLook,
+    CardMetrics, CardSlot, CardView, Mark, Placement, RectF, SceneChrome,
+    Spring, Targets, Tile, Zoom, LABEL_GAP, LABEL_HEIGHT,
+    STACK_MAX_WIDTHS,
   };
-  use crate::{OverviewCurve, OverviewLayoutMode, OverviewWorkspaceRow};
+  use crate::{
+    OverviewCurve, OverviewLayoutMode, OverviewRowSide, OverviewStack,
+    OverviewStackDirection, OverviewWorkspaceRow,
+  };
 
   /// Cards drawn for the stack.
   fn metrics() -> CardMetrics {
@@ -1307,7 +1496,13 @@ mod tests {
   }
 
   fn metrics_for(layout: OverviewLayoutMode) -> CardMetrics {
-    CardMetrics::new(1920.0, 1040.0, 1.0, layout)
+    CardMetrics::new(
+      1920.0,
+      1040.0,
+      1.0,
+      layout,
+      OverviewStack::default().clamped_zoom(),
+    )
   }
 
   /// `count` normal cards.
@@ -1353,7 +1548,10 @@ mod tests {
     let metrics = metrics();
     let tiles = metrics.tile_area();
 
-    assert_close(metrics.width, 1920.0 * 0.45);
+    assert_close(
+      metrics.width,
+      1920.0 * OverviewStack::default().clamped_zoom(),
+    );
     assert_close(tiles.w / tiles.h, 1920.0 / 1040.0);
     assert_close(metrics.height, tiles.bottom() + metrics.padding);
   }
@@ -1390,6 +1588,23 @@ mod tests {
 
     assert_close(tile.rect.x, metrics.tile_area().x);
     assert_rect_close(&tile.crop, &RectF::new(0.5, 0.0, 0.5, 1.0));
+  }
+
+  /// A window reaching past the workspace shows whole where it really
+  /// reaches, at the tile's scale, the part past the edge included.
+  #[test]
+  fn a_cropped_tile_knows_its_whole_window() {
+    let metrics = metrics();
+    let area = RectF::new(0.0, 0.0, 1920.0, 1040.0);
+    let view = CardView::new(&metrics, &area, &area);
+    let window = RectF::new(-200.0, 100.0, 400.0, 800.0);
+
+    let tile = view.tile(&window).unwrap_or_else(|| unreachable!());
+    assert_rect_close(&tile.whole(), &view.map(&window));
+
+    let inside = RectF::new(300.0, 100.0, 400.0, 800.0);
+    let tile = view.tile(&inside).unwrap_or_else(|| unreachable!());
+    assert_rect_close(&tile.whole(), &tile.rect);
   }
 
   #[test]
@@ -1477,6 +1692,106 @@ mod tests {
     // Paced by the curve given, e.g. a straight line.
     let line = OverviewCurve::new(vec![0.0, 1.0]);
     assert_close(open.openness(125.0, &line), 0.5);
+  }
+
+  /// A spring from 0 to 1 of damping `ratio` and `stiffness`, sampled as
+  /// the WM samples the zoom's, over the time it takes to come within
+  /// 1e-4 of 1, and that time in milliseconds.
+  fn spring_curve(ratio: f32, stiffness: f32) -> (OverviewCurve, f32) {
+    let omega = stiffness.sqrt();
+    let beta = ratio * omega;
+    let offset = |secs: f32| {
+      let envelope = (-beta * secs).exp();
+      if ratio < 1.0 {
+        let ringing = (omega * omega - beta * beta).sqrt();
+        envelope
+          * ((ringing * secs).cos()
+            + beta / ringing * (ringing * secs).sin())
+      } else {
+        envelope * (1.0 + beta * secs)
+      }
+    };
+    let settle_ms = (1..10_000_u16)
+      .rev()
+      .find(|&ms| offset(f32::from(ms) / 1000.0).abs() >= 1e-4)
+      .map_or(0.0, |ms| f32::from(ms) + 1.0);
+    let samples = (0..=64_u16)
+      .map(|step| {
+        let secs = f32::from(step) / 64.0 * settle_ms / 1000.0;
+        if step == 64 {
+          1.0
+        } else {
+          1.0 - offset(secs)
+        }
+      })
+      .collect();
+    (OverviewCurve::spring(samples), settle_ms)
+  }
+
+  /// A spring zoom ends once what moves is within half a pixel, landing
+  /// exactly on target: about 335 ms for `spring(1, 800)` over 600 px,
+  /// rather than the 415 ms it takes to come within 1e-4 of the way.
+  #[test]
+  fn spring_zoom_ends_on_half_a_pixel() {
+    let (curve, settle_ms) = spring_curve(1.0, 800.0);
+    assert!((405.0..425.0).contains(&settle_ms), "{settle_ms}");
+
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let open = Zoom::open(0, settle_ms as u32).trimmed(&curve, 600.0);
+    let ends_ms = open.duration().as_secs_f32() * 1000.0;
+    assert!((325.0..345.0).contains(&ends_ms), "{ends_ms}");
+
+    let last = open.openness(ends_ms - 1.0, &curve);
+    assert!((1.0 - last) * 600.0 < 0.5 + 0.05, "{last}");
+    let done = ends_ms + 0.01;
+    assert!(open.is_finished(done));
+    assert!((open.openness(done, &curve) - 1.0).abs() <= f32::EPSILON);
+
+    // Closing lands exactly too, as soon for the same distance.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let close =
+      Zoom::close(0, 1.0, settle_ms as u32).trimmed(&curve, 600.0);
+    assert!(
+      (close.duration().as_secs_f32() * 1000.0 - ends_ms).abs() < 1.0
+    );
+    assert!(close.openness(done, &curve).abs() <= f32::EPSILON);
+
+    // Farther needs longer; a curve other than a spring's plays out.
+    let far = Zoom::open(0, 415).trimmed(&curve, 4000.0);
+    assert!(far.duration() > open.duration());
+    let bezier = OverviewCurve::default();
+    assert_eq!(
+      Zoom::open(0, 280).trimmed(&bezier, 600.0),
+      Zoom::open(0, 280)
+    );
+  }
+
+  /// On a spring that overshoots, the zoom ends only once its last swing
+  /// out of the band is over.
+  #[test]
+  fn bouncy_spring_settles_after_its_last_swing() {
+    let (curve, _) = spring_curve(0.5, 800.0);
+    let from = curve.settled_from(0.5 / 600.0);
+    assert!(from > 0.0 && from < 1.0, "{from}");
+    let after = (0..=200_u8)
+      .map(|step| from + (1.0 - from) * f32::from(step) / 200.0)
+      .all(|progress| {
+        (1.0 - curve.at(progress)).abs() < 0.5 / 600.0 + 1e-4
+      });
+    assert!(after, "stays within the band from {from}");
+    assert!(curve.settled_from(1.0) < 0.1, "a loose band settles early");
+  }
+
+  /// Opening out of a card at half the screen's size, its corners travel
+  /// farthest.
+  #[test]
+  fn camera_travel_is_the_farthest_corner() {
+    let view = RectF::new(0.0, 0.0, 1920.0, 1080.0);
+    let card = RectF::new(480.0, 270.0, 960.0, 540.0);
+    let start = Camera::zoom(&card, &view, 0.0);
+    let corner = 960.0_f32.hypot(540.0);
+    assert_close(start.travel(&view), corner);
+    assert_close(Camera::IDENTITY.travel(&view), 0.0);
   }
 
   #[test]
@@ -1606,14 +1921,19 @@ mod tests {
 
   #[test]
   fn chrome_shows_only_as_the_zoom_settles() {
-    assert_close(chrome_opacity(0.0), 0.0);
-    assert_close(chrome_opacity(0.8), 0.0);
-    assert_close(chrome_opacity(1.0), 1.0);
+    assert_close(chrome_opacity(0.0, 0.8), 0.0);
+    assert_close(chrome_opacity(0.8, 0.8), 0.0);
+    assert_close(chrome_opacity(1.0, 0.8), 1.0);
 
-    let steps =
-      (80..=100_u8).map(|step| chrome_opacity(f32::from(step) / 100.0));
+    let steps = (80..=100_u8)
+      .map(|step| chrome_opacity(f32::from(step) / 100.0, 0.8));
     let rising = steps.clone().zip(steps.skip(1)).all(|(a, b)| b >= a);
     assert!(rising, "fades in without dipping");
+
+    // Earlier from an earlier start, and still whole at the end.
+    assert!(chrome_opacity(0.7, 0.6) > 0.0);
+    assert_close(chrome_opacity(1.0, 0.0), 1.0);
+    assert_close(chrome_opacity(1.0, 1.0), 1.0);
   }
 
   #[test]
@@ -1763,25 +2083,6 @@ mod tests {
     assert_close(spring.value, 100.0);
   }
 
-  /// A rect held mid-flight stays where it was, for a zoom to set off
-  /// from.
-  #[test]
-  fn held_spring_rect_stops_where_it_is() {
-    let mut rect =
-      SpringRect::new(RectF::new(0.0, 0.0, 100.0, 100.0), 300.0);
-    rect.retarget(&RectF::new(500.0, 0.0, 100.0, 100.0), false);
-    rect.step(1.0 / 60.0);
-    rect.step(1.0 / 60.0);
-
-    let held = rect.value();
-    assert!(held.x > 0.0 && held.x < 500.0, "not mid-flight");
-    rect.hold();
-
-    assert!(!rect.step(1.0 / 60.0));
-    assert_eq!(rect.value(), held);
-    assert_eq!(rect.target(), held);
-  }
-
   #[test]
   fn cards_widen_with_their_strip_up_to_twice() {
     let metrics = metrics_for(OverviewLayoutMode::Activities);
@@ -1854,6 +2155,7 @@ mod tests {
     let bare = SceneChrome {
       row: OverviewWorkspaceRow::Hidden,
       has_search_line: false,
+      ..SceneChrome::FULL
     };
 
     let (_, full) = activities(&metrics, &slots, SceneChrome::FULL);
@@ -1894,6 +2196,182 @@ mod tests {
     assert_rect_close(&open.apply(&zoom_rect), &zoom_rect);
   }
 
+  /// The scene keeps its margin from the screen's sides, and from the top
+  /// without a row.
+  #[test]
+  fn the_scene_keeps_its_margin() {
+    let metrics = metrics_for(OverviewLayoutMode::Activities);
+    let slots = slots(&metrics, 4);
+    for margin in [8.0, 32.0, 120.0] {
+      let chrome = SceneChrome {
+        margin,
+        ..SceneChrome::FULL
+      };
+      let (_, scene) = activities(&metrics, &slots, chrome);
+      assert_close(scene.x, margin);
+      assert_close(1920.0 - scene.right(), margin);
+
+      let bare = SceneChrome {
+        row: OverviewWorkspaceRow::Hidden,
+        has_search_line: false,
+        margin,
+        ..SceneChrome::FULL
+      };
+      let (_, scene) = activities(&metrics, &slots, bare);
+      assert_close(scene.y, margin);
+      assert_close(1040.0 - scene.bottom(), margin);
+    }
+  }
+
+  const SIDES: [OverviewRowSide; 4] = [
+    OverviewRowSide::Top,
+    OverviewRowSide::Bottom,
+    OverviewRowSide::Left,
+    OverviewRowSide::Right,
+  ];
+
+  /// On any edge, at either size and with or without the search line,
+  /// the row (names included) stays on screen on its edge, clear of the
+  /// scene and the search line, in order along it; the scene keeps its
+  /// margin elsewhere.
+  #[test]
+  fn the_row_sits_along_any_edge() {
+    let metrics = metrics_for(OverviewLayoutMode::Activities);
+    let slots = slots(&metrics, 5);
+    let label = LABEL_GAP + LABEL_HEIGHT;
+    let view = RectF::new(0.0, 0.0, 1920.0, 1040.0);
+
+    for side in SIDES {
+      for row in
+        [OverviewWorkspaceRow::Shown, OverviewWorkspaceRow::Compact]
+      {
+        for has_search_line in [true, false] {
+          let chrome = SceneChrome {
+            row,
+            side,
+            has_search_line,
+            ..SceneChrome::FULL
+          };
+          let case = format!("{side:?} {row:?} {has_search_line}");
+          let (targets, scene) = activities(&metrics, &slots, chrome);
+          let floor = if has_search_line {
+            targets.search_y
+          } else {
+            1040.0
+          };
+
+          let rects = targets
+            .cards
+            .iter()
+            .map(|card| {
+              let rect = card.rect(&metrics);
+              RectF::new(rect.x, rect.y, rect.w, rect.h + label)
+            })
+            .collect::<Vec<_>>();
+          for rect in &rects {
+            assert!(rect.x >= 0.0 && rect.right() <= 1920.0, "{case}");
+            assert!(rect.y >= 0.0 && rect.bottom() <= floor, "{case}");
+            assert!(rect.intersect(&scene).is_none(), "{case} {rect:?}");
+            let is_beside = match side {
+              OverviewRowSide::Top => rect.bottom() < scene.y,
+              OverviewRowSide::Bottom => rect.y > scene.bottom(),
+              OverviewRowSide::Left => rect.right() < scene.x,
+              OverviewRowSide::Right => rect.x > scene.right(),
+            };
+            assert!(is_beside, "{case} {rect:?} {scene:?}");
+          }
+          let is_column =
+            matches!(side, OverviewRowSide::Left | OverviewRowSide::Right);
+          for pair in rects.windows(2) {
+            if is_column {
+              assert!(pair[1].y > pair[0].bottom(), "{case}");
+              assert_close(pair[1].center().0, pair[0].center().0);
+            } else {
+              assert!(pair[1].x > pair[0].right(), "{case}");
+              assert_close(pair[1].y, pair[0].y);
+            }
+          }
+
+          assert!(scene.w > 0.0 && scene.h > 0.0, "{case}");
+          assert!(scene.bottom() <= floor, "{case}");
+          if side != OverviewRowSide::Top {
+            assert_close(scene.y, 48.0);
+          }
+          if side != OverviewRowSide::Left {
+            assert_close(scene.x, 48.0);
+          }
+          if side != OverviewRowSide::Right {
+            assert_close(scene.right(), 1920.0 - 48.0);
+          }
+          if side != OverviewRowSide::Bottom && !has_search_line {
+            assert_close(scene.bottom(), 1040.0 - 48.0);
+          }
+
+          // Zoomed into the scene, the row starts past its own edge.
+          let content = CardView::fitted(&view, &scene).map(&view);
+          let start = Camera::zoom(&content, &view, 0.0);
+          for rect in &rects {
+            let rect = start.apply(rect);
+            let is_past = match side {
+              OverviewRowSide::Top => rect.bottom() <= 0.0,
+              OverviewRowSide::Bottom => rect.y >= 1040.0,
+              OverviewRowSide::Left => rect.right() <= 0.0,
+              OverviewRowSide::Right => rect.x >= 1920.0,
+            };
+            assert!(is_past, "{case} {rect:?}");
+          }
+        }
+      }
+    }
+  }
+
+  /// A column too long for the screen shrinks to fit its height.
+  #[test]
+  fn a_long_column_shrinks_to_fit() {
+    let metrics = metrics_for(OverviewLayoutMode::Activities);
+    let slots = slots(&metrics, 14);
+    let chrome = SceneChrome {
+      side: OverviewRowSide::Left,
+      ..SceneChrome::FULL
+    };
+    let (targets, _) = activities(&metrics, &slots, chrome);
+    let label = LABEL_GAP + LABEL_HEIGHT;
+    for card in &targets.cards {
+      let rect = card.rect(&metrics);
+      assert!(rect.y >= 0.0, "{rect:?}");
+      assert!(rect.bottom() + label <= targets.search_y, "{rect:?}");
+    }
+  }
+
+  /// Without the row, its cards wait unseen past their own edge.
+  #[test]
+  fn a_hidden_row_waits_past_its_edge() {
+    let metrics = metrics_for(OverviewLayoutMode::Activities);
+    let slots = slots(&metrics, 4);
+    for side in SIDES {
+      let chrome = SceneChrome {
+        row: OverviewWorkspaceRow::Hidden,
+        side,
+        ..SceneChrome::FULL
+      };
+      let (targets, scene) = activities(&metrics, &slots, chrome);
+      assert_close(scene.x, 48.0);
+      assert_close(scene.y, 48.0);
+      assert_close(scene.right(), 1920.0 - 48.0);
+      for card in &targets.cards {
+        let rect = card.rect(&metrics);
+        assert_close(card.opacity, 0.0);
+        let is_past = match side {
+          OverviewRowSide::Top => rect.bottom() <= 0.0,
+          OverviewRowSide::Bottom => rect.y >= 1040.0,
+          OverviewRowSide::Left => rect.right() <= 0.0,
+          OverviewRowSide::Right => rect.x >= 1920.0,
+        };
+        assert!(is_past, "{side:?} {rect:?}");
+      }
+    }
+  }
+
   /// A compact row's miniatures are smaller, leaving the scene more room
   /// than a full row does.
   #[test]
@@ -1902,7 +2380,7 @@ mod tests {
     let slots = slots(&metrics, 4);
     let chrome = |row| SceneChrome {
       row,
-      has_search_line: true,
+      ..SceneChrome::FULL
     };
 
     let (full, full_scene) =
@@ -1946,7 +2424,34 @@ mod tests {
       miniature.tile_area().w / miniature.tile_area().h,
       1920.0 / 1040.0,
     );
-    assert_eq!(metrics().look, CardLook::Classic);
+    // The stack's are clean too, as the workspace looks on screen.
+    assert_eq!(metrics().look, CardLook::Clean);
+  }
+
+  #[test]
+  fn the_stack_shows_a_workspace_at_its_zoom_within_bounds() {
+    let width = |zoom: f32| {
+      let zoom = OverviewStack {
+        zoom,
+        ..OverviewStack::default()
+      }
+      .clamped_zoom();
+      CardMetrics::new(
+        1920.0,
+        1040.0,
+        1.0,
+        OverviewLayoutMode::Stack,
+        zoom,
+      )
+      .width
+    };
+
+    assert_close(width(0.5), 960.0);
+    assert_close(width(0.6), 1152.0);
+    // Past the range, and nonsense, keep to it.
+    assert_close(width(5.0), width(0.9));
+    assert_close(width(0.0), width(0.2));
+    assert_close(width(f32::NAN), width(0.5));
   }
 
   #[test]
@@ -2048,7 +2553,13 @@ mod tests {
   #[test]
   fn the_stack_centers_the_selected_card_and_stacks_the_rest() {
     let metrics = metrics();
-    let (targets, pan) = stack(&metrics, &slots(&metrics, 4), 1, 0.0);
+    let (targets, pan) = stack(
+      &metrics,
+      &slots(&metrics, 4),
+      1,
+      0.0,
+      &OverviewStack::default(),
+    );
     let rects = targets
       .cards
       .iter()
@@ -2067,12 +2578,133 @@ mod tests {
     }
   }
 
+  /// Its neighbours sit the gap from the selected card's edges, at their
+  /// own scale and opacity; the selected one shows as ever.
+  #[test]
+  fn the_stack_shrinks_and_fades_its_neighbours_a_gap_apart() {
+    let metrics = metrics();
+    let look = OverviewStack {
+      gap: 60.0,
+      neighbour_scale: 0.8,
+      neighbour_opacity: 0.5,
+      ..OverviewStack::default()
+    };
+    let (targets, _) = stack(&metrics, &slots(&metrics, 4), 1, 0.0, &look);
+    let rects = targets
+      .cards
+      .iter()
+      .map(|card| card.rect(&metrics))
+      .collect::<Vec<_>>();
+
+    assert_close(targets.cards[1].scale, 1.0);
+    assert_close(targets.cards[1].opacity, 1.0);
+    for index in [0, 2, 3] {
+      assert_close(targets.cards[index].scale, 0.8);
+      assert_close(targets.cards[index].opacity, 0.5);
+    }
+    for pair in rects.windows(2) {
+      assert_close(pair[1].y - pair[0].bottom(), 60.0);
+      assert_close(pair[0].center().0, pair[1].center().0);
+    }
+  }
+
+  /// Side by side, cards line up edge to edge the gap apart, each as wide
+  /// as its strip, the selected one's view in the middle.
+  #[test]
+  fn a_horizontal_stack_lines_cards_up_edge_to_edge() {
+    let metrics = metrics();
+    let look = OverviewStack {
+      direction: OverviewStackDirection::Horizontal,
+      neighbour_scale: 0.9,
+      ..OverviewStack::default()
+    };
+    let (strip, _) = strip_slot(&metrics, -2.0, 2.0, None);
+    let slots =
+      vec![CardSlot::new(&metrics), strip, CardSlot::new(&metrics)];
+
+    for selected in 0..slots.len() {
+      let (targets, _) = stack(&metrics, &slots, selected, 0.0, &look);
+      let rects = targets
+        .cards
+        .iter()
+        .zip(&slots)
+        .map(|(card, slot)| {
+          let (w, h) =
+            (slot.width * card.scale, metrics.height * card.scale);
+          RectF::new(card.cx - w / 2.0, card.cy - h / 2.0, w, h)
+        })
+        .collect::<Vec<_>>();
+      for pair in rects.windows(2) {
+        assert_close(pair[1].x - pair[0].right(), 28.0);
+        assert_close(pair[1].center().1, pair[0].center().1);
+      }
+      let chosen = &slots[selected];
+      let card = &targets.cards[selected];
+      assert_close(
+        card.cx - chosen.width / 2.0 + chosen.view_center,
+        960.0,
+      );
+    }
+  }
+
+  /// Scrolling shifts the stack part of the way to the neighbour that
+  /// way, however far that one is.
+  #[test]
+  fn the_stack_scrolls_toward_its_neighbour() {
+    let metrics = metrics();
+    let look = OverviewStack::default();
+    let (targets, _) = stack(&metrics, &slots(&metrics, 3), 1, 0.0, &look);
+    let step = metrics.height + 28.0;
+    assert_close(
+      stack_shift(&metrics, &targets, 1, 0.5, &look),
+      step / 2.0,
+    );
+    assert_close(
+      stack_shift(&metrics, &targets, 1, -0.5, &look),
+      -step / 2.0,
+    );
+    // Past the last, as far as a card and its gap.
+    assert_close(
+      stack_shift(&metrics, &targets, 2, 0.25, &look),
+      step / 4.0,
+    );
+
+    let wide = OverviewStack {
+      direction: OverviewStackDirection::Horizontal,
+      ..look
+    };
+    let (strip, _) = strip_slot(&metrics, -2.0, 2.0, None);
+    let slots = vec![CardSlot::new(&metrics), strip];
+    let (targets, _) = stack(&metrics, &slots, 0, 0.0, &wide);
+    let distance = targets.cards[1].cx - targets.cards[0].cx;
+    assert_close(stack_shift(&metrics, &targets, 0, 1.0, &wide), distance);
+  }
+
+  /// On a cascade, cards further from the zoomed one set off later on
+  /// open and arrive sooner on close, up to three steps, all ending
+  /// together.
+  #[test]
+  fn a_cascade_lags_cards_by_their_distance() {
+    for openness in [0.0, 0.3, 0.7, 1.0] {
+      assert_close(cascaded(openness, 0), openness);
+    }
+    for steps in 0..6 {
+      assert_close(cascaded(1.0, steps), 1.0);
+      assert_close(cascaded(0.0, steps), 0.0);
+    }
+    assert_close(cascaded(0.3, 3), 0.0);
+    assert_close(cascaded(0.3, 5), cascaded(0.3, 3));
+    assert!(cascaded(0.6, 1) > cascaded(0.6, 2));
+    assert!(cascade_reach(100.0) > 190.0);
+  }
+
   #[test]
   fn the_stack_shows_a_strip_at_full_length_around_its_view() {
     let metrics = metrics();
     // Two monitors' worth left of the view, one right of it.
     let (slot, card) = strip_slot(&metrics, -2.0, 2.0, None);
-    let (targets, _) = stack(&metrics, &[slot], 0, 0.0);
+    let (targets, _) =
+      stack(&metrics, &[slot], 0, 0.0, &OverviewStack::default());
     let rect = targets.cards[0].rect(&card);
 
     assert_close(card.tile_area().w, metrics.tile_area().w * 4.0);
@@ -2100,16 +2732,19 @@ mod tests {
     let metrics = metrics();
     let (slot, card) = strip_slot(&metrics, -1.0, 3.0, None);
 
-    let (targets, pan) = stack(&metrics, &[slot], 0, 400.0);
+    let (targets, pan) =
+      stack(&metrics, &[slot], 0, 400.0, &OverviewStack::default());
     assert_close(pan, 400.0);
     let rect = targets.cards[0].rect(&card);
     assert_close(rect.x + slot.view_center + 400.0, 960.0);
 
-    let (targets, pan) = stack(&metrics, &[slot], 0, 1.0e6);
+    let (targets, pan) =
+      stack(&metrics, &[slot], 0, 1.0e6, &OverviewStack::default());
     assert_close(pan, slot.width - slot.view_center);
     assert_close(targets.cards[0].rect(&card).right(), 960.0);
 
-    let (_, pan) = stack(&metrics, &[slot], 0, -1.0e6);
+    let (_, pan) =
+      stack(&metrics, &[slot], 0, -1.0e6, &OverviewStack::default());
     assert_close(pan, -slot.view_center);
   }
 
@@ -2125,7 +2760,8 @@ mod tests {
     {
       let (slot, _) =
         strip_slot(&metrics, 0.0, 4.0, Some((from, from + 200.0)));
-      let (targets, panned) = stack(&metrics, &[slot], 0, pan);
+      let (targets, panned) =
+        stack(&metrics, &[slot], 0, pan, &OverviewStack::default());
       let rect = targets.cards[0].rect(&card);
 
       assert_close(rect.x + from + 100.0, 960.0);
@@ -2143,14 +2779,26 @@ mod tests {
     let other = CardSlot::new(&metrics);
     let at_rest = 960.0 - resting.view_center;
 
-    let (targets, pan) = stack(&metrics, &[picking, other], 0, 0.0);
+    let (targets, pan) = stack(
+      &metrics,
+      &[picking, other],
+      0,
+      0.0,
+      &OverviewStack::default(),
+    );
     assert!(pan > 0.0);
     assert!(targets.cards[0].rect(&card).x < at_rest, "panned along");
 
     // The pan belongs to the selected card: with the other one selected,
     // the strip rests on what its monitor shows again, and the pan
     // starts over.
-    let (targets, pan) = stack(&metrics, &[resting, other], 1, 0.0);
+    let (targets, pan) = stack(
+      &metrics,
+      &[resting, other],
+      1,
+      0.0,
+      &OverviewStack::default(),
+    );
     assert_close(targets.cards[0].rect(&card).x, at_rest);
     assert_close(pan, 0.0);
   }
@@ -2158,14 +2806,22 @@ mod tests {
   #[test]
   fn a_card_no_wider_than_its_monitor_only_shows_what_it_keeps() {
     let metrics = metrics();
-    let at_rest = stack(&metrics, &slots(&metrics, 1), 0, 0.0).0;
+    let at_rest = stack(
+      &metrics,
+      &slots(&metrics, 1),
+      0,
+      0.0,
+      &OverviewStack::default(),
+    )
+    .0;
 
     // In view already, it stays put rather than going to the middle.
     let inside = CardSlot {
       keep: Some((100.0, 300.0)),
       ..CardSlot::new(&metrics)
     };
-    let (targets, pan) = stack(&metrics, &[inside], 0, 0.0);
+    let (targets, pan) =
+      stack(&metrics, &[inside], 0, 0.0, &OverviewStack::default());
     assert_close(pan, 0.0);
     assert_close(targets.cards[0].cx, at_rest.cards[0].cx);
 
@@ -2175,7 +2831,8 @@ mod tests {
       keep: Some((3000.0, 3200.0)),
       ..CardSlot::new(&metrics)
     };
-    let (targets, pan) = stack(&metrics, &[outside], 0, 0.0);
+    let (targets, pan) =
+      stack(&metrics, &[outside], 0, 0.0, &OverviewStack::default());
     let rect = targets.cards[0].rect(&metrics);
     assert!(pan > 0.0);
     assert_close(rect.x + 3200.0, 1920.0 - 48.0);
