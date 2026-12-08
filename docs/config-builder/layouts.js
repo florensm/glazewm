@@ -1,4 +1,4 @@
-// Ports of window-overview layout algorithms, for the research artifacts.
+// Ports of window-overview layout algorithms, for the overview builder's preview.
 // Rects are {x, y, w, h}. Each layout returns one rect per window, in order.
 
 const OverviewLayouts = (() => {
