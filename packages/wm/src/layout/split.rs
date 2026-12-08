@@ -2,7 +2,11 @@ use anyhow::Context;
 use wm_common::WindowState;
 
 use super::Insertion;
-use crate::{models::Container, traits::CommonGetters, wm_state::WmState};
+use crate::{
+  models::{slot_beside, Container},
+  traits::CommonGetters,
+  wm_state::WmState,
+};
 
 /// Gets where to insert a new window in the container tree.
 ///
@@ -40,21 +44,15 @@ pub(super) fn insertion_target(
     };
 
     if let Some(sibling) = sibling {
-      let parent = sibling.parent().context("No parent.")?;
-
       // Tile next to the sibling's stack rather than inside it, unless
       // configured otherwise.
-      if parent.as_stack().is_some() && !joins_focused_stack {
-        return Ok(Insertion::At {
-          index: parent.index() + 1,
-          parent: parent.parent().context("No parent.")?,
-        });
-      }
+      let (parent, index) = if joins_focused_stack {
+        (sibling.parent().context("No parent.")?, sibling.index() + 1)
+      } else {
+        slot_beside(&sibling).context("No parent.")?
+      };
 
-      return Ok(Insertion::At {
-        index: sibling.index() + 1,
-        parent,
-      });
+      return Ok(Insertion::At { parent, index });
     }
   }
 

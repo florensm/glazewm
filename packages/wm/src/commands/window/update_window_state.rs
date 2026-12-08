@@ -10,7 +10,10 @@ use crate::{
     },
     window::update_stack_state,
   },
-  models::{Container, InsertionTarget, StackContainer, WindowContainer},
+  models::{
+    slot_beside, Container, InsertionTarget, StackContainer,
+    WindowContainer,
+  },
   traits::{CommonGetters, TilingSizeGetters, WindowGetters},
   user_config::UserConfig,
   wm_state::WmState,
@@ -148,7 +151,8 @@ fn set_tiling(
 
   // Get the position in the tree to insert the new tiling window. This
   // will be the window's previous tiling position if it has one, or
-  // instead beside the last focused tiling window in the workspace.
+  // instead beside the last focused tiling window in the workspace (or
+  // beside its stack).
   let (target_parent, target_index) = insertion_target
     .as_ref()
     .map(|insertion_target| {
@@ -157,13 +161,11 @@ fn set_tiling(
         insertion_target.target_index,
       )
     })
-    // Fallback to the last focused tiling window within the workspace.
     .or_else(|| {
-      let focused_window = workspace
+      workspace
         .descendant_focus_order()
-        .find(Container::is_tiling_window)?;
-
-      Some((focused_window.parent()?, focused_window.index() + 1))
+        .find(Container::is_tiling_window)
+        .and_then(|focused| slot_beside(&focused))
     })
     // Default to inserting at the end of the workspace.
     .unwrap_or((workspace.clone().into(), workspace.child_count()));
@@ -304,5 +306,57 @@ fn set_non_tiling(
 
       Ok(non_tiling_window.into())
     }
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use wm_common::WindowState;
+
+  use super::update_window_state;
+  use crate::{
+    commands::container::set_focused_descendant,
+    models::{
+      Monitor, NonTilingWindow, StackContainer, TilingWindow, Workspace,
+    },
+    test_utils::mock_config,
+    traits::CommonGetters,
+    wm_state::WmState,
+  };
+
+  #[test]
+  fn a_tiled_window_goes_beside_a_focused_stack_not_into_it() {
+    let tab = TilingWindow::mock().call();
+    let other_tab = TilingWindow::mock().call();
+    let stack = StackContainer::mock()
+      .tiling_containers(vec![tab.clone().into(), other_tab.into()])
+      .call();
+    let floating = NonTilingWindow::mock().call();
+    let workspace = Workspace::mock()
+      .tiling_containers(vec![stack.clone().into()])
+      .non_tiling_windows(vec![floating.clone()])
+      .call();
+    let mut state = WmState::mock(vec![Monitor::mock()
+      .workspaces(vec![workspace.clone()])
+      .call()]);
+    set_focused_descendant(&tab.into(), None);
+
+    let tiled = update_window_state(
+      floating.into(),
+      WindowState::Tiling,
+      &mut state,
+      &mock_config(),
+    )
+    .unwrap();
+
+    assert_eq!(
+      tiled.parent().map(|parent| parent.id()),
+      Some(workspace.id())
+    );
+    assert_eq!(tiled.index(), stack.index() + 1);
+    assert_eq!(stack.child_count(), 2);
+
+    // Dropping it would restore its mock windows via Win32 calls.
+    std::mem::forget(state);
   }
 }
