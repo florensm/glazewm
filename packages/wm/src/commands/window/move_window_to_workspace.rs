@@ -7,7 +7,9 @@ use crate::{
     container::{move_container_within_tree, set_focused_descendant},
     workspace::activate_workspace,
   },
-  models::{other_stack_tabs, WindowContainer, WorkspaceTarget},
+  models::{
+    other_stack_tabs, slot_beside, WindowContainer, WorkspaceTarget,
+  },
   traits::{CommonGetters, PositionGetters, WindowGetters},
   user_config::UserConfig,
   wm_state::WmState,
@@ -85,32 +87,27 @@ pub fn move_window_to_workspace(
       target_monitor.descendant_focus_order().next()
     };
 
-    let insertion_sibling = target_workspace
+    // A tiling window goes beside the target's last focused tiling window
+    // (never into its stack); anything else goes at the end.
+    let (target_parent, target_index) = target_workspace
       .descendant_focus_order()
       .filter_map(|descendant| descendant.as_window_container().ok())
-      .find(|descendant| descendant.state() == WindowState::Tiling);
-
-    // Insert the window into the target workspace.
-    match (window.is_tiling_window(), insertion_sibling.is_some()) {
-      (true, true) => {
-        if let Some(insertion_sibling) = insertion_sibling {
-          move_container_within_tree(
-            &window.clone().into(),
-            &insertion_sibling.clone().parent().context("No parent.")?,
-            insertion_sibling.index() + 1,
-            state,
-          )?;
-        }
-      }
-      _ => {
-        move_container_within_tree(
-          &window.clone().into(),
-          &target_workspace.clone().into(),
+      .find(|descendant| descendant.state() == WindowState::Tiling)
+      .filter(|_| window.is_tiling_window())
+      .and_then(|sibling| slot_beside(&sibling.into()))
+      .unwrap_or_else(|| {
+        (
+          target_workspace.clone().into(),
           target_workspace.child_count(),
-          state,
-        )?;
-      }
-    }
+        )
+      });
+
+    move_container_within_tree(
+      &window.clone().into(),
+      &target_parent,
+      target_index,
+      state,
+    )?;
 
     // When moving a focused window within the tree to another workspace,
     // the target workspace will get displayed. If moving the window e.g.
@@ -149,4 +146,101 @@ pub fn move_window_to_workspace(
   }
 
   Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+  use super::move_window_to_workspace;
+  use crate::{
+    commands::container::set_focused_descendant,
+    models::{
+      Container, Monitor, StackContainer, TilingContainer, TilingWindow,
+      Workspace, WorkspaceTarget,
+    },
+    test_utils::{mock_config_with, mock_right_monitor},
+    traits::CommonGetters,
+    wm_state::WmState,
+  };
+
+  /// Moves a window from workspace "1" to "2", which holds `target_tiles`
+  /// with `target_focus` focused last. Returns the moved window and "2".
+  fn move_onto(
+    target_tiles: Vec<TilingContainer>,
+    target_focus: &Container,
+  ) -> (TilingWindow, Workspace) {
+    let moved = TilingWindow::mock().call();
+    let source = Workspace::mock()
+      .name("1".to_string())
+      .tiling_containers(vec![moved.clone().into()])
+      .call();
+    let target = Workspace::mock()
+      .name("2".to_string())
+      .tiling_containers(target_tiles)
+      .call();
+
+    let mut state = WmState::mock(vec![
+      Monitor::mock().workspaces(vec![source]).call(),
+      mock_right_monitor(vec![target.clone()]),
+    ]);
+    set_focused_descendant(target_focus, None);
+    set_focused_descendant(&moved.clone().into(), None);
+
+    move_window_to_workspace(
+      moved.clone().into(),
+      WorkspaceTarget::Name("2".to_string()),
+      &mut state,
+      &mock_config_with(|_| {}),
+    )
+    .unwrap();
+
+    // Dropping it would restore its mock windows via Win32 calls.
+    std::mem::forget(state);
+    (moved, target)
+  }
+
+  #[test]
+  fn a_moved_window_tiles_after_the_last_focused_window() {
+    let left = TilingWindow::mock().call();
+    let right = TilingWindow::mock().call();
+
+    let (moved, target) = move_onto(
+      vec![left.clone().into(), right.into()],
+      &left.clone().into(),
+    );
+
+    assert_eq!(
+      moved.parent().map(|parent| parent.id()),
+      Some(target.id())
+    );
+    assert_eq!(moved.index(), left.index() + 1);
+  }
+
+  #[test]
+  fn a_window_moved_onto_a_stack_tiles_beside_it() {
+    let first_tab = TilingWindow::mock().call();
+    let last_tab = TilingWindow::mock().call();
+    let stack = StackContainer::mock()
+      .tiling_containers(vec![
+        first_tab.clone().into(),
+        last_tab.clone().into(),
+      ])
+      .call();
+
+    let (moved, target) =
+      move_onto(vec![stack.clone().into()], &last_tab.clone().into());
+
+    assert_eq!(
+      moved.parent().map(|parent| parent.id()),
+      Some(target.id())
+    );
+    assert_eq!(moved.index(), stack.index() + 1);
+    assert_eq!(
+      stack
+        .windows()
+        .iter()
+        .map(CommonGetters::id)
+        .collect::<Vec<_>>(),
+      vec![first_tab.id(), last_tab.id()]
+    );
+  }
 }
