@@ -66,8 +66,8 @@ fn apply_hole_region(
   // SAFETY: `w`/`h` are the overlay window's own (non-negative) client
   // dimensions. `CombineRgn` writes its result into `outer_rgn`;
   // `inner_rgn` is freed immediately after, and `outer_rgn`'s ownership
-  // passes to `SetWindowRgn`, which frees it once no longer needed --
-  // it must not be deleted here.
+  // passes to `SetWindowRgn` once it succeeds, which frees it once no
+  // longer needed -- it must then not be deleted here.
   unsafe {
     let outer_rgn = CreateRectRgn(0, 0, w, h);
     if outer_rgn.0 == 0 {
@@ -101,8 +101,11 @@ fn apply_hole_region(
     }
 
     // No repaint: the composition visual tree has no GDI redirection
-    // surface (`WS_EX_NOREDIRECTIONBITMAP`) and repaints itself.
-    SetWindowRgn(hwnd, outer_rgn, BOOL(0));
+    // surface (`WS_EX_NOREDIRECTIONBITMAP`) and repaints itself. Refused,
+    // the region is still this side's.
+    if SetWindowRgn(hwnd, outer_rgn, BOOL(0)) == 0 {
+      let _ = DeleteObject(HGDIOBJ(outer_rgn.0));
+    }
   }
 }
 
