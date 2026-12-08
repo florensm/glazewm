@@ -1,5 +1,8 @@
 # Special workspace
 
+The full reference, for working on the WM: every behaviour, edge case and how it's built.
+To use the feature, read the [short guide](../special-workspace.md).
+
 A scratch workspace for parking windows you want close at hand but out of
 the way. There is one special workspace, shared by all monitors. Summoning
 it pulls it onto the focused monitor, and leaving it takes you back to the
@@ -24,18 +27,7 @@ layouts), with these differences:
 
 ## Config
 
-```yaml
-special_workspace:
-  # Name to address it by (e.g. `focus --workspace special`). Must not be
-  # numeric, nor the name of a workspace in `workspaces`.
-  name: "special"
-
-  # Name shown for it (e.g. in the overview). Defaults to `name`.
-  # display_name: "Scratch"
-
-  # Its layout: "scrolling" (default), "split" or "dwindle".
-  layout: "scrolling"
-```
+Options: [special workspace](../config/Workspaces.md#special-workspace).
 
 A config with an invalid name fails to load (or to reload).
 

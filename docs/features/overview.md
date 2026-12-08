@@ -1,5 +1,8 @@
 # Window overview
 
+The full reference, for working on the WM: every behaviour, edge case and how it's built.
+To use the feature, read the [short guide](../overview.md).
+
 A full-screen view of every monitor's workspaces and their windows, live:
 each monitor shows its own (see [Monitors](#monitors)). Switch to a
 workspace or window, move windows between workspaces and monitors, search
@@ -10,7 +13,7 @@ Task View are: the shown workspace's windows spread out over its
 wallpaper, and a slim strip of the other workspaces along the top.
 
 On open, each monitor's overview zooms out of the workspace it shows, as
-one piece, as hyprexpo and niri do: the windows start exactly where they
+one piece: the windows start exactly where they
 are on screen and fly out into the layout, while the desktop shrinks
 onto a rounded slab of its wallpaper (or, with `wallpaper.style:
 "blurred"`, the wallpaper blurs; see [Wallpaper](#wallpaper)); the names and highlights only fade in as it settles, and fade out
@@ -42,7 +45,7 @@ strips at full length, to move windows between them.
   slides that workspace in; the title of the picked window shows under it.
 - **Stack**, for arranging across workspaces and scrolling strips: every
   workspace at the same zoom, stacked top to bottom with the selected one
-  in the middle, as niri's overview does: just its windows, as the
+  in the middle: just its windows, as the
   workspace looks on screen, at `stack.zoom` of the screen's width, with
   its name beside it. The wheel scrolls through them by how far it turns,
   so a touchpad glides, and settles on the nearest once it rests. Each
@@ -514,100 +517,14 @@ still while their previews zoom away.
 
 ## Config
 
-The sample config sets only the main choices. Every option is optional;
-the defaults are below. Colors take an optional alpha (`#rrggbbaa`), and
-those marked "like a border" also take `"accent"` (the OS accent color)
-or a `{ file, key }` mapping, as border colors do.
+Every option, with its default: [`overview.yaml`](../config/Overview.md). The sample config sets
+only the main choices.
 
 ```yaml
 keybindings:
   - commands: ["toggle-overview"]
     bindings: ["alt+w"]
 ```
-
-### `overview`
-
-| Option | Default | |
-| --- | --- | --- |
-| `layout` | `"expose"` | Layout `toggle-overview` opens on: `expose`, `activities` or `stack`. |
-| `workspace_row` | `"compact"` | The activities' and the exposé's row of miniatures: `compact`, `shown` or `hidden` (see [Layouts](#layouts)). |
-| `search_hint` | `false` | The "Type to search" field along the bottom. Without it, typing still searches and `F1` still shows the shortcuts. |
-| `strip_view` | `"visible"` | How much of a scrolling workspace the activities show large: `visible` (the columns on screen) or `whole` (the strip, scaled to fit). |
-| `hot_corner.corner` | `"none"` | Corner that opens the overview as the cursor rests in it: `none`, `top_left`, `top_right`, `bottom_left` or `bottom_right`. Once per visit, and not while a mouse button is held. |
-| `hot_corner.delay_ms` | `300` | How long the cursor rests there first; `0` opens it at once. |
-| `expose.gap` | `24` | Least space between the exposé's windows, in logical pixels. |
-| `expose.largest` | `0.94` | Most of the room's width and height the exposé's windows take together: `0.6` to `1`. |
-| `expose.margin` | `32` | Space the exposé keeps free along the screen's edges, in logical pixels: `8` to `120`. |
-| `activities.margin` | `48` | Space the activities keep free around the large view, in logical pixels: `8` to `120`. |
-| `expose.arrange` | `"cluster"` | How the exposé lays out the windows: `cluster`, `grid` or `rows` (see [Layouts](#layouts)). |
-| `expose.small_window_boost` | `0` | How much the cluster grows small windows against large ones before placing them: `0` (off) to `0.6`. |
-| `expose.readable_floor` | `0` | Smallest window scale before the exposé switches to rows: `0` (off) to `0.7`. |
-| `expose.titles` | `"hover"` | Titles on the picked window only (`hover`), or on every window (`always`). |
-| `expose.app_icons` | `false` | Each window's app icon, large in its middle. |
-| `expose.minimized` | `"inline"` | Minimized windows with the others (`inline`), or on a shelf along the bottom (`shelf`). |
-| `expose.search_mode` | `"spread"` | How the exposé shows a search: `spread`, `dim` or `shelf` (see [Search](#search)). |
-| `expose.search_scope` | `"workspace"` | Whose matches the exposé's room shows: the shown workspace's, or `all` the monitor's workspaces' (see [Search](#search)). |
-| `expose.hints` | `"off"` | `alt`: holding `Alt` letters each window, and `Alt` + a letter picks it (see [Keys of the exposé](#keys-of-the-exposé)). |
-| `expose.peek_key` | `"none"` | `ctrl`: holding `Ctrl` enlarges the picked window. |
-| `expose.release_picks` | `false` | Letting go of the modifier of the keybinding that opened the overview picks, once the selection moved. |
-| `expose.workspace_row` | `"inherit"` | The exposé's own row of miniatures: `inherit` (as `workspace_row`), `compact`, `shown` or `hidden`. |
-| `expose.workspace_row_position` | `"top"` | Edge the exposé's row sits along: `top`, `bottom`, `left` or `right` (see [Layouts](#layouts)). |
-| `activities.workspace_row_position` | `"top"` | Edge the activities' row sits along: `top`, `bottom`, `left` or `right`. |
-| `stack.zoom` | `0.5` | How large the stack shows a workspace, as a part of the screen's width: `0.2` to `0.9`. |
-| `stack.direction` | `"vertical"` | Workspaces top to bottom (`vertical`), or side by side (`horizontal`). |
-| `stack.gap` | `28` | Space between workspaces, in logical pixels: `0` to `200`. |
-| `stack.names` | `"beside"` | Where each workspace's name goes: `beside`, `above`, `below` or `hidden`. |
-| `stack.neighbour_opacity` | `1` | Opacity of the workspaces but the selected one: `0.2` to `1`. |
-| `stack.neighbour_scale` | `1` | Their size against the selected one: `0.7` to `1`. |
-| `stack.open_style` | `"inherit"` | The stack's own open and close: `inherit` (as `animation.style`), `zoom`, `fade`, `none` or `cascade`. |
-
-### `overview.look`
-
-| Option | Default | |
-| --- | --- | --- |
-| `corner_radius` | `14` | Of the cards and the framed wallpaper's panel, in logical pixels; the windows on them are rounded by it too, at most their own few pixels. `0` for square. |
-| `font_family` | `"Segoe UI Variable Text"` | Font of the overview's text; Segoe UI when it isn't installed. |
-| `colors.accent` | the focused window's border color | Selection and highlights, like a border. |
-| `colors.card` | `"#1c1c20e6"` | Background of a workspace card. |
-| `colors.surface` | `"#2a2a30ff"` | Background of a hovered card, and of a window without a preview. |
-| `colors.caption` | `"#141418c7"` | Strip a window's title sits on. |
-| `colors.text` | `"#f2f2f5ff"` | Text. |
-| `colors.subtext` | `"#b4b4bcff"` | Secondary text, e.g. the search's hit count. |
-| `colors.search` | `"#89b4faff"` | What matched, in the search box's list. |
-| `window_highlight.style` | `"ring"` | What marks the selected or hovered window: `ring`, `glow` (fading out from its edge) or `none` (only the title tag under it). |
-| `window_highlight.width` | `2` | The ring's thickness, or how far the glow reaches, in logical pixels. |
-| `window_highlight.gap` | `0` | Space between the window and either, in logical pixels. |
-
-### `overview.wallpaper`
-
-| Option | Default | |
-| --- | --- | --- |
-| `style` | `"framed"` | `framed` or `blurred` (see [Wallpaper](#wallpaper)). |
-| `color` | `"#141416ff"` | Around the framed panel, like a border. |
-| `padding` | `16` | Wallpaper around the shown workspace's windows on the framed panel, in logical pixels. |
-| `shadow` | `true` | Whether the framed panel casts a soft shadow. |
-| `blur` | `40` | Blur radius of the blurred wallpaper. |
-| `tint` | `"#00000066"` | Tint over the blurred wallpaper; its alpha is how dark it gets. |
-
-### `overview.animation`
-
-| Option | Default | |
-| --- | --- | --- |
-| `style` | `"zoom"` | How it opens and closes: `zoom`, `fade` or `none` (see [Zoom](#zoom)). |
-| `easing` | `"spring(1, 1200)"` | Pace of the open and close: any animation easing. A spring ignores the two lengths below. |
-| `open_easing` | `"spring(1, 1400)"` | Pace of the open alone, quick off the mark so the zoom moves on its first frame; `null` opens at `easing`'s. The close keeps `easing`. |
-| `open_ms` | `280` | Length of the open; `0` opens it at once. |
-| `close_ms` | `220` | Length of the close, into the picked workspace; `0` closes it at once. |
-| `switch` | `"slide"` | How the activities change the workspace they show large: `slide`, `fade` or `miniature`. |
-| `switch_ms` | `260` | About how long cards and windows take to move to a new selection or layout; `0` moves them at once. |
-| `highlight_ms` | `140` | How long highlights take to settle onto what they mark next and to fade; `0` snaps them. |
-| `search_easing` | unset | Pace of what a search moves as the query changes: windows spreading, growing and fading, and cards dimming (see [Search](#search)). Any animation easing; unset moves it as a switch does. A spring ignores `search_ms`. |
-| `search_ms` | as `switch_ms` | Length of what a search moves; `0` moves it at once. |
-| `bounce` | `0` | How far cards and windows overshoot before settling: `0` (not at all) to `0.8` (wobbly). The zooms go by `easing` instead. |
-| `chrome_from` | `0.3` | How far open the zoom is when names and highlights start to fade in: `0` (at once) to `0.95`. |
-
-For flourishes such as a glow around the selection or particles where a
-window lands, see [Experimental effects](#experimental-effects).
 
 ## How it works
 
@@ -763,20 +680,4 @@ Not in this version:
 Flourishes under `overview.effects`. They still work, but aren't part of
 the overview's settled look and may change. All are off but
 `window_lift` and `dim`, which the sample config sets too.
-
-| Option | Default | |
-| --- | --- | --- |
-| `glow` | `false` | Soft accent glow around the selected workspace. |
-| `pulse` | `false` | The glow slowly breathing; keeps the overview animating every frame while open. |
-| `ripples` | `false` | A ring out of a clicked card or one a window lands on, and into where a closed window was. |
-| `drop_particles` | `"none"` | Particles where a dropped window lands: `none`, a style (`sparks`, `dust`, `embers`, `confetti`, `glints`, `bubbles`) or a list of them. Look as `animations.particles`. |
-| `close_particles` | `"none"` | Off the edges of a window closed from the overview. |
-| `open_particles` | `"none"` | Off the shown workspace as the overview settles open. |
-| `exit_particles` | `"none"` | Off the windows of each workspace zoomed into on close. |
-| `jelly` | `false` | A card wobbling as a window lands on it. |
-| `stagger_ms` | `0` | Delay between cards popping in on open, and between the exposé's windows flying out from the focused one, each popping as it goes. All start within half of `animation.open_ms`. At `0` they fly out as one, and none pops. |
-| `lean` | `0` | How far a hovered card leans toward the cursor, in logical pixels. |
-| `dim` | `0.12` | How much other cards dim while one is hovered: `0` to `1`. |
-| `squash` | `0` | How much a dragged window stretches with its speed: `0` to `1`. |
-| `trail` | `0` | Fading outlines trailing a dragged window: `0` to `8`. |
-| `window_lift` | `0.04` | How much the picked window grows in the large view: `0` to `0.15`. |
+Each is listed under [Effects](../config/Overview.md#effects).

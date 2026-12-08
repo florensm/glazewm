@@ -1,7 +1,7 @@
 # Opened by `toggle-overview`. As set here, it is a calm, OS-like exposé:
 # the desktop zooms out onto a rounded slab of wallpaper, the windows gather
 # in the middle, and a slim strip of the other workspaces sits along the top.
-# Every option, colors and timings included, is in docs/features/overview.md.
+# Every option, colors and timings included, is in docs/config/Overview.md.
 overview:
   # 'expose' (the shown workspace's windows gathered in the middle, every
   # stack tab and minimized window included), 'activities' (them as laid

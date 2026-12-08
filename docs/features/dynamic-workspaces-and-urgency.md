@@ -1,6 +1,10 @@
 # Dynamic workspaces & window urgency
 
-Two independent features, both opt-in and both off by default.
+The full reference, for working on the WM: every behaviour, edge case and how it's built.
+To use the feature, read the [short guide](../dynamic-workspaces-and-urgency.md).
+
+Two independent features. Dynamic workspaces are on in the default config; urgency is
+always tracked, and only shows where a window effect or a status bar shows it.
 
 - **Dynamic workspaces** — workspaces created on demand beyond the ones
   declared in `workspaces`, destroyed once empty.

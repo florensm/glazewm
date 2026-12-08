@@ -1,5 +1,8 @@
 # Stacks
 
+The full reference, for working on the WM: every behaviour, edge case and how it's built.
+To use the feature, read the [short guide](../stacks.md).
+
 A stack shows several windows in one tile, one at a time, with a tab bar to
 switch between them. The windows stay normal top-level windows managed by
 GlazeWM: only the active tab is shown, the other tabs are cloaked.
@@ -49,19 +52,6 @@ Closing or removing a tab never changes the stack's size. An unnamed stack
 is removed once it holds a single window, which then takes over the
 stack's whole slot. A named stack is kept until it is empty, so it stays a
 target for windows that open later.
-
-### Coming from other window managers
-
-| GlazeWM | komorebi | Hyprland | i3 / sway |
-| --- | --- | --- | --- |
-| `toggle-stack` | `stack` / `unstack` | `togglegroup` | `layout tabbed` / `layout toggle split` |
-| `stack-absorb-neighbor --direction <dir>` | `stack <dir>` | `moveintogroup <dir>` | `move <dir>` into a tabbed container |
-| `float-out-of-stack` | `unstack` | `moveoutofgroup` | `move` out + `floating enable` |
-| `cycle-stack-focus [--prev]` | `cycle-stack next/previous` | `changegroupactive f/b` | `focus left/right` |
-| `focus-stack-index --index <n>` | `focus-stack-window <n>` | `changegroupactive <n>` | — |
-| `move-stack-tab [--prev]` | — | `movegroupwindow f/b` | `move left/right` |
-| `stack-all` / `unstack-all` | `stack-all` / `unstack-all` | — | — |
-| `stack.new_tab_position: after_active` | — | `group:insert_after_current` | — |
 
 ## A stack acts as one window
 
@@ -129,58 +119,14 @@ tab bar together, and the bar's outer corners follow the border. With
 
 ## Config
 
-```yaml
-stack:
-  # Height of the tab bar (0px = no tab bar).
-  tab_bar_height: "28px"
-  # "top" | "bottom"
-  tab_bar_position: "top"
-  # Colors accept a hex value, "accent", or a palette file like borders:
-  # { file: "path/to/yasb_colors.css", key: "--yasb-accent-light1" }
-  tab_bar_background: "#1f1f1f"
-  tab_active_background: "#3a3a3a"
-  tab_hover_background: "#2c2c2c"
-  tab_urgent_background: "#8a5a00"
-  tab_inactive_background: "#00000000"
-  tab_text_color: "#ffffff"
-  tab_inactive_text_color: "#a0a0a0"
-  # Falls back to Segoe UI on Windows 10.
-  tab_font_family: "Segoe UI Variable Text"
-  tab_font_size: "12px"
-  tab_corner_radius: "8px"
-  # Tabs share the bar; they scroll once narrower than `tab_min_width`, and
-  # show only their icon below ~60px.
-  tab_min_width: "48px"
-  # Widest a tab gets (0px = no limit).
-  tab_max_width: "0px"
-  show_tab_icons: true
-  # Prefix titles with their position ("1. Title").
-  show_tab_numbers: false
-  # "hover" (active and hovered tab) | "always" | "never"
-  tab_close_button: "hover"
-  # Regex replacements applied to tab titles, in order.
-  tab_title_overrides:
-    - regex: " - Mozilla Firefox$"
-      replace: ""
-```
+Every option, with its default: [`stack.yaml`](../config/Stacks.md).
 
 All sizes scale with the monitor's DPI. The tab bar is only drawn on
 Windows.
 
 ### New windows and popups
 
-```yaml
-stack:
-  # A new tiling window opened while a stacked window is focused is tiled
-  # next to the stack. Set to true to open it inside the stack instead.
-  new_windows_join_focused_stack: false
-  # Where windows added to a stack go among its tabs: "end" or
-  # "after_active" (right after the active tab).
-  new_tab_position: "end"
-  # Popups (windows with an owner) of an app that has windows in a stack
-  # open floating instead of being tiled.
-  float_owned_popups: true
-```
+Options: [new windows](../config/Stacks.md#new-windows).
 
 A popup opened by a window in a hidden tab (e.g. a save prompt) shows
 that tab along with it: Windows hides a window's popups together with
@@ -188,37 +134,8 @@ the window, so the popup would otherwise stay invisible.
 
 ## Auto-stacking
 
-`stack.auto_stack` puts matching windows into a named stack as they open:
-
-```yaml
-stack:
-  auto_stack:
-    - name: "details"
-      match:
-        - window_process: { equals: "MyApp" }
-          window_title: { regex: "^Details for" }
-      # Optional: windows that never join, even if they match.
-      exclude: []
-      # Optional: where to create the stack if it doesn't exist yet.
-      # Defaults to where the window would otherwise open.
-      workspace: "1"
-      # Optional: let windows with an owner window join (default false).
-      allow_owned: false
-      # Optional: keys pressed once in each new window after it joins,
-      # in keybinding syntax.
-      send_keys_on_join: ["ctrl+p"]
-      # Optional: "close_older" closes tabs with the same title as a
-      # window joining the stack (default "keep").
-      duplicates: "close_older"
-      # Optional: let a window that matches apart from its still empty
-      # title join right away, if it's at least this big ("px", or "%" of
-      # its monitor). Left out, such windows are held back instead.
-      join_untitled:
-        min_width: "800px"
-        min_height: "500px"
-  # How long an untitled window that could still match is held back.
-  auto_stack_title_timeout_ms: 1500
-```
+`stack.auto_stack` puts matching windows into a named stack as they open. Options:
+[auto stack](../config/Stacks.md#auto-stack).
 
 - There is one stack per name across all workspaces and monitors. A
   matching window joins it wherever it opens.

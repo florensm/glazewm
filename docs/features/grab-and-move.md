@@ -1,21 +1,12 @@
 # Grab and move
 
-Hold a modifier and drag anywhere on a window with the mouse to move or
-resize it, without its title bar or border, as AltSnap does. Off by
-default.
+The full reference, for working on the WM: every behaviour, edge case and how it's built.
+To use the feature, read the [short guide](../grab-and-move.md).
 
-```yaml
-general:
-  grab_and_move:
-    enabled: true
-    # Key to hold: 'alt' or 'win'.
-    modifier: "alt"
-    # Right-drag resizes. Off, right clicks with the modifier reach the
-    # window as usual.
-    resize: true
-    # How a resize draws the windows it changes: 'live' or 'peeks'.
-    draw: "live"
-```
+Hold a modifier and drag anywhere on a window with the mouse to move or
+resize it, without its title bar or border. On by
+default; set `enabled: false` to turn it off. Options:
+[grab and move](../config/General.md#grab-and-move).
 
 Reloading the config turns it on or off, or changes the key, at once.
 
@@ -31,8 +22,8 @@ The button is fixed: left moves, right resizes. The window is focused
 when it is grabbed, as a click would. Neither the press nor its release
 reaches the app.
 
-For the whole gesture the cursor shows what it does, as AltSnap's does:
-the move cursor for a move, and the resize cursor of the edge or corner
+For the whole gesture the cursor shows what it does: the move cursor
+for a move, and the resize cursor of the edge or corner
 dragged for a resize. A small invisible window of the WM's is kept under
 the cursor meanwhile, since only the window under the cursor can set it.
 

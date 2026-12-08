@@ -15,7 +15,9 @@ Crate structure:
 <code_map>
 
 Where things live. Animation terms (peek, stand-in, surrogate, hand-back, companion) are defined
-in the glossary at the top of `wm/src/animation/mod.rs`. Feature docs are in `docs/features/`.
+in the glossary at the top of `wm/src/animation/mod.rs`. Feature docs (full reference) are in
+`docs/features/`, short user guides in `docs/*.md`, and every config option in `docs/config/`
+(published to the wiki).
 
 `packages/wm/src/`:
 

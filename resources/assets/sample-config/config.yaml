@@ -44,10 +44,10 @@ general:
 
   # Mouse. Hold `modifier` and drag anywhere on a window: left moves it like
   # its title bar, right resizes it from the nearest edge or corner (in a
-  # scrolling layout, past the screen's edge). Escape cancels. Off by
-  # default; see docs/features/grab-and-move.md.
+  # scrolling layout, past the screen's edge). Escape cancels. See
+  # docs/grab-and-move.md.
   grab_and_move:
-    enabled: false
+    enabled: true
     # 'alt' or 'win'.
     modifier: "alt"
     # Off, right clicks with the modifier reach the window as usual.

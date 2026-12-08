@@ -593,7 +593,7 @@ pub struct GrabAndMoveConfig {
 impl Default for GrabAndMoveConfig {
   fn default() -> Self {
     Self {
-      enabled: false,
+      enabled: true,
       modifier: GrabModifier::Alt,
       resize: true,
       draw: GrabDraw::Live,
@@ -2925,14 +2925,14 @@ mod tests {
     WorkspaceSwitchStyle,
   };
 
-  /// Grabbing is off by default, and only `alt` and `win` are modifiers.
+  /// Grabbing is on by default, and only `alt` and `win` are modifiers.
   #[test]
-  fn grab_and_move_is_opt_in_with_alt_or_win() {
+  fn grab_and_move_is_on_by_default_with_alt_or_win() {
     let general: GeneralConfig =
       serde_json::from_value(serde_json::json!({}))
         .expect("empty general config should parse");
     assert_eq!(general.grab_and_move, GrabAndMoveConfig::default());
-    assert!(!general.grab_and_move.enabled);
+    assert!(general.grab_and_move.enabled);
 
     let config: GrabAndMoveConfig = serde_json::from_value(
       serde_json::json!({ "enabled": true, "modifier": "win" }),

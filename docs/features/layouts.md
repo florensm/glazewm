@@ -1,5 +1,8 @@
 # Layouts
 
+The full reference, for working on the WM: every behaviour, edge case and how it's built.
+To use the feature, read the [short guide](../layouts.md).
+
 Each workspace arranges its tiling windows with a layout. Floating,
 fullscreen and minimized windows are not affected.
 
@@ -11,64 +14,9 @@ fullscreen and minimized windows are not affected.
 
 ## Config
 
-```yaml
-general:
-  # Layout of workspaces that don't set their own.
-  default_layout: "split"
-
-layouts:
-  scrolling:
-    # Width of a new column, as a percentage of the workspace or in pixels,
-    # or "window" to keep the width the window has as it joins the strip
-    # (for a new window, the size its app opened it at).
-    default_column_width: "50%"
-    # Widths `cycle-column-width` steps through.
-    preset_column_widths: ["33.333%", "50%", "66.667%"]
-    # When focusing a column centers it: "never" scrolls just far enough
-    # to show it, "always" keeps it in the middle, and "on_overflow"
-    # centers it only when it doesn't fit on screen together with the
-    # column focused before it.
-    center_focused_column: "never"
-    # Keep the only column of a workspace in its middle.
-    always_center_single_column: false
-    # Heights `cycle-window-height` steps through.
-    preset_window_heights: ["33.333%", "50%", "66.667%"]
-    # How a column of one window shows the windows joining it: "normal"
-    # stacks them, "tabbed" makes them the tabs of a stack.
-    default_column_display: "normal"
-    # With `general.focus_follows_cursor`, how far focusing the window
-    # under the cursor may scroll the strip, as a percentage of the
-    # workspace or in pixels. "0%" focuses only windows fully on screen.
-    # Left out, there is no limit.
-    # focus_follows_cursor_max_scroll: "0%"
-    # A click on a column partly off screen only focuses it, scrolling it
-    # into view, rather than also reaching its window (e.g. selecting text
-    # or pressing a button as it scrolls in).
-    click_to_scroll: true
-    # Room kept free at the workspace's sides, as a percentage of the
-    # workspace or in pixels. Columns are fitted between the struts, so
-    # the columns beside them peek out over them.
-    struts:
-      left: "0px"
-      right: "0px"
-
-animations:
-  # How a scrolling layout's columns move and resize, the strip
-  # scrolling included. A spring (`spring(damping_ratio, stiffness,
-  # epsilon)`) lasts as long as it takes to settle, so `duration_ms` only
-  # applies to other easings, though 0 still makes it instant. A spring
-  # carries a column's speed over when it is sent somewhere else
-  # mid-move.
-  scroll:
-    enabled: true
-    duration_ms: 220
-    easing: "spring(1.0, 800, 0.0001)"
-
-workspaces:
-  - name: "1"
-  - name: "2"
-    layout: "scrolling"
-```
+Options: [default layout](../config/Workspaces.md#default-layout),
+[scrolling layout](../config/Workspaces.md#scrolling-layout),
+[scroll animation](../config/Animations.md#scroll).
 
 `set-layout <layout>` changes the focused workspace's layout at runtime.
 The window tree is kept: `dwindle` only changes where new windows go, and
@@ -149,8 +97,7 @@ The view follows focus:
   hidden and its visible part is shown as a click-through preview
   instead; clicking it focuses the column.
 - With `struts`, columns are fitted between them rather than to the
-  workspace's edges, as in [niri](https://github.com/YaLTeR/niri/wiki/Configuration:-Layout):
-  the column beside the one scrolled to an edge always peeks out over the
+  workspace's edges: the column beside the one scrolled to an edge always peeks out over the
   strut, less the gap, so there is always something to click on. Column
   widths are percentages of the room between the struts, and the strip's
   first and last columns sit a strut in from the edge too.
@@ -162,8 +109,7 @@ The view follows focus:
   or press a button as the column slides in. Set `click_to_scroll` to
   `false` to let the click through.
 - A click on a column while the strip is moving focuses the column
-  drawn under the cursor, and the strip heads to it, as niri hit tests
-  windows where it draws them. The click doesn't reach the app: mid-move
+  drawn under the cursor, and the strip heads to it. The click doesn't reach the app: mid-move
   a column is a stand-in, its real window hidden. The same goes for a
   window sliding in with a workspace switch; one sliding out ignores the
   click. Floating windows over the strip keep their clicks.
@@ -171,7 +117,7 @@ The view follows focus:
   focuses and scrolls to it, unless `focus_follows_cursor_max_scroll`
   limits how far that may scroll.
 - Keybindings can step along the strip with the mouse wheel (see
-  `wheel_up` and friends in the README); the sample config binds
+  [mouse wheel](../config/Keybindings.md#mouse-wheel)); the sample config binds
   alt+shift+wheel and the horizontal wheel to `focus --direction`.
 
 ## Dragging windows
@@ -187,13 +133,4 @@ While a tiling window is dragged, a highlight shows where it will land if
 dropped: the half of the window or column it goes beside, or all of an
 empty workspace. Any dragged window over a stack's tab bar highlights the
 stack it would join. The highlight glides from one spot to the next as
-the cursor moves.
-
-```yaml
-window_behavior:
-  drop_indicator:
-    enabled: true
-    # Same values as a border's color. Left out, it is the focused
-    # window's border color.
-    # color: "accent"
-```
+the cursor moves. Options: [drop indicator](../config/General.md#drop-indicator).
