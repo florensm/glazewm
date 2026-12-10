@@ -35,14 +35,20 @@ impl FocusRequests {
     self.pending.push_back((window, now));
   }
 
-  /// Takes the latest request for `window`, along with any older ones,
-  /// whose events were dropped or coalesced. Returns whether there was
+  /// Takes the oldest request for `window`, along with any older ones for
+  /// other windows, whose events were dropped. Returns whether there was
   /// one, i.e. whether a focus event for `window` is the WM's own.
+  ///
+  /// Oldest, not latest: the OS reports foreground changes in the order
+  /// they happened, so on quick A, B, A, B focus changes the first B
+  /// event answers the first B request. Matching the latest would drain
+  /// the A request whose event is still to come, and that event would
+  /// then pull focus back to A as if the user had focused it.
   pub fn take(&mut self, window: WindowId, now: Instant) -> bool {
     self.prune(now);
 
     let Some(index) =
-      self.pending.iter().rposition(|(id, _)| *id == window)
+      self.pending.iter().position(|(id, _)| *id == window)
     else {
       return false;
     };
@@ -87,16 +93,19 @@ mod tests {
     assert!(requests.take(WindowId(3), now));
   }
 
-  /// A request focused twice is taken through its latest one.
+  /// Quick focus changes back and forth: each event answers its own
+  /// request, so none is taken for the user focusing the window.
   #[test]
-  fn take_goes_through_latest_request() {
+  fn back_and_forth_takes_requests_in_order() {
     let now = Instant::now();
     let mut requests = FocusRequests::default();
-    requests.record(WindowId(1), now);
     requests.record(WindowId(2), now);
     requests.record(WindowId(1), now);
+    requests.record(WindowId(2), now);
 
+    assert!(requests.take(WindowId(2), now));
     assert!(requests.take(WindowId(1), now));
+    assert!(requests.take(WindowId(2), now));
     assert!(!requests.take(WindowId(2), now));
   }
 
