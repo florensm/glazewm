@@ -71,6 +71,17 @@ fn register_card(card: &mut Card, host: HWND) {
   card.picture.register(host);
 }
 
+/// Hands `card`'s thumbnails over to `retired`, still registered.
+fn retire_card(card: &mut Card, retired: &mut Vec<Thumbnail>) {
+  card.picture.retire(retired);
+  for bar in &mut card.tab_bars {
+    bar.picture.retire(retired);
+  }
+  for preview in &mut card.previews {
+    preview.retire(retired);
+  }
+}
+
 /// The border to draw around scene `window` of `workspace`: the one the
 /// WM gives it, unless it shows its own.
 fn drawn_border(
@@ -631,6 +642,23 @@ impl Screen {
   /// slide away. Those keep the thumbnails they have; a window that came
   /// to one, or an overlay that changed, shows only on the next open.
   fn register_landing(&mut self, landing: usize) {
+    // As in `register_thumbnails`, what's replaced stays up until its
+    // replacement is placed, so the landing doesn't blink out meanwhile.
+    let mut retired = Vec::new();
+    if self.focus.layout.has_scene() {
+      if let Some(scene) = self.scenes.get_mut(landing) {
+        for window in &mut scene.windows {
+          window.preview.retire(&mut retired);
+        }
+      }
+      self.scene_borders.retire(&mut retired);
+      self.scene_badges.retire(&mut retired);
+    } else if let Some(card) = self.cards.get_mut(landing) {
+      retire_card(card, &mut retired);
+    }
+    self.retire_top(&mut retired);
+    self.retired.extend(retired);
+
     let (host, raised) = (self.hwnd, self.raised);
     if self.focus.layout.has_scene() {
       if let Some(scene) = self.scenes.get_mut(landing) {
@@ -811,13 +839,7 @@ impl Screen {
     let mut retired = Vec::new();
 
     for card in &mut self.cards {
-      card.picture.retire(&mut retired);
-      for bar in &mut card.tab_bars {
-        bar.picture.retire(&mut retired);
-      }
-      for preview in &mut card.previews {
-        preview.retire(&mut retired);
-      }
+      retire_card(card, &mut retired);
     }
     for window in
       self.scenes.iter_mut().flat_map(|scene| &mut scene.windows)
@@ -826,20 +848,29 @@ impl Screen {
     }
     self.scene_borders.retire(&mut retired);
     self.scene_badges.retire(&mut retired);
+    self.retire_top(&mut retired);
+
+    retired
+  }
+
+  /// Hands what `Registration::Top` registers over to `retired`, still
+  /// registered.
+  fn retire_top(&mut self, retired: &mut Vec<Thumbnail>) {
     if let Some(effects) = &mut self.effects {
-      effects.retire(&mut retired);
+      effects.retire(retired);
     }
     if let Some(overlays) = &mut self.overlays {
-      overlays.retire(&mut retired);
+      overlays.retire(retired);
     }
     for picture in [&mut self.search, &mut self.spotlight, &mut self.sheet]
       .into_iter()
       .flatten()
     {
-      picture.retire(&mut retired);
+      picture.retire(retired);
     }
-
-    retired
+    if let Some(window) = self.raised_window() {
+      window.preview.retire(retired);
+    }
   }
 
   /// Sends every card and scene window where it belongs now, at the
