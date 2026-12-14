@@ -143,14 +143,69 @@ pub(super) fn registrations(
   steps
 }
 
+/// How long each step of one piece of work took, for a debug log line,
+/// e.g. the steps of opening the overview.
+#[derive(Debug)]
+pub(super) struct StepTimes {
+  last: Instant,
+  steps: Vec<(&'static str, Duration)>,
+}
+
+impl StepTimes {
+  pub fn start() -> Self {
+    Self {
+      last: Instant::now(),
+      steps: Vec::new(),
+    }
+  }
+
+  /// Ends step `label`, which ran since the last one ended.
+  pub fn step(&mut self, label: &'static str) {
+    let now = Instant::now();
+    self
+      .steps
+      .push((label, now.saturating_duration_since(self.last)));
+    self.last = now;
+  }
+
+  /// The steps as `label 1.2 ms, ...`, in the order they ran.
+  pub fn summary(&self) -> String {
+    format_steps(&self.steps)
+  }
+}
+
+fn format_steps(steps: &[(&'static str, Duration)]) -> String {
+  steps
+    .iter()
+    .map(|(label, took)| {
+      format!("{label} {:.1} ms", took.as_secs_f64() * 1000.0)
+    })
+    .collect::<Vec<_>>()
+    .join(", ")
+}
+
+/// Ticks after an open whose work is logged: the first frames are where
+/// an open's deferred work lands.
+pub(super) const LOGGED_OPEN_TICKS: u32 = 3;
+
 #[cfg(test)]
 mod tests {
   use std::time::{Duration, Instant};
 
   use super::{
-    draw_order, registrations, DrawBudget, FrameTime, Registration,
-    CARD_DRAWS_PER_FRAME,
+    draw_order, format_steps, registrations, DrawBudget, FrameTime,
+    Registration, CARD_DRAWS_PER_FRAME,
   };
+
+  #[test]
+  fn steps_are_listed_in_order() {
+    let steps = [
+      ("backdrop", Duration::from_micros(12_340)),
+      ("cards", Duration::from_micros(500)),
+    ];
+    assert_eq!(format_steps(&steps), "backdrop 12.3 ms, cards 0.5 ms");
+    assert_eq!(format_steps(&[]), "");
+  }
 
   /// A start after a pause counts from then, not from the last frame, and
   /// an earlier vblank estimate after it doesn't take the time back.

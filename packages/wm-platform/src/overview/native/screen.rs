@@ -22,7 +22,7 @@ use super::{
   overlays::Overlays,
   pacing::{
     draw_order, registrations, DrawBudget, FrameTime, Registration,
-    REGISTRATION_BUDGET,
+    StepTimes, REGISTRATION_BUDGET,
   },
   place_card,
   scene_badges::{BadgeContent, SceneBadge, SceneBadges},
@@ -253,18 +253,21 @@ impl Screen {
     self.laid_out_search =
       (self.focus.query.clone(), self.focus.matches.clone());
 
+    let mut times = StepTimes::start();
     let (open_duration, bounce, stagger_ms) = (
       frame.style.open_duration_ms,
       frame.style.bounce,
       frame.style.effects.stagger_ms,
     );
     self.sync_backdrop(&frame, if animate { 0.0 } else { 1.0 });
+    times.step("backdrop");
 
     self.frame = Some(frame);
     self.sync_durations();
     self.rebuild_cards();
     self.rebuild_scenes();
     self.ensure_labels();
+    times.step("cards");
     if let Some(overlays) = &mut self.overlays {
       overlays.reset();
     }
@@ -294,9 +297,12 @@ impl Screen {
     self.zoom = self
       .zoom
       .map(|(zoom, started)| (self.trimmed(zoom), started));
+    times.step("layout");
     self.register_shown_first();
+    times.step("thumbnails");
     self.plain_cards = self.zoom.is_some();
     self.refresh_pictures(true);
+    times.step("pictures");
     self.is_gliding = self.place();
 
     let rect = self.area.to_rect();
@@ -314,6 +320,8 @@ impl Screen {
         tracing::warn!("Failed to show the overview: {err}");
       }
     }
+    times.step("show");
+    tracing::debug!("Overview screen opened: {}.", times.summary());
 
     // Open at once, so settled already.
     if self.zoom.is_none() {
