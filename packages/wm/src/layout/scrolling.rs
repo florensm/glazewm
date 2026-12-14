@@ -77,14 +77,23 @@ pub fn view_rect(workspace: &Workspace) -> anyhow::Result<Rect> {
   Ok(Rect::from_ltrb(left, rect.top, right, rect.bottom))
 }
 
+/// Tolerance for float error in [`width_for_size`]'s product, far below
+/// a pixel and above the error of a size made from a width in pixels.
+const WIDTH_EPSILON: f32 = 0.01;
+
 /// Width in pixels of a column of `size` on a workspace `workspace_width`
 /// wide, `gap` apart from its neighbours.
 ///
-/// Sized so that columns whose sizes add up to 1 fill the workspace
-/// exactly, gaps included.
+/// Rounded down, so columns whose sizes add up to 1 are never wider than
+/// the workspace together, gaps included, though up to a pixel short each.
+/// Rounded to nearest, two halves of an odd width came out a pixel wider,
+/// so neither was ever fully in view with the other, and every focus
+/// change between them scrolled the strip by a pixel. A size made from a
+/// width (see [`column_size`]) gives that width back.
 #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
 fn width_for_size(size: f32, workspace_width: i32, gap: i32) -> i32 {
-  ((workspace_width + gap) as f32 * size).round() as i32 - gap
+  ((workspace_width + gap) as f32 * size + WIDTH_EPSILON).floor() as i32
+    - gap
 }
 
 /// Width in pixels `column` has at `size` on `workspace`'s strip.
@@ -1093,8 +1102,8 @@ mod tests {
   use super::{
     click_to_scroll_windows, focus_target_after_removal,
     is_focusable_by_hover, is_in_view, is_out_of_view, min_width,
-    real_window_rect, shows_real_window, sync_view, view_rect, ColumnHold,
-    Strip, StripView, ViewRequest,
+    real_window_rect, shows_real_window, sync_view, view_rect,
+    width_for_size, ColumnHold, Strip, StripView, ViewRequest,
   };
   use crate::{
     commands::container::{
@@ -1234,6 +1243,31 @@ mod tests {
 
     assert!(is_focusable_by_hover(&second.clone().into()).unwrap());
     assert!(!is_focusable_by_hover(&third.clone().into()).unwrap());
+  }
+
+  /// Columns whose sizes add up to 1 never overflow the view, and a size
+  /// made from a width in pixels gives it back.
+  #[test]
+  fn column_widths_never_overflow_the_view() {
+    for (view, gap) in [(3273, 14), (3274, 14), (1919, 15), (2560, 0)] {
+      for sizes in [vec![0.5, 0.5], vec![1. / 3.; 3], vec![0.6667, 0.3333]]
+      {
+        let total = sizes
+          .iter()
+          .map(|size| width_for_size(*size, view, gap) + gap)
+          .sum::<i32>()
+          - gap;
+        assert!(total <= view, "{sizes:?} on {view}: {total}");
+        // Under a pixel short per column, of at most three.
+        assert!(view - total < 3, "{sizes:?}: {total}");
+      }
+
+      #[allow(clippy::cast_precision_loss)]
+      for width in [600, 1000, 1629, view] {
+        let size = (width + gap) as f32 / (view + gap) as f32;
+        assert_eq!(width_for_size(size, view, gap), width);
+      }
+    }
   }
 
   #[test]
