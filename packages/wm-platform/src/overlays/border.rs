@@ -111,12 +111,25 @@ fn apply_hole_region(
 
 /// The radius to round the hole-punch's inner edge to, so it stays
 /// concentric with the ring's own outer `corner_radius` (itself outset by
-/// `width` from the tracked window's edge). Clamped to zero (a square
-/// hole) if `width` alone would already exceed the outer radius.
+/// `width` from the tracked window's edge, and reaching `overlap` inside
+/// it). Clamped to zero (a square hole) if the band alone would already
+/// exceed the outer radius.
 fn inner_hole_radius(params: &BorderOverlayParams) -> i32 {
   #[allow(clippy::cast_possible_truncation)]
   {
-    (params.corner_radius - params.width).max(0.0).round() as i32
+    (params.corner_radius - params.width - params.overlap)
+      .max(0.0)
+      .round() as i32
+  }
+}
+
+/// How far in from the overlay's outer edge the hole-punch starts: its
+/// extent, plus the band's overlap under the window, which the region
+/// must keep or it would clip that part of the ring away.
+fn hole_outset(params: &BorderOverlayParams) -> i32 {
+  #[allow(clippy::cast_possible_truncation)]
+  {
+    (params.extent() + params.overlap.max(0.0)).round() as i32
   }
 }
 
@@ -240,7 +253,7 @@ impl NativeBorderOverlay {
     let shape = (
       outer.width(),
       outer.height(),
-      self.params.extent().round() as i32,
+      hole_outset(&self.params),
       inner_hole_radius(&self.params),
       self.bounds_insets(outer),
     );
@@ -442,13 +455,14 @@ impl NativeBorderOverlay {
   }
 
   /// How far in from its outer edge each corner of the ring reaches: its
-  /// extent, plus the inner curve, which bends into the tracked window's
-  /// frame, plus a pixel or two of anti-aliasing. A copy cut there can
-  /// stretch its edges without bending its corners.
+  /// extent and overlap, plus the inner curve, which bends into the
+  /// tracked window's frame, plus a pixel or two of anti-aliasing. A copy
+  /// cut there can stretch its edges without bending its corners.
   #[must_use]
   pub fn corner_reach(&self) -> i32 {
     #[allow(clippy::cast_possible_truncation)]
-    let outset = self.params.extent().ceil() as i32;
+    let outset =
+      (self.params.extent() + self.params.overlap.max(0.0)).ceil() as i32;
 
     outset + inner_hole_radius(&self.params) + 2
   }
@@ -599,8 +613,9 @@ impl NativeBorderOverlay {
     }
   }
 
-  /// Updates the border width, the glow and the `reserve` the overlay's
-  /// window is sized for (see `BorderOverlayParams::extent`).
+  /// Updates the border width, its overlap under the window, the glow and
+  /// the `reserve` the overlay's window is sized for (see
+  /// `BorderOverlayParams::extent`).
   ///
   /// The ring's stroke and the glow's bands are redrawn inside the window
   /// as it is. The window itself is resized only when its extent changes,
@@ -615,9 +630,16 @@ impl NativeBorderOverlay {
   /// room for any extent, so only that ring is moved, and this one is
   /// laid out anew as the slide ends.
   #[allow(clippy::float_cmp)]
-  fn set_widths(&mut self, width: f32, glow: BorderGlow, reserve: f32) {
+  fn set_widths(
+    &mut self,
+    width: f32,
+    overlap: f32,
+    glow: BorderGlow,
+    reserve: f32,
+  ) {
     let extent = self.params.extent();
     let is_redrawn = self.params.width != width
+      || self.params.overlap != overlap
       || self.params.glow.reach != glow.reach
       || self.params.reserve != reserve;
     self.params.glow = glow;
@@ -625,11 +647,13 @@ impl NativeBorderOverlay {
       return;
     }
     self.params.width = width;
+    self.params.overlap = overlap;
     self.params.reserve = reserve;
 
     let margin = self.params.margin();
     for visual in self.visuals() {
-      if let Err(e) = visual.set_widths(width, glow.reach, margin) {
+      if let Err(e) = visual.set_widths(width, overlap, glow.reach, margin)
+      {
         tracing::warn!(
           "Border overlay composition width update failed: {e}."
         );
@@ -955,7 +979,12 @@ impl Overlay for NativeBorderOverlay {
     let _scope = crate::perf::scope(crate::perf::Stage::OverlayBlend);
     let params = blend.from.lerp(&blend.to, blend.t);
     self.set_colors(params.color, params.highlight, params.rim);
-    self.set_widths(params.width, params.glow, params.reserve);
+    self.set_widths(
+      params.width,
+      params.overlap,
+      params.glow,
+      params.reserve,
+    );
     self.set_corner_radius(params.corner_radius);
     self.set_opacity(params.opacity);
     self.set_glow(BorderGlow::band_opacities(

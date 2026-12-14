@@ -96,6 +96,21 @@ window_effects:
       width: "3px"
 ```
 
+### Overlap
+
+How far the ring also reaches in under the window's edge, as a length. Hidden behind a window with
+an opaque edge, so the border doesn't look any wider. Fills in the edge pixel that see-through apps
+(Mica, acrylic, e.g. Terminal or Explorer) leave once Windows' own border is hidden, which would
+otherwise show the wallpaper between window and border. `0px` puts the ring flush against the
+window. Default: `"1px"`.
+
+```yaml
+window_effects:
+  focused_window:
+    border:
+      overlap: "2px"
+```
+
 ### Radius
 
 Rounding of the ring's outer corners, as a length. Default: the window's own corner radius plus

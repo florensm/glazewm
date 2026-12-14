@@ -926,6 +926,7 @@ mod tests {
     let params = BorderOverlayParams {
       color: Color::from_abgr(0),
       width: 3.0,
+      overlap: 0.0,
       corner_radius: 8.0,
       opacity: 1.0,
       highlight: 0.0,

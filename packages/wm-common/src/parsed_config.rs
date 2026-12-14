@@ -1564,6 +1564,12 @@ pub struct BorderEffectConfig {
   /// Thickness of the window border.
   pub width: LengthValue,
 
+  /// How far the border also reaches in under the window's edge, past
+  /// `width`. Hidden behind an opaque edge, it fills in the edge pixel
+  /// that see-through windows (Mica, acrylic) leave, which would
+  /// otherwise show the wallpaper between window and border.
+  pub overlap: LengthValue,
+
   /// Corner radius of the border ring's outer edge. When `None` (the
   /// default), it's derived from the sibling `corner_style` effect's
   /// radius plus `width`, so the ring lines up concentrically with the
@@ -1591,6 +1597,7 @@ impl Default for BorderEffectConfig {
       enabled: false,
       color: BorderColorSource::default(),
       width: LengthValue::from_px(2),
+      overlap: LengthValue::from_px(1),
       radius: None,
       highlight: 0.0,
       rim: 0.0,
@@ -1712,9 +1719,13 @@ impl BorderEffectConfig {
       .as_ref()
       .map_or(window_corner_radius + width, |r| r.to_px(0, None) as f32);
 
+    #[allow(clippy::cast_precision_loss)]
+    let overlap = self.overlap.to_px(0, None).max(0) as f32;
+
     BorderOverlayParams {
       color,
       width,
+      overlap,
       corner_radius,
       opacity: 1.0,
       highlight: self.highlight.clamp(0.0, 1.0),
@@ -3723,6 +3734,34 @@ mod tests {
     assert_eq!(params.rim, 1.0);
     assert_eq!(params.glow.reach, 6.0);
     assert_eq!(params.glow.opacity, 0.5);
+  }
+
+  /// The overlap tucks under the window without moving the ring's outer
+  /// edge or the room reserved for it.
+  #[test]
+  fn border_overlap_leaves_the_outer_edge() {
+    let params = BorderEffectConfig::default().to_overlay_params(
+      Color::from_abgr(0),
+      8.0,
+      0,
+      &gaps("20px"),
+    );
+    assert_eq!(params.overlap, 1.0);
+    assert_eq!(params.width, 2.0);
+    assert_eq!(params.corner_radius, 10.0);
+    assert_eq!(params.outset(), 2.0);
+
+    let negative = BorderEffectConfig {
+      overlap: LengthValue::from_px(-3),
+      ..BorderEffectConfig::default()
+    };
+    let params = negative.to_overlay_params(
+      Color::from_abgr(0),
+      8.0,
+      0,
+      &gaps("20px"),
+    );
+    assert_eq!(params.overlap, 0.0);
   }
 
   /// The owner's style: a glow on the focused window only.

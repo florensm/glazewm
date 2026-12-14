@@ -16,6 +16,9 @@ window_effects:
       #   file: "C:/Users/me/.config/yasb/yasb_colors.css"
       #   key: "--yasb-accent"
       width: "2px"
+      # Also reaches this far under the window's edge, filling the
+      # see-through edge of some apps. Doesn't make the border look wider.
+      overlap: "1px"
       # Defaults to the window's corner radius plus the width.
       # radius: "12px"
       highlight: 0.0      # 0 to 1. Lightens the top edge, like lit glass.

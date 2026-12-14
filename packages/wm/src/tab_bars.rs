@@ -775,6 +775,7 @@ mod tests {
         a: 255,
       },
       width: 2.0,
+      overlap: 0.0,
       corner_radius: 10.0,
       opacity: 1.0,
       highlight: 0.0,
