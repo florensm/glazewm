@@ -40,7 +40,7 @@ use crate::{
     manager::Motion, peek_view::PeekRaise, AnimationPositionResult,
     AwayTransition, HandBack, MakingWay, WorkspaceSwitchEntry,
   },
-  commands::window::unmanage_if_embedded,
+  commands::window::{restore_maximized_for_focus, unmanage_if_embedded},
   layout::is_hidden_in_layout,
   models::{is_inactive_stack_child, Container, WindowContainer},
   traits::{CommonGetters, PositionGetters, WindowGetters},
@@ -65,6 +65,10 @@ pub fn platform_sync(
   let _scope = perf::scope(Stage::PlatformSync);
 
   unmanage_embedded_windows(state)?;
+
+  // Before the covered tiles are worked out: a restored window no longer
+  // covers them.
+  restore_maximized_for_focus(state, config)?;
 
   crate::covered_tiles::sync_covered_tiles(state);
 
