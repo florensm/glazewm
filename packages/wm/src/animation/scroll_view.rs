@@ -193,7 +193,8 @@ pub fn sync_scroll_view(
     .chain(restored_ids.iter().filter(|id| !view.draws_window(id)))
     .copied()
     .collect::<HashSet<_>>();
-  let mut needs_flush = false;
+  // Peeks to be composited before what they cover goes.
+  let mut covering = Vec::new();
   let mut adds_peek = false;
   let mut started_moving = Vec::new();
   let batch = SurrogateBatch::new();
@@ -306,7 +307,7 @@ pub fn sync_scroll_view(
       } else {
         view.end_stand_by(&window.id());
       }
-      needs_flush |= view.upsert(
+      let covers = view.upsert(
         &window,
         &from,
         target,
@@ -320,6 +321,9 @@ pub fn sync_scroll_view(
         focused_id == Some(window.id()),
         now,
       );
+      if covers {
+        covering.push(window.id());
+      }
       if is_moving && is_restored {
         view.raise_moving(&window.id());
       }
@@ -335,7 +339,13 @@ pub fn sync_scroll_view(
       .iter()
       .any(|(_, entry)| entry.peek.visible_rect().is_some());
 
-  flush_overlays(state, config, batch, needs_flush || replaces_peek);
+  let needs_flush = covering
+    .iter()
+    .map(|id| state.animation_manager.peeks.needs_flush(id))
+    .collect::<Vec<_>>();
+  let composition = composition(replaces_peek, &needs_flush);
+
+  flush_overlays(state, config, batch, composition);
   // Composited by now, what replaced them draws.
   state.animation_manager.peeks.drop_replaced();
 
@@ -508,9 +518,38 @@ fn drive_moving(state: &mut WmState, started_moving: &[Uuid]) {
   }
 }
 
+/// How the peeks a sync put up over what they cover are composited before
+/// that goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Composition {
+  /// None covers anything.
+  Nothing,
+  /// Every one is a ready peek that registered nothing since, whose
+  /// thumbnails DWM has held, populated, since it was made ready (see
+  /// `PeekView::needs_flush`): what goes after it in call order goes in a
+  /// later composition, as `commit_pending_cloaks` has it for the cloak.
+  Kept,
+  /// Waited on with a `DwmFlush`, which took 37-42 ms at 60 Hz on an
+  /// integrated GPU, the WM thread blocked and the scroll held back.
+  Flushed,
+}
+
+/// How a sync's peeks are composited: flushed when one replaces a peek
+/// still shown, or a covering one isn't kept ready (`needs_flush`, one per
+/// covering peek).
+fn composition(replaces_peek: bool, needs_flush: &[bool]) -> Composition {
+  if replaces_peek || needs_flush.contains(&true) {
+    Composition::Flushed
+  } else if needs_flush.is_empty() {
+    Composition::Nothing
+  } else {
+    Composition::Kept
+  }
+}
+
 /// Tracks the overlays of the windows the scroll view draws (see
-/// [`track_overlays`]) and, if `flushes`, has DWM composite them along
-/// with the peeks.
+/// [`track_overlays`]) and has the peeks taken as composited as
+/// `composition` says.
 ///
 /// Tracked before the flush, so it composites the copies drawn over the
 /// rings and backdrops handed over too. Those then go at once, before
@@ -520,18 +559,25 @@ fn flush_overlays(
   state: &mut WmState,
   config: &UserConfig,
   batch: SurrogateBatch,
-  flushes: bool,
+  composition: Composition,
 ) {
   track_overlays(state, config, batch);
   // As `cover_moved_overlays` has it for tiles.
   restack_joining_overlays(state);
 
-  if flushes {
-    tracing::debug!("Scroll view flushing its peeks' overlays.");
-    wm_platform::dwm_flush();
-    state.animation_manager.peeks.note_composited();
-    track_overlays(state, config, SurrogateBatch::new());
+  match composition {
+    Composition::Nothing => return,
+    Composition::Kept => tracing::debug!(
+      "Scroll view composites without a flush: every peek kept ready."
+    ),
+    Composition::Flushed => {
+      tracing::debug!("Scroll view flushing its peeks' overlays.");
+      wm_platform::dwm_flush();
+    }
   }
+
+  state.animation_manager.peeks.note_composited();
+  track_overlays(state, config, SurrogateBatch::new());
 }
 
 /// Logs windows of displayed scrolling layouts that should be shown but
@@ -696,13 +742,23 @@ fn target_rect(window: &WindowContainer) -> anyhow::Result<Rect> {
 mod tests {
   use wm_platform::Rect;
 
-  use super::{moves_on_peek, waits_on_switch};
+  use super::{composition, moves_on_peek, waits_on_switch, Composition};
 
   fn column() -> Rect {
     Rect::from_xy(100, 50, 800, 600)
   }
 
   /// Only a resting peek waits on a switch its column slides with.
+  /// A sync flushes only for a peek not kept ready, or one replacing a
+  /// peek still shown.
+  #[test]
+  fn only_peeks_not_kept_ready_flush() {
+    assert_eq!(composition(false, &[]), Composition::Nothing);
+    assert_eq!(composition(false, &[false, false]), Composition::Kept);
+    assert_eq!(composition(false, &[false, true]), Composition::Flushed);
+    assert_eq!(composition(true, &[]), Composition::Flushed);
+  }
+
   #[test]
   fn only_resting_peeks_wait_on_a_switch() {
     assert!(waits_on_switch(true, true));
