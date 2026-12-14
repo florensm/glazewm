@@ -388,7 +388,13 @@ impl Screen {
     times.step("cards");
 
     if is_changed || self.registered_for != Some(self.focus.layout) {
-      self.register_thumbnails();
+      if self.is_picked && self.registered_for == Some(self.focus.layout) {
+        self.register_landing(
+          self.picked_card.unwrap_or(self.focus.selected),
+        );
+      } else {
+        self.register_thumbnails();
+      }
       times.step("thumbnails");
     }
     self.refresh_pictures(is_restyled);
@@ -614,6 +620,36 @@ impl Screen {
     self.registered_for = Some(self.focus.layout);
     self.pending_registration = self.registrations(None);
     self.register_pending(None, false);
+  }
+
+  /// Registers anew, for a frame that comes once picked, only what the
+  /// close zooms into: workspace `landing`'s previews and what shows over
+  /// them, above the rest.
+  ///
+  /// Registering every thumbnail, a round trip to DWM each, held the zoom
+  /// into a pick back by 70-125 ms on a slow GPU, for workspaces about to
+  /// slide away. Those keep the thumbnails they have; a window that came
+  /// to one, or an overlay that changed, shows only on the next open.
+  fn register_landing(&mut self, landing: usize) {
+    let (host, raised) = (self.hwnd, self.raised);
+    if self.focus.layout.has_scene() {
+      if let Some(scene) = self.scenes.get_mut(landing) {
+        for window in scene
+          .windows
+          .iter_mut()
+          .filter(|window| Some(window.preview.hwnd) != raised)
+        {
+          window.preview.register(host);
+        }
+      }
+      self.register_step(Registration::SceneMarks, false);
+    } else if let Some(card) = self.cards.get_mut(landing) {
+      register_card(card, host);
+    }
+    self.register_step(Registration::Top, false);
+
+    self.registration = NEXT_REGISTRATION.fetch_add(1, Ordering::Relaxed);
+    self.is_dirty = true;
   }
 
   /// Registers, on open, only what zooms before the first frame: the
