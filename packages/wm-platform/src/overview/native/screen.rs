@@ -22,7 +22,7 @@ use super::{
   overlays::Overlays,
   pacing::{
     draw_order, registrations, DrawBudget, FrameTime, Registration,
-    REGISTRATION_BUDGET,
+    StepTimes, REGISTRATION_BUDGET,
   },
   place_card,
   scene_badges::{BadgeContent, SceneBadge, SceneBadges},
@@ -47,7 +47,7 @@ use crate::{
     },
     scene::SceneWindow,
     state::{Control, Hit, ScreenFocus, Toward},
-    thumbnails::Picture,
+    thumbnails::{Picture, Preview},
   },
   platform_impl::composition::OverviewBackdrop,
   tab_bar::layout::TabHit,
@@ -69,6 +69,24 @@ fn register_card(card: &mut Card, host: HWND) {
     preview.register(host);
   }
   card.picture.register(host);
+}
+
+/// Whether all of `card`'s thumbnails are registered.
+fn is_card_registered(card: &Card) -> bool {
+  card.picture.is_registered()
+    && card.tab_bars.iter().all(|bar| bar.picture.is_registered())
+    && card.previews.iter().all(Preview::is_registered)
+}
+
+/// Hands `card`'s thumbnails over to `retired`, still registered.
+fn retire_card(card: &mut Card, retired: &mut Vec<Thumbnail>) {
+  card.picture.retire(retired);
+  for bar in &mut card.tab_bars {
+    bar.picture.retire(retired);
+  }
+  for preview in &mut card.previews {
+    preview.retire(retired);
+  }
 }
 
 /// The border to draw around scene `window` of `workspace`: the one the
@@ -253,18 +271,21 @@ impl Screen {
     self.laid_out_search =
       (self.focus.query.clone(), self.focus.matches.clone());
 
+    let mut times = StepTimes::start();
     let (open_duration, bounce, stagger_ms) = (
       frame.style.open_duration_ms,
       frame.style.bounce,
       frame.style.effects.stagger_ms,
     );
     self.sync_backdrop(&frame, if animate { 0.0 } else { 1.0 });
+    times.step("backdrop");
 
     self.frame = Some(frame);
     self.sync_durations();
     self.rebuild_cards();
     self.rebuild_scenes();
     self.ensure_labels();
+    times.step("cards");
     if let Some(overlays) = &mut self.overlays {
       overlays.reset();
     }
@@ -294,9 +315,12 @@ impl Screen {
     self.zoom = self
       .zoom
       .map(|(zoom, started)| (self.trimmed(zoom), started));
+    times.step("layout");
     self.register_shown_first();
+    times.step("thumbnails");
     self.plain_cards = self.zoom.is_some();
     self.refresh_pictures(true);
+    times.step("pictures");
     self.is_gliding = self.place();
 
     let rect = self.area.to_rect();
@@ -314,6 +338,8 @@ impl Screen {
         tracing::warn!("Failed to show the overview: {err}");
       }
     }
+    times.step("show");
+    tracing::debug!("Overview screen opened: {}.", times.summary());
 
     // Open at once, so settled already.
     if self.zoom.is_none() {
@@ -366,8 +392,10 @@ impl Screen {
       );
     }
 
+    let mut times = StepTimes::start();
     self.focus = focus;
     self.sync_backdrop(&frame, self.openness());
+    times.step("backdrop");
 
     let is_restyled = old.style != frame.style;
     self.frame = Some(frame);
@@ -375,12 +403,22 @@ impl Screen {
     let is_changed = self.rebuild_cards() | self.rebuild_scenes();
     self.ensure_labels();
     self.retarget(false);
+    times.step("cards");
 
     if is_changed || self.registered_for != Some(self.focus.layout) {
-      self.register_thumbnails();
+      if self.is_picked && self.registered_for == Some(self.focus.layout) {
+        self.register_landing(
+          self.picked_card.unwrap_or(self.focus.selected),
+        );
+      } else {
+        self.register_thumbnails();
+      }
+      times.step("thumbnails");
     }
     self.refresh_pictures(is_restyled);
+    times.step("pictures");
     self.is_gliding = self.place();
+    times.step("place");
 
     // Windows moved by the WM can be raised over the overview.
     // SAFETY: `self.hwnd` is the screen's window, on this thread.
@@ -395,6 +433,8 @@ impl Screen {
         SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE,
       );
     }
+    times.step("raise");
+    tracing::debug!("Overview screen updated: {}.", times.summary());
   }
 
   /// Lays it out anew for what the user did, as its focus has it now.
@@ -600,6 +640,60 @@ impl Screen {
     self.register_pending(None, false);
   }
 
+  /// Registers, for a frame that comes once picked, only what workspace
+  /// `landing` lacks a thumbnail for: a window new to it, or one whose
+  /// overlays changed.
+  ///
+  /// Registering every thumbnail, a round trip to DWM each, held the zoom
+  /// into a pick back by 70-125 ms on a slow GPU. The rest keeps its
+  /// place in the stacking: the picked window was raised over it on the
+  /// pick, and the marks, labels and search fade out with the close.
+  fn register_landing(&mut self, landing: usize) {
+    let host = self.hwnd;
+    // As in `register_thumbnails`, what's replaced stays up until its
+    // replacement is placed, so the landing doesn't blink out meanwhile.
+    let mut retired = Vec::new();
+    let mut is_registered = false;
+
+    if self.focus.layout.has_scene() {
+      if let Some(scene) = self.scenes.get_mut(landing) {
+        for window in scene
+          .windows
+          .iter_mut()
+          .filter(|window| !window.preview.is_registered())
+        {
+          window.preview.retire(&mut retired);
+          window.preview.register(host);
+          is_registered = true;
+        }
+      }
+      // Still over everything, those just registered included.
+      if is_registered {
+        if let Some(window) = self.raised_window() {
+          window.preview.retire(&mut retired);
+          window.preview.register(host);
+        }
+      }
+    } else if let Some(card) = self
+      .cards
+      .get_mut(landing)
+      .filter(|card| !is_card_registered(card))
+    {
+      // Its tab bars, previews and picture stack in that order: the
+      // whole card, then.
+      retire_card(card, &mut retired);
+      register_card(card, host);
+      is_registered = true;
+    }
+
+    self.retired.extend(retired);
+    if is_registered {
+      self.registration =
+        NEXT_REGISTRATION.fetch_add(1, Ordering::Relaxed);
+      self.is_dirty = true;
+    }
+  }
+
   /// Registers, on open, only what zooms before the first frame: the
   /// shown workspace's previews (its scene's windows, or its card in the
   /// stack). The rest follows from the next frame on, a few steps a frame
@@ -759,13 +853,7 @@ impl Screen {
     let mut retired = Vec::new();
 
     for card in &mut self.cards {
-      card.picture.retire(&mut retired);
-      for bar in &mut card.tab_bars {
-        bar.picture.retire(&mut retired);
-      }
-      for preview in &mut card.previews {
-        preview.retire(&mut retired);
-      }
+      retire_card(card, &mut retired);
     }
     for window in
       self.scenes.iter_mut().flat_map(|scene| &mut scene.windows)
@@ -774,20 +862,29 @@ impl Screen {
     }
     self.scene_borders.retire(&mut retired);
     self.scene_badges.retire(&mut retired);
+    self.retire_top(&mut retired);
+
+    retired
+  }
+
+  /// Hands what `Registration::Top` registers over to `retired`, still
+  /// registered.
+  fn retire_top(&mut self, retired: &mut Vec<Thumbnail>) {
     if let Some(effects) = &mut self.effects {
-      effects.retire(&mut retired);
+      effects.retire(retired);
     }
     if let Some(overlays) = &mut self.overlays {
-      overlays.retire(&mut retired);
+      overlays.retire(retired);
     }
     for picture in [&mut self.search, &mut self.spotlight, &mut self.sheet]
       .into_iter()
       .flatten()
     {
-      picture.retire(&mut retired);
+      picture.retire(retired);
     }
-
-    retired
+    if let Some(window) = self.raised_window() {
+      window.preview.retire(retired);
+    }
   }
 
   /// Sends every card and scene window where it belongs now, at the

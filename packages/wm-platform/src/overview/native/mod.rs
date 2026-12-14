@@ -72,7 +72,7 @@ use self::{
   effects::Effects,
   ghost::Ghost,
   overlays::Overlays,
-  pacing::{FrameTime, Registration},
+  pacing::{FrameTime, Registration, StepTimes, LOGGED_OPEN_TICKS},
   scene_badges::SceneBadges,
   scene_borders::SceneBorders,
   stats::MotionStats,
@@ -392,20 +392,26 @@ fn run(
         if msg.message == WM_QUIT {
           return;
         }
+        let dispatched = Instant::now();
         TranslateMessage(&raw const msg);
         DispatchMessageW(&raw const msg);
+        log_stall(dispatched, || format!("message {:#x}", msg.message));
       }
     }
 
+    let ticked = Instant::now();
     let vsync = with_overview(|overview| {
       overview.is_animating = overview.tick();
       overview.is_animating.then(|| overview.vsync.clone())
     })
     .flatten();
+    log_stall(ticked, || "a frame's work".to_string());
 
     match vsync {
       Some(waiter) => {
+        let wait_started = Instant::now();
         wait_for_frame(waiter.as_ref());
+        log_stall(wait_started, || "the wait for the display".to_string());
         with_overview(|overview| overview.note_vblank(Instant::now()));
       }
       // SAFETY: No preconditions.
@@ -413,6 +419,23 @@ fn run(
         let _ = WaitMessage();
       },
     }
+  }
+}
+
+/// Longest the overview thread spends on one step of its loop before it
+/// is logged: about three frames at 60 Hz, which shows as a stutter.
+const STALL_LOG_AFTER: Duration = Duration::from_millis(50);
+
+/// Logs, at debug level, a step of the overview thread's loop that began
+/// at `started` and held the thread past [`STALL_LOG_AFTER`].
+fn log_stall(started: Instant, step: impl FnOnce() -> String) {
+  let took = started.elapsed();
+  if took >= STALL_LOG_AFTER {
+    tracing::debug!(
+      "Overview thread held {:.1} ms by {}.",
+      took.as_secs_f64() * 1000.0,
+      step()
+    );
   }
 }
 
@@ -973,6 +996,9 @@ struct Overview {
   /// When the overview started opening, until its first frame shows.
   first_frame: Option<Instant>,
 
+  /// Ticks since the last open, up to [`LOGGED_OPEN_TICKS`].
+  ticks_since_open: u32,
+
   /// Timing of the open or close under way, while `GLAZEWM_PERF` is set.
   motion: Option<MotionStats>,
 
@@ -1020,6 +1046,7 @@ impl Overview {
       open_cursor: (0, 0),
       last_tick: Instant::now(),
       first_frame: None,
+      ticks_since_open: 0,
       motion: None,
       is_animating: false,
       is_done: false,
@@ -1039,6 +1066,7 @@ impl Overview {
   ) {
     tracing::debug!("Overview opening, session {session}.");
     let opening = Instant::now();
+    let mut times = StepTimes::start();
     self.close();
     self.session = session;
     self.is_done = false;
@@ -1068,6 +1096,7 @@ impl Overview {
     // The WM's keybindings act on its focus until something is picked.
     self.sent_pick = self.interaction.pick(&self.workspaces);
 
+    times.step("close");
     if let Err(err) = self.ensure_screens(frame.screens.len()) {
       tracing::warn!("Failed to open the overview: {err}");
       self.send(OverviewAction::Cancel);
@@ -1075,6 +1104,7 @@ impl Overview {
       return;
     }
 
+    times.step("windows");
     window_icons::forget_closed();
 
     let animate = frame.style.open_duration_ms > 0
@@ -1087,6 +1117,7 @@ impl Overview {
         animate,
       );
     }
+    times.step("screens");
     self.frame = Some(frame);
     self.after_layout();
     self.last_tick = Instant::now();
@@ -1115,6 +1146,7 @@ impl Overview {
       return;
     }
 
+    times.step("foreground");
     let monitor = DxgiVsyncWaiter::window_monitor(foreground);
     self.vsync = DxgiVsyncWaiter::for_monitor(monitor).ok();
     self.clock.reset(
@@ -1135,11 +1167,14 @@ impl Overview {
     }
     self.last_tick = started;
     self.is_animating = false;
+    times.step("vsync");
     tracing::debug!(
-      "Overview set up in {:.1} ms.",
-      started.saturating_duration_since(opening).as_secs_f64() * 1000.0
+      "Overview set up in {:.1} ms: {}.",
+      started.saturating_duration_since(opening).as_secs_f64() * 1000.0,
+      times.summary()
     );
     self.first_frame = Some(opening);
+    self.ticks_since_open = 0;
     self.start_motion("open", opening);
   }
 
@@ -1162,6 +1197,7 @@ impl Overview {
     if self.frame.is_none() {
       return;
     }
+    let mut times = StepTimes::start();
 
     let old = std::mem::replace(
       &mut self.workspaces,
@@ -1196,6 +1232,7 @@ impl Overview {
       }
     }
 
+    times.step("interaction");
     for (index, screen) in self.screens.iter_mut().enumerate() {
       let focus = self.interaction.focus(index, &self.workspaces);
       let screen_frame = ScreenFrame::new(&frame.screens[index], &frame);
@@ -1206,6 +1243,7 @@ impl Overview {
         screen.open(screen_frame, focus, false);
       }
     }
+    times.step("screens");
 
     if let (Some(old), Some(ghost)) = (&self.frame, &mut self.ghost) {
       if old.style != frame.style {
@@ -1216,6 +1254,8 @@ impl Overview {
     self.after_layout();
     self.puff_closed();
     self.sync_pick();
+    times.step("pick");
+    tracing::debug!("Overview updated: {}.", times.summary());
   }
 
   /// Remembers where window `hwnd`, asked to close, shows now, to puff it
@@ -1553,6 +1593,15 @@ impl Overview {
     let was_animating = self.is_animating;
     let since_last = started.saturating_duration_since(self.last_tick);
     let is_moving = self.step_frame();
+
+    if self.ticks_since_open < LOGGED_OPEN_TICKS && self.frame.is_some() {
+      self.ticks_since_open += 1;
+      tracing::debug!(
+        "Overview frame {} after the open: {:.1} ms of work.",
+        self.ticks_since_open,
+        started.elapsed().as_secs_f64() * 1000.0
+      );
+    }
 
     if let Some(motion) = &mut self.motion {
       motion.frame(started.elapsed(), was_animating.then_some(since_last));
