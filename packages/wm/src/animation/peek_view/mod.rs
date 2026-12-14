@@ -63,7 +63,7 @@ use super::{
 };
 use crate::{
   animation::AwayTransition,
-  commands::general::surrogate_effects_for,
+  commands::general::{corner_scale, surrogate_effects_for},
   models::WindowContainer,
   traits::{CommonGetters, WindowGetters},
   user_config::UserConfig,
@@ -1406,8 +1406,11 @@ impl PeekView {
     };
     // The window's own transparency, corners and backdrop, as it is
     // focused or not.
-    let (opacity, _, _) =
-      surrogate_effects_for(window.effect_set(is_focused), config);
+    let (opacity, _, _) = surrogate_effects_for(
+      window.effect_set(is_focused),
+      corner_scale(window),
+      config,
+    );
     let styles = carried_styles(window, config);
     if !is_moving {
       motion.start_clock(Instant::now());
@@ -1677,8 +1680,11 @@ impl PeekView {
       params.duration_ms,
     );
 
-    let (opacity, _, _) =
-      surrogate_effects_for(window.effect_set(is_focused), config);
+    let (opacity, _, _) = surrogate_effects_for(
+      window.effect_set(is_focused),
+      corner_scale(window),
+      config,
+    );
     // Held at its tile: only the transit moves it in.
     let motion = WindowAnimationState::new_movement(
       target.clone(),
@@ -1805,8 +1811,11 @@ impl PeekView {
         return false;
       }
     };
-    let (opacity, _, _) =
-      surrogate_effects_for(window.effect_set(is_focused), config);
+    let (opacity, _, _) = surrogate_effects_for(
+      window.effect_set(is_focused),
+      corner_scale(window),
+      config,
+    );
     let motion = WindowAnimationState::new_movement(
       from.clone(),
       target,
@@ -1979,8 +1988,11 @@ impl PeekView {
     });
 
     let styles = carried_styles(window, config);
-    let (opacity, _, _) =
-      surrogate_effects_for(window.effect_set(is_focused), config);
+    let (opacity, _, _) = surrogate_effects_for(
+      window.effect_set(is_focused),
+      corner_scale(window),
+      config,
+    );
     let made = match ready {
       Some(peek) => Some(reuse_entry(
         peek, window, motion, clip, opacity, &styles, role,
@@ -2255,7 +2267,8 @@ impl PeekView {
     let effect_set = window.effect_set(is_focused);
 
     if role.is_none() {
-      let (opacity, _, _) = surrogate_effects_for(effect_set, config);
+      let (opacity, _, _) =
+        surrogate_effects_for(effect_set, corner_scale(window), config);
       let motion = held_motion(rect.clone(), params);
       let tenancy = host.and_then(|host| {
         self.tenancy(

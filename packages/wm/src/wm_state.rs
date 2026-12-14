@@ -16,7 +16,7 @@ use crate::{
   auto_stack::AutoStackState,
   commands::{
     container::set_focused_descendant,
-    general::platform_sync,
+    general::{corner_scale, platform_sync},
     monitor::{add_monitor, move_bounded_workspaces_to_new_monitor},
     window::{manage_window, unmanage_window},
   },
@@ -607,6 +607,14 @@ impl WmState {
       .map_or(EffectSet::of(is_focused, false), |window| {
         window.effect_set(is_focused)
       })
+  }
+
+  /// The DPI scale Windows draws the corners of the window with `id` at:
+  /// its monitor's, or `1.0` for a window no longer managed.
+  pub fn corner_scale(&self, id: Uuid) -> f32 {
+    self
+      .window_by_id(id)
+      .map_or(1.0, |window| corner_scale(&window))
   }
 
   /// Gets container to focus after the given window is unmanaged,

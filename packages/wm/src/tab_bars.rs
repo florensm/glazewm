@@ -10,7 +10,7 @@ use wm_platform::{
 
 use crate::{
   animation::{AnimationManager, SwitchedTabBar},
-  commands::general::border_overlay_params_for,
+  commands::general::{border_overlay_params_for, corner_scale},
   layout::scrolling,
   models::{NativeWindowProperties, StackContainer, WindowContainer},
   traits::{CommonGetters, PositionGetters, WindowGetters},
@@ -327,7 +327,9 @@ fn bar_rects(
   // The strip reaches under the window's rounded corners, so they don't
   // leave a notch next to the bar.
   #[allow(clippy::cast_possible_truncation)]
-  let overlap = (window_effects.window_corner_radius_px().ceil() as i32)
+  let overlap = (window_effects
+    .window_corner_radius_px(corner_scale(active))
+    .ceil() as i32)
     .clamp(0, (stack_rect.height() - height).max(0));
 
   Some((rect.clone(), reach_under_window(&rect, &position, overlap)))
@@ -352,7 +354,8 @@ fn tab_frame_at(
   let position = stack.tab_bar_position();
   let anchor = active_window.native().id().0;
   let set = active_window.effect_set(is_focused);
-  let border = border_overlay_params_for(set, config);
+  let border =
+    border_overlay_params_for(set, corner_scale(active_window), config);
 
   let tabs = windows
     .iter()

@@ -1258,8 +1258,8 @@ pub struct WindowEffectConfig {
   /// `DWMWA_WINDOW_CORNER_PREFERENCE`, so it snaps to the nearest one:
   /// `0` gives square, up to [`CornerStyle::SmallRounded`]'s radius
   /// gives small rounded, anything above gives rounded. A radius past
-  /// roughly 8px therefore rounds the ring further than the window can
-  /// follow -- an OS limit, not a config one.
+  /// roughly 8px (at 100% scaling) therefore rounds the ring further than
+  /// the window can follow -- an OS limit, not a config one.
   ///
   /// When unset, falls back to the `corner_style` block. `border.radius`
   /// still overrides the ring on top of either.
@@ -1267,13 +1267,14 @@ pub struct WindowEffectConfig {
 }
 
 impl WindowEffectConfig {
-  /// The corner preference to hand the real window.
+  /// The corner preference to hand the real window, on a monitor whose
+  /// DPI scale is `dpi_scale`.
   ///
-  /// `corner_radius` wins when set, snapped to the nearest preset;
-  /// otherwise the `corner_style` block decides, and `Default` means
-  /// "leave whatever the app asked for alone".
+  /// `corner_radius` wins when set, snapped to the nearest preset at that
+  /// scale; otherwise the `corner_style` block decides, and `Default`
+  /// means "leave whatever the app asked for alone".
   #[must_use]
-  pub fn resolved_corner_style(&self) -> CornerStyle {
+  pub fn resolved_corner_style(&self, dpi_scale: f32) -> CornerStyle {
     match &self.corner_radius {
       Some(radius) => {
         #[allow(clippy::cast_precision_loss)]
@@ -1281,7 +1282,7 @@ impl WindowEffectConfig {
 
         if px <= 0.0 {
           CornerStyle::Square
-        } else if px <= CornerStyle::SmallRounded.approx_radius_px() {
+        } else if px <= CornerStyle::SmallRounded.radius_px(dpi_scale) {
           CornerStyle::SmallRounded
         } else {
           CornerStyle::Rounded
@@ -1292,19 +1293,20 @@ impl WindowEffectConfig {
     }
   }
 
-  /// Radius, in px, that overlays should treat the window's corners as
-  /// having, so they sit concentric with it.
+  /// Radius, in physical px, that overlays should treat the window's
+  /// corners as having on a monitor whose DPI scale is `dpi_scale`, so
+  /// they sit concentric with it.
   ///
   /// Follows `corner_radius` exactly when set -- deliberately *not* the
   /// snapped preset's radius, so a ring can be rounder than the three
   /// presets allow (which is the point of accepting a free-form radius
-  /// at all).
+  /// at all). A preset's radius is scaled, as Windows scales it.
   #[must_use]
-  pub fn window_corner_radius_px(&self) -> f32 {
+  pub fn window_corner_radius_px(&self, dpi_scale: f32) -> f32 {
     match &self.corner_radius {
       #[allow(clippy::cast_precision_loss)]
       Some(radius) => radius.to_px(0, None) as f32,
-      None => self.resolved_corner_style().approx_radius_px(),
+      None => self.resolved_corner_style(dpi_scale).radius_px(dpi_scale),
     }
   }
 }
@@ -1324,7 +1326,7 @@ impl WindowEffectConfig {
 /// none do.
 ///
 /// The overlay's own corner radius is deliberately not configurable here:
-/// it is derived from `corner_style` (see `CornerStyle::approx_radius_px`)
+/// it is derived from `corner_style` (see `CornerStyle::radius_px`)
 /// so it always matches the real managed window's rendered corners instead
 /// of risking a visual mismatch.
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -3977,15 +3979,15 @@ mod corner_radius_tests {
   #[test]
   fn radius_snaps_window_to_nearest_preset() {
     assert_eq!(
-      with_radius(0).resolved_corner_style(),
+      with_radius(0).resolved_corner_style(1.0),
       CornerStyle::Square
     );
     assert_eq!(
-      with_radius(2).resolved_corner_style(),
+      with_radius(2).resolved_corner_style(1.0),
       CornerStyle::SmallRounded
     );
     assert_eq!(
-      with_radius(40).resolved_corner_style(),
+      with_radius(40).resolved_corner_style(1.0),
       CornerStyle::Rounded
     );
   }
@@ -3995,9 +3997,42 @@ mod corner_radius_tests {
   #[test]
   fn overlays_follow_exact_radius() {
     assert!(
-      (with_radius(40).window_corner_radius_px() - 40.0).abs() < 1e-3
+      (with_radius(40).window_corner_radius_px(1.0) - 40.0).abs() < 1e-3
     );
-    assert!((with_radius(0).window_corner_radius_px() - 0.0).abs() < 1e-3);
+    assert!(
+      (with_radius(0).window_corner_radius_px(1.0) - 0.0).abs() < 1e-3
+    );
+  }
+
+  /// Windows scales its preset radii with the monitor's DPI, so the
+  /// overlays do too; a configured radius is physical pixels already.
+  #[test]
+  fn preset_radius_scales_with_dpi() {
+    let rounded = WindowEffectConfig {
+      corner_style: CornerEffectConfig {
+        enabled: true,
+        style: CornerStyle::Rounded,
+      },
+      ..WindowEffectConfig::default()
+    };
+    assert!((rounded.window_corner_radius_px(1.5) - 12.0).abs() < 1e-3);
+    assert!((rounded.window_corner_radius_px(2.0) - 16.0).abs() < 1e-3);
+    assert!(
+      (with_radius(8).window_corner_radius_px(1.5) - 8.0).abs() < 1e-3
+    );
+  }
+
+  /// The snap compares against the presets as large as they are drawn.
+  #[test]
+  fn snap_threshold_scales_with_dpi() {
+    assert_eq!(
+      with_radius(5).resolved_corner_style(1.0),
+      CornerStyle::Rounded
+    );
+    assert_eq!(
+      with_radius(5).resolved_corner_style(1.5),
+      CornerStyle::SmallRounded
+    );
   }
 
   /// With `corner_radius` unset the older `corner_style` block still
@@ -4005,12 +4040,12 @@ mod corner_radius_tests {
   #[test]
   fn falls_back_to_corner_style_when_unset() {
     let mut config = WindowEffectConfig::default();
-    assert_eq!(config.resolved_corner_style(), CornerStyle::Default);
+    assert_eq!(config.resolved_corner_style(1.0), CornerStyle::Default);
 
     config.corner_style = CornerEffectConfig {
       enabled: true,
       style: CornerStyle::Square,
     };
-    assert_eq!(config.resolved_corner_style(), CornerStyle::Square);
+    assert_eq!(config.resolved_corner_style(1.0), CornerStyle::Square);
   }
 }

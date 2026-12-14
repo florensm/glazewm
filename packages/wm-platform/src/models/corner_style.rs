@@ -16,21 +16,24 @@ pub enum CornerStyle {
 }
 
 impl CornerStyle {
-  /// Approximate on-screen corner radius, in DIPs at 100% scaling, that
+  /// Approximate on-screen corner radius, in physical pixels, that
   /// Windows 11 renders for this style via
-  /// `DWMWA_WINDOW_CORNER_PREFERENCE`.
+  /// `DWMWA_WINDOW_CORNER_PREFERENCE` on a monitor whose DPI scale is
+  /// `dpi_scale`.
   ///
-  /// Windows exposes no API for the actual radius -- these are
-  /// community-measured approximations. Used to match the
-  /// composition-based backdrop overlay's own corner radius to the real
-  /// managed window's rendered corners, so the two don't visually
-  /// mismatch.
+  /// Windows exposes no API for the actual radius -- the values at 100%
+  /// scaling are community-measured approximations, which Windows scales
+  /// linearly with DPI (8px at 100%, 12px at 150%). Used to match the
+  /// overlays' corner radius to the real managed window's rendered
+  /// corners, so the two don't visually mismatch.
   #[must_use]
-  pub fn approx_radius_px(&self) -> f32 {
-    match self {
+  pub fn radius_px(&self, dpi_scale: f32) -> f32 {
+    let unscaled = match self {
       CornerStyle::Square => 0.0,
       CornerStyle::SmallRounded => 4.0,
       CornerStyle::Default | CornerStyle::Rounded => 8.0,
-    }
+    };
+
+    unscaled * dpi_scale
   }
 }

@@ -18,7 +18,9 @@ use wm_platform::{
 use super::OpenOverview;
 use crate::{
   animation::engine::apply_easing,
-  commands::general::{surrogate_effects_for, SyncableOverlay},
+  commands::general::{
+    corner_scale, surrogate_effects_for, SyncableOverlay,
+  },
   layout::{is_hidden_in_layout, scrolling},
   models::{
     is_inactive_stack_child, Container, Monitor, WindowContainer,
@@ -329,12 +331,14 @@ fn digit_workspaces(state: &WmState, config: &UserConfig) -> Vec<String> {
 }
 
 /// How the WM draws windows, resolved once per frame: its effects on the
-/// focused window, on urgent ones and on the others.
+/// focused window, on urgent ones and on the others, at each monitor's DPI
+/// scale (see `corner_scale`).
 struct WindowLooks {
   focused_id: Option<Uuid>,
-  focused: WindowLook,
-  urgent: WindowLook,
-  other: WindowLook,
+  /// At 100% scaling, by effect set: the focused, urgent and other look.
+  unscaled: [WindowLook; 3],
+  /// At each other monitor scale, by effect set.
+  scaled: Vec<(EffectSet, f32, WindowLook)>,
 }
 
 /// The effects the WM gives a window.
@@ -343,27 +347,59 @@ struct WindowLook {
   overlays: OverlayParams,
 }
 
+const LOOK_SETS: [EffectSet; 3] =
+  [EffectSet::Focused, EffectSet::Urgent, EffectSet::Other];
+
 impl WindowLooks {
+  #[allow(clippy::float_cmp)]
   fn new(state: &WmState, config: &UserConfig) -> Self {
-    let look = |set| {
-      let (opacity, _, overlays) = surrogate_effects_for(set, config);
+    let look = |set, scale| {
+      let (opacity, _, overlays) =
+        surrogate_effects_for(set, scale, config);
       WindowLook { opacity, overlays }
     };
 
+    let mut scales: Vec<f32> = Vec::new();
+    for monitor in state.monitors() {
+      let scale = monitor.scale_factor();
+      if scale != 1.0 && !scales.contains(&scale) {
+        scales.push(scale);
+      }
+    }
+
     Self {
       focused_id: state.focused_container().map(|focused| focused.id()),
-      focused: look(EffectSet::Focused),
-      urgent: look(EffectSet::Urgent),
-      other: look(EffectSet::Other),
+      unscaled: LOOK_SETS.map(|set| look(set, 1.0)),
+      scaled: scales
+        .into_iter()
+        .flat_map(|scale| {
+          LOOK_SETS.map(|set| (set, scale, look(set, scale)))
+        })
+        .collect(),
     }
   }
 
+  /// `window`'s look; unscaled for a scale not resolved, e.g. a monitor
+  /// added since.
+  #[allow(clippy::float_cmp)]
   fn of(&self, window: &WindowContainer) -> &WindowLook {
-    match window.effect_set(self.focused_id == Some(window.id())) {
-      EffectSet::Focused => &self.focused,
-      EffectSet::Urgent => &self.urgent,
-      EffectSet::Other => &self.other,
-    }
+    let set = window.effect_set(self.focused_id == Some(window.id()));
+    let scale = corner_scale(window);
+
+    self
+      .scaled
+      .iter()
+      .find(|(look_set, look_scale, _)| {
+        *look_set == set && *look_scale == scale
+      })
+      .map_or_else(
+        || match set {
+          EffectSet::Focused => &self.unscaled[0],
+          EffectSet::Urgent => &self.unscaled[1],
+          EffectSet::Other => &self.unscaled[2],
+        },
+        |(_, _, look)| look,
+      )
   }
 }
 

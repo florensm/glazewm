@@ -21,9 +21,9 @@ use wm_platform::{
 use super::{frame_timer::FrameTimes, AnimationManager};
 use crate::{
   commands::general::{
-    apply_focus_effects, border_hidden_for_fullscreen, overlay_params_for,
-    overlay_z_anchor, surrogate_effects_for, track_overlays,
-    upsert_pinned_border_overlay, SyncableOverlay,
+    apply_focus_effects, border_hidden_for_fullscreen, corner_scale,
+    overlay_params_for, overlay_z_anchor, surrogate_effects_for,
+    track_overlays, upsert_pinned_border_overlay, SyncableOverlay,
   },
   traits::{CommonGetters, WindowGetters},
   user_config::UserConfig,
@@ -582,8 +582,11 @@ fn show_final_overlays(state: &mut WmState, config: &UserConfig) -> bool {
 
   for (id, rect, anchor) in final_overlay_rects(state) {
     let is_focused = Some(id) == focused_id;
-    let mut params =
-      overlay_params_for(state.effect_set(id, is_focused), config);
+    let mut params = overlay_params_for(
+      state.effect_set(id, is_focused),
+      state.corner_scale(id),
+      config,
+    );
 
     if state
       .window_by_id(id)
@@ -699,6 +702,14 @@ impl AnimationManager {
     let effect_set = |id: Uuid, is_focused: bool| {
       EffectSet::of(is_focused, urgent_ids.contains(&id))
     };
+    // Read ahead, as `effect_set` is: the switch below holds `state`.
+    let corner_scales: std::collections::HashMap<Uuid, f32> = state
+      .windows()
+      .iter()
+      .map(|window| (window.id(), corner_scale(window)))
+      .collect();
+    let corner_scale_of =
+      |id: Uuid| corner_scales.get(&id).copied().unwrap_or(1.0);
 
     if let Some(ws) = &mut state.animation_manager.workspace_switch {
       let raw_progress = ws.progress_at(times);
@@ -795,10 +806,12 @@ impl AnimationManager {
           let is_focused = Some(window_id) == focused_id_for_overlay;
           let (from_alpha, _, from_overlays) = surrogate_effects_for(
             effect_set(window_id, entry.was_focused),
+            corner_scale_of(window_id),
             config,
           );
           let (to_alpha, _, to_overlays) = surrogate_effects_for(
             effect_set(window_id, is_focused),
+            corner_scale_of(window_id),
             config,
           );
 
