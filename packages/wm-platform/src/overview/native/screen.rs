@@ -47,7 +47,7 @@ use crate::{
     },
     scene::SceneWindow,
     state::{Control, Hit, ScreenFocus, Toward},
-    thumbnails::Picture,
+    thumbnails::{Picture, Preview},
   },
   platform_impl::composition::OverviewBackdrop,
   tab_bar::layout::TabHit,
@@ -69,6 +69,13 @@ fn register_card(card: &mut Card, host: HWND) {
     preview.register(host);
   }
   card.picture.register(host);
+}
+
+/// Whether all of `card`'s thumbnails are registered.
+fn is_card_registered(card: &Card) -> bool {
+  card.picture.is_registered()
+    && card.tab_bars.iter().all(|bar| bar.picture.is_registered())
+    && card.previews.iter().all(Preview::is_registered)
 }
 
 /// Hands `card`'s thumbnails over to `retired`, still registered.
@@ -633,51 +640,58 @@ impl Screen {
     self.register_pending(None, false);
   }
 
-  /// Registers anew, for a frame that comes once picked, only what the
-  /// close zooms into: workspace `landing`'s previews and what shows over
-  /// them, above the rest.
+  /// Registers, for a frame that comes once picked, only what workspace
+  /// `landing` lacks a thumbnail for: a window new to it, or one whose
+  /// overlays changed.
   ///
   /// Registering every thumbnail, a round trip to DWM each, held the zoom
-  /// into a pick back by 70-125 ms on a slow GPU, for workspaces about to
-  /// slide away. Those keep the thumbnails they have; a window that came
-  /// to one, or an overlay that changed, shows only on the next open.
+  /// into a pick back by 70-125 ms on a slow GPU. The rest keeps its
+  /// place in the stacking: the picked window was raised over it on the
+  /// pick, and the marks, labels and search fade out with the close.
   fn register_landing(&mut self, landing: usize) {
+    let host = self.hwnd;
     // As in `register_thumbnails`, what's replaced stays up until its
     // replacement is placed, so the landing doesn't blink out meanwhile.
     let mut retired = Vec::new();
-    if self.focus.layout.has_scene() {
-      if let Some(scene) = self.scenes.get_mut(landing) {
-        for window in &mut scene.windows {
-          window.preview.retire(&mut retired);
-        }
-      }
-      self.scene_borders.retire(&mut retired);
-      self.scene_badges.retire(&mut retired);
-    } else if let Some(card) = self.cards.get_mut(landing) {
-      retire_card(card, &mut retired);
-    }
-    self.retire_top(&mut retired);
-    self.retired.extend(retired);
+    let mut is_registered = false;
 
-    let (host, raised) = (self.hwnd, self.raised);
     if self.focus.layout.has_scene() {
       if let Some(scene) = self.scenes.get_mut(landing) {
         for window in scene
           .windows
           .iter_mut()
-          .filter(|window| Some(window.preview.hwnd) != raised)
+          .filter(|window| !window.preview.is_registered())
         {
+          window.preview.retire(&mut retired);
+          window.preview.register(host);
+          is_registered = true;
+        }
+      }
+      // Still over everything, those just registered included.
+      if is_registered {
+        if let Some(window) = self.raised_window() {
+          window.preview.retire(&mut retired);
           window.preview.register(host);
         }
       }
-      self.register_step(Registration::SceneMarks, false);
-    } else if let Some(card) = self.cards.get_mut(landing) {
+    } else if let Some(card) = self
+      .cards
+      .get_mut(landing)
+      .filter(|card| !is_card_registered(card))
+    {
+      // Its tab bars, previews and picture stack in that order: the
+      // whole card, then.
+      retire_card(card, &mut retired);
       register_card(card, host);
+      is_registered = true;
     }
-    self.register_step(Registration::Top, false);
 
-    self.registration = NEXT_REGISTRATION.fetch_add(1, Ordering::Relaxed);
-    self.is_dirty = true;
+    self.retired.extend(retired);
+    if is_registered {
+      self.registration =
+        NEXT_REGISTRATION.fetch_add(1, Ordering::Relaxed);
+      self.is_dirty = true;
+    }
   }
 
   /// Registers, on open, only what zooms before the first frame: the
