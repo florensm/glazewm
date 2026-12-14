@@ -392,20 +392,26 @@ fn run(
         if msg.message == WM_QUIT {
           return;
         }
+        let dispatched = Instant::now();
         TranslateMessage(&raw const msg);
         DispatchMessageW(&raw const msg);
+        log_stall(dispatched, || format!("message {:#x}", msg.message));
       }
     }
 
+    let ticked = Instant::now();
     let vsync = with_overview(|overview| {
       overview.is_animating = overview.tick();
       overview.is_animating.then(|| overview.vsync.clone())
     })
     .flatten();
+    log_stall(ticked, || "a frame's work".to_string());
 
     match vsync {
       Some(waiter) => {
+        let wait_started = Instant::now();
         wait_for_frame(waiter.as_ref());
+        log_stall(wait_started, || "the wait for the display".to_string());
         with_overview(|overview| overview.note_vblank(Instant::now()));
       }
       // SAFETY: No preconditions.
@@ -413,6 +419,23 @@ fn run(
         let _ = WaitMessage();
       },
     }
+  }
+}
+
+/// Longest the overview thread spends on one step of its loop before it
+/// is logged: about three frames at 60 Hz, which shows as a stutter.
+const STALL_LOG_AFTER: Duration = Duration::from_millis(50);
+
+/// Logs, at debug level, a step of the overview thread's loop that began
+/// at `started` and held the thread past [`STALL_LOG_AFTER`].
+fn log_stall(started: Instant, step: impl FnOnce() -> String) {
+  let took = started.elapsed();
+  if took >= STALL_LOG_AFTER {
+    tracing::debug!(
+      "Overview thread held {:.1} ms by {}.",
+      took.as_secs_f64() * 1000.0,
+      step()
+    );
   }
 }
 
