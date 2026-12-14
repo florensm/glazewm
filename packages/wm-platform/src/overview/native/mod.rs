@@ -1197,6 +1197,7 @@ impl Overview {
     if self.frame.is_none() {
       return;
     }
+    let mut times = StepTimes::start();
 
     let old = std::mem::replace(
       &mut self.workspaces,
@@ -1231,6 +1232,7 @@ impl Overview {
       }
     }
 
+    times.step("interaction");
     for (index, screen) in self.screens.iter_mut().enumerate() {
       let focus = self.interaction.focus(index, &self.workspaces);
       let screen_frame = ScreenFrame::new(&frame.screens[index], &frame);
@@ -1241,6 +1243,7 @@ impl Overview {
         screen.open(screen_frame, focus, false);
       }
     }
+    times.step("screens");
 
     if let (Some(old), Some(ghost)) = (&self.frame, &mut self.ghost) {
       if old.style != frame.style {
@@ -1251,6 +1254,8 @@ impl Overview {
     self.after_layout();
     self.puff_closed();
     self.sync_pick();
+    times.step("pick");
+    tracing::debug!("Overview updated: {}.", times.summary());
   }
 
   /// Remembers where window `hwnd`, asked to close, shows now, to puff it

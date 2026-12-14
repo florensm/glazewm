@@ -374,8 +374,10 @@ impl Screen {
       );
     }
 
+    let mut times = StepTimes::start();
     self.focus = focus;
     self.sync_backdrop(&frame, self.openness());
+    times.step("backdrop");
 
     let is_restyled = old.style != frame.style;
     self.frame = Some(frame);
@@ -383,12 +385,16 @@ impl Screen {
     let is_changed = self.rebuild_cards() | self.rebuild_scenes();
     self.ensure_labels();
     self.retarget(false);
+    times.step("cards");
 
     if is_changed || self.registered_for != Some(self.focus.layout) {
       self.register_thumbnails();
+      times.step("thumbnails");
     }
     self.refresh_pictures(is_restyled);
+    times.step("pictures");
     self.is_gliding = self.place();
+    times.step("place");
 
     // Windows moved by the WM can be raised over the overview.
     // SAFETY: `self.hwnd` is the screen's window, on this thread.
@@ -403,6 +409,8 @@ impl Screen {
         SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE,
       );
     }
+    times.step("raise");
+    tracing::debug!("Overview screen updated: {}.", times.summary());
   }
 
   /// Lays it out anew for what the user did, as its focus has it now.
