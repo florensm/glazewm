@@ -18,7 +18,7 @@ use wm_platform::{
   SurrogateBatch, WorkspaceSurrogate, HWND,
 };
 
-use super::AnimationManager;
+use super::{frame_timer::FrameTimes, AnimationManager};
 use crate::{
   commands::general::{
     apply_focus_effects, border_hidden_for_fullscreen, overlay_params_for,
@@ -159,13 +159,15 @@ pub(super) struct SwitchMotion {
 pub(super) struct WorkspaceSwitchState {
   /// All participating windows keyed by window ID.
   pub(super) windows: HashMap<Uuid, WorkspaceSwitchEntry>,
-  /// Time of the first rendered frame, lazily set on the first tick.
+  /// When the switch's clock starts: set once, on its first tick, to that
+  /// frame's `FrameTimes::clock_origin`, so the first frame already shows
+  /// a frame of motion.
   ///
-  /// Initialized to `None` so the clock starts when `update_internal`
-  /// first renders the animation rather than when
-  /// `start_workspace_switch` is called mid-`platform_sync`. Without
-  /// lazy init, a cold-start gap of 1-3 DWM frames causes surrogates to
-  /// jump ahead on their first visible tick.
+  /// Not set in `start_workspace_switch`, mid-`platform_sync`: the
+  /// surrogate setup and flush before the first tick would make the
+  /// surrogates jump ahead on it. Nor moved once set: re-anchoring it to
+  /// the first vblank, as it once was, restarted the clock on the second
+  /// frame, so the first two showed no motion.
   pub(super) start_time: Option<Instant>,
   /// Total animation duration.
   pub(super) duration: Duration,
@@ -211,13 +213,6 @@ pub(super) struct WorkspaceSwitchState {
   ///
   /// Mirrors `slide_distance_h` on the y-axis.
   slide_distance_v: i32,
-  /// Whether `start_time` has been re-anchored to a vsync timestamp.
-  ///
-  /// The clock is provisionally anchored on the wall-clock cold-start
-  /// tick, then re-anchored once to the first real vblank so all
-  /// vsync-driven frames share a single origin. Stays `false`
-  /// (wall-clock only) if no vblank signal ever arrives.
-  pub(super) vsync_anchored: bool,
   /// Scale applied to the whole workspace during slide transitions.
   ///
   /// Derived from `WorkspaceSwitchAnimationConfig::zoom_factor`. `0.0`
@@ -228,6 +223,16 @@ pub(super) struct WorkspaceSwitchState {
 }
 
 impl WorkspaceSwitchState {
+  /// Linear progress at `times`, starting the clock on the first call.
+  pub(super) fn progress_at(&mut self, times: FrameTimes) -> f32 {
+    let start = *self.start_time.get_or_insert(times.clock_origin);
+    crate::animation::engine::animation_progress_at(
+      start,
+      self.duration,
+      times.now,
+    )
+  }
+
   /// How this switch's style moves its surrogates.
   pub(super) fn motion(&self) -> SwitchMotion {
     let travel = match self.slide_direction {
@@ -677,14 +682,9 @@ impl AnimationManager {
   pub(super) fn tick_workspace_switch(
     state: &mut WmState,
     config: &UserConfig,
+    times: FrameTimes,
   ) -> Option<Vec<Uuid>> {
-    use crate::animation::engine::{animation_progress_at, apply_easing};
-
-    // Compute the predictive vsync timestamp before taking a mutable
-    // borrow on `workspace_switch`. `predictive_vsync_now` reads
-    // from the installed waiter, so the period is always current —
-    // no stale cached field.
-    let ws_vsync_now = state.animation_manager.predictive_vsync_now();
+    use crate::animation::engine::apply_easing;
 
     // Likewise precomputed before the mutable borrow below -- needed by
     // the per-tick overlay tracker to pick each surrogate's effect
@@ -701,22 +701,7 @@ impl AnimationManager {
     };
 
     if let Some(ws) = &mut state.animation_manager.workspace_switch {
-      // Anchor the animation clock to the first vsync-aligned tick so
-      // every inter-frame step is measured on the same clock.
-      // Falls back to the wall clock so progress always advances
-      // if no vblank signal arrives.
-      let now = match ws_vsync_now {
-        Some(vsync) => {
-          if !ws.vsync_anchored {
-            ws.start_time = Some(vsync);
-            ws.vsync_anchored = true;
-          }
-          vsync
-        }
-        None => Instant::now(),
-      };
-      let start = *ws.start_time.get_or_insert(now);
-      let raw_progress = animation_progress_at(start, ws.duration, now);
+      let raw_progress = ws.progress_at(times);
       let eased = apply_easing(raw_progress, &ws.easing);
 
       // Complete early once the surrogate is within
@@ -1286,7 +1271,6 @@ impl AnimationManager {
         slide_distance_h,
         slide_distance_v,
         zoom_factor: ws_config.zoom_factor.clamp(0.0, 1.0),
-        vsync_anchored: false,
       });
     }
   }
@@ -1579,6 +1563,30 @@ mod tests {
       &Rect::from_xy(0, 0, 1920, 1080),
       config,
     );
+  }
+
+  /// The first frame already shows a frame of motion, and the clock
+  /// keeps its start after.
+  #[test]
+  fn switch_clock_starts_a_frame_back() {
+    let (tick_tx, _tick_rx) = mpsc::unbounded_channel();
+    let mut manager = AnimationManager::new(tick_tx);
+    let config = UserConfig::from_parsed(ParsedConfig::default());
+    start_slide(&mut manager, &[Uuid::new_v4()], &config);
+    let Some(ws) = manager.workspace_switch.as_mut() else {
+      panic!("slide not started");
+    };
+    ws.duration = Duration::from_millis(200);
+
+    let period = Duration::from_millis(20);
+    let origin = Instant::now();
+    let frame = |clock_origin: Instant| FrameTimes {
+      now: clock_origin + period,
+      clock_origin,
+    };
+
+    assert!((ws.progress_at(frame(origin)) - 0.1).abs() < 1e-4);
+    assert!((ws.progress_at(frame(origin + period)) - 0.2).abs() < 1e-4);
   }
 
   /// A drift moves a short way along the slide axis without scaling, and

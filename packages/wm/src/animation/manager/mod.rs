@@ -688,7 +688,8 @@ impl AnimationManager {
     // Before `platform_sync`, so that when the switch completes, the
     // incoming windows are queued for redraw and uncloaked in the same
     // tick.
-    let ws_complete_ids = Self::tick_workspace_switch(state, config);
+    let ws_complete_ids =
+      Self::tick_workspace_switch(state, config, times);
 
     if let Some(ids) = ws_complete_ids {
       Self::finish_workspace_switch(state, config, ids);
