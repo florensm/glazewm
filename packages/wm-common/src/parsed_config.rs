@@ -2355,7 +2355,7 @@ impl Default for WorkspaceSwitchAnimationConfig {
       direction: WorkspaceSwitchDirection::default(),
       opacity_outgoing: 1.0,
       opacity_incoming: 1.0,
-      zoom_factor: 0.1,
+      zoom_factor: 0.0,
     }
   }
 }

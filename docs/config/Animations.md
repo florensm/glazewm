@@ -226,8 +226,8 @@ Going from one workspace to another.
 animations:
   workspace_switch:
     enabled: true
-    duration_ms: 350
-    easing: "ease_out_cubic"
+    duration_ms: 250
+    easing: "cubic_bezier(0.16, 1.0, 0.3, 1.0)"
     style: "slide"
     direction: "horizontal"
     opacity_outgoing: 1.0
