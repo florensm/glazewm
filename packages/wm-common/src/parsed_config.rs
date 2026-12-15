@@ -3247,20 +3247,22 @@ mod tests {
 
   #[test]
   fn overview_layouts_keep_their_written_order_and_settings() {
-    let config =
-      serde_json::from_value::<OverviewConfig>(serde_json::json!({
+    // Read from text, as `json!` sorts a map's keys.
+    let config = serde_json::from_str::<OverviewConfig>(
+      r#"{
         "layout": "mine",
         "layouts": {
           "zz": null,
           "mine": {
             "workspaces": "left",
             "windows": "normal",
-            "workspace_size": "large",
+            "workspace_size": "large"
           },
-          "list": { "workspaces": "horizontal", "windows": "normal" },
-        },
-      }))
-      .expect("parses");
+          "list": { "workspaces": "horizontal", "windows": "normal" }
+        }
+      }"#,
+    )
+    .expect("parses");
     let names = config
       .layouts
       .0
@@ -3329,7 +3331,7 @@ mod tests {
 
     // As the docs write the default.
     assert_eq!(
-      easing("spring").ok(),
+      easing("spring(1, 1200)").ok(),
       Some(OverviewConfig::default().animation.easing)
     );
 

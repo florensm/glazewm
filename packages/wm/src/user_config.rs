@@ -672,7 +672,7 @@ mod tests {
 
     assert_eq!(
       config.animations.window_open.style,
-      WindowTransitionStyle::SlideRight
+      WindowTransitionStyle::Zoom
     );
     assert_eq!(
       config.animations.workspace_switch.style,
