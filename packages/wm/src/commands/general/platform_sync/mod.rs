@@ -894,6 +894,50 @@ fn leaves_on_peek(state: &WmState, window_id: &uuid::Uuid) -> bool {
     .leaves_by(window_id, AwayTransition::Minimize)
 }
 
+/// How a window's native show state has to change for its WM state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ShowChange {
+  Keep,
+  /// Out of minimized or maximized, to be moved and resized.
+  Restore,
+  /// Into maximized, as a maximized fullscreen window.
+  Maximize,
+}
+
+/// How `window`'s native show state has to change for its WM state. A
+/// stack's hidden tabs are left alone, since restoring and maximizing
+/// activate the window: they change once shown.
+fn show_change(window: &WindowContainer) -> ShowChange {
+  use wm_platform::WS_MAXIMIZEBOX;
+
+  if is_inactive_stack_child(window) {
+    return ShowChange::Keep;
+  }
+
+  let native = window.native();
+  match window.state() {
+    WindowState::Fullscreen(fullscreen) if fullscreen.maximized => {
+      if !native.is_maximized() && native.has_window_style(WS_MAXIMIZEBOX)
+      {
+        ShowChange::Maximize
+      } else {
+        ShowChange::Keep
+      }
+    }
+    WindowState::Fullscreen(_) if native.is_maximized() => {
+      ShowChange::Restore
+    }
+    // Maximized to minimized works without a restore.
+    WindowState::Fullscreen(_) | WindowState::Minimized => {
+      ShowChange::Keep
+    }
+    _ if native.is_minimized() || native.is_maximized() => {
+      ShowChange::Restore
+    }
+    _ => ShowChange::Keep,
+  }
+}
+
 /// Moves a frozen window, cloaked behind its stand-in, to the
 /// `target_rect` it is uncloaked at.
 ///
@@ -914,6 +958,24 @@ fn preposition_cloaked(
   // peek lands (see `resizes_at_start`).
   if state.animation_manager.peeks.defers_resize(&window.id()) {
     return;
+  }
+
+  // Maximized or restored under its cloak, e.g. toggled in or out of
+  // fullscreen, so the app has redrawn at its show state's size by the
+  // time it lands, and its landing resizes nothing. At the landing, a
+  // maximize resized it to the work area and back as it was uncloaked.
+  // Both are posted, so the move below follows the maximize.
+  let change = show_change(window);
+  if change == ShowChange::Restore && window.native().is_maximized() {
+    if let Err(err) = window.native().restore(Some(target_rect)) {
+      tracing::warn!("Failed to restore {window} under its peek: {err}");
+    }
+    return;
+  }
+  if change == ShowChange::Maximize {
+    if let Err(err) = window.native().maximize() {
+      tracing::warn!("Failed to maximize {window} under its peek: {err}");
+    }
   }
 
   let swp_flags = SWP_NOZORDER
@@ -2665,25 +2727,9 @@ fn reposition_window(
     // Restore window if it's minimized/maximized and shouldn't be. This
     // is needed to be able to move and resize it.
     let query_scope = perf::scope(Stage::RepositionQuery);
-    let should_restore = match &window.state() {
-      // A stack's hidden tabs are restored once shown, since restoring
-      // activates the window.
-      _ if is_inactive_stack_child(window) => false,
-      // Need to restore window if transitioning from maximized
-      // fullscreen to non-maximized fullscreen.
-      WindowState::Fullscreen(fullscreen) => {
-        !fullscreen.maximized && window.native().is_maximized()
-      }
-      // No need to restore window if it'll be minimized. Transitioning
-      // from maximized to minimized works without having to
-      // restore.
-      WindowState::Minimized => false,
-      _ => {
-        window.native().is_minimized() || window.native().is_maximized()
-      }
-    };
+    let show_change = show_change(window);
 
-    if should_restore {
+    if show_change == ShowChange::Restore {
       // Restoring to position has the same effect as `ShowWindow` with
       // `SW_RESTORE`, but doesn't cause a flicker.
       window.native().restore(Some(rect))?;
@@ -2758,18 +2804,18 @@ fn reposition_window(
           window.native().minimize()?;
         }
       }
+      // Maximizing sizes it to the work area, so it is placed after.
+      _ if show_change == ShowChange::Maximize => {
+        window.native().maximize()?;
+        window.native().set_window_pos(z_order, rect, swp_flags)?;
+      }
+      // Maximized already, e.g. as its peek took over (see
+      // `preposition_cloaked`), but not where it lands.
       WindowState::Fullscreen(fullscreen)
         if fullscreen.maximized
+          && !already_at_rect
           && window.native().has_window_style(WS_MAXIMIZEBOX) =>
       {
-        // As with minimizing, a stack's hidden tabs are left alone,
-        // since maximizing activates the window.
-        if !is_inactive_stack_child(window)
-          && !window.native().is_maximized()
-        {
-          window.native().maximize()?;
-        }
-
         window.native().set_window_pos(z_order, rect, swp_flags)?;
       }
       // Already there, so skip the call -- the most expensive thing in

@@ -385,7 +385,8 @@ impl Entry {
   /// held one for its grab to let go of it (see [`Hold`]).
   fn may_land(&mut self, now: Instant) -> bool {
     let stretch = self.stretch.as_ref();
-    let is_done = stretch.is_none_or(|stretch| stretch.is_settled(now))
+    let is_done = stretch
+      .is_none_or(|stretch| stretch.is_settled(now, &self.rect))
       && has_landed(&self.motion, self.transit.as_ref());
     let reached = stretch.is_some_and(|stretch| stretch.reached);
     let awaits_size = stretch.is_some_and(|stretch| {
@@ -446,7 +447,7 @@ impl Entry {
         &self.motion.target_rect,
         rect,
         !stretch.reached,
-        stretch.cover_at(now),
+        stretch.cover_at(now, rect),
         clip,
         self.opacity,
       );
@@ -947,10 +948,10 @@ impl PeekView {
           if let Some(transit) = &entry.transit {
             transit.clock.start_clock(clock_origin);
           }
-          if let Some(stretch) = &mut entry.stretch {
-            stretch.note_target(&entry.motion.target_rect, now);
-          }
           let (rect, _) = entry.motion.current_state_at(now);
+          if let Some(stretch) = &mut entry.stretch {
+            stretch.note_target(&entry.motion.target_rect, &rect, now);
+          }
           let entry_scope = perf::scope(Stage::PeekDrawEntry);
           entry.draw(&rect, now);
           drop(entry_scope);

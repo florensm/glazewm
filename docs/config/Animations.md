@@ -128,13 +128,15 @@ meanwhile.
 
 - `style`: as `window_resize`'s. Default: `stretch`, since `fill` would show the edge color over
   most of the monitor until the app has redrawn.
+- `easing`: a sharp ease-out (e.g. `cubic_bezier(0.16, 1.0, 0.3, 1.0)`) covers most of the
+  monitor in the first frame or two, which reads as a jump; the default eases in a little first.
 
 ```yaml
 animations:
   window_fullscreen:
     enabled: true
-    duration_ms: 220
-    easing: "cubic_bezier(0.16, 1.0, 0.3, 1.0)"
+    duration_ms: 250
+    easing: "cubic_bezier(0.2, 0.0, 0.0, 1.0)"
     style: "stretch"
 ```
 

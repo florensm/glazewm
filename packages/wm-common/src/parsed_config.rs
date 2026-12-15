@@ -2552,8 +2552,8 @@ impl Default for WindowFullscreenConfig {
   fn default() -> Self {
     WindowFullscreenConfig {
       enabled: true,
-      duration_ms: 220,
-      easing: EasingFunction::CubicBezier(0.16, 1.0, 0.3, 1.0),
+      duration_ms: 250,
+      easing: EasingFunction::CubicBezier(0.2, 0.0, 0.0, 1.0),
       style: ResizeStyle::Stretch,
     }
   }
