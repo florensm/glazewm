@@ -1236,11 +1236,13 @@ fn filled_rects(
   origin: (i32, i32),
 ) -> FilledRects {
   let drawn = to_logical(rect, &border_inset);
+  // A rect smaller than its invisible borders (e.g. an app's 0x0 helper
+  // window) leaves a frame of negative size, which covers nothing.
   let covered = (
     (sampled.0 - border_inset.left - border_inset.right)
-      .clamp(0, drawn.width()),
+      .clamp(0, drawn.width().max(0)),
     (sampled.1 - border_inset.top - border_inset.bottom)
-      .clamp(0, drawn.height()),
+      .clamp(0, drawn.height().max(0)),
   );
   let part = Rect::from_xy(drawn.x(), drawn.y(), covered.0, covered.1);
   let content = part.intersection(clip).and_then(|visible| {
@@ -1484,6 +1486,19 @@ mod tests {
       filled((614, 507), &CLIP),
       ((600, 500), Some(((7, 0, 607, 500), (100, 100, 700, 600))))
     );
+  }
+
+  /// A rect smaller than its invisible borders draws nothing, rather than
+  /// panicking on a frame of negative size.
+  #[test]
+  fn filled_smaller_than_its_borders_draws_nothing() {
+    let rect = Rect::from_ltrb(100, 100, 102, 103);
+    let FilledRects {
+      covered, content, ..
+    } = filled_rects((814, 607), &rect, &CLIP, INSET, (0, 0));
+
+    assert_eq!(covered, (0, 0));
+    assert!(content.is_none());
   }
 
   /// Larger than its frame, a window is cut at it, never sampled past it.
