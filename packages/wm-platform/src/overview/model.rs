@@ -564,7 +564,7 @@ pub enum OverviewOpenStyle {
   Fade,
   None,
   /// A zoom, each workspace starting a step after the one nearer the
-  /// selected. Lists only.
+  /// selected: a list's cards, or the row's previews along an edge.
   Cascade,
 }
 
@@ -681,20 +681,11 @@ impl OverviewLayout {
   /// Why this layout can't be shown, if it can't.
   #[must_use]
   pub fn problem(&self) -> Option<&'static str> {
-    let is_list = self.workspaces.is_list();
-    if is_list && self.windows == OverviewWindows::Spread {
-      return Some(
-        "`windows: spread` needs the workspaces on an edge or hidden, \
-         not in a `vertical` or `horizontal` list",
-      );
-    }
-    if !is_list && self.open_style == OverviewOpenStyle::Cascade {
-      return Some(
-        "`open_style: cascade` needs the workspaces in a `vertical` or \
-         `horizontal` list",
-      );
-    }
-    None
+    (self.workspaces.is_list() && self.windows == OverviewWindows::Spread)
+      .then_some(
+      "`windows: spread` needs the workspaces on an edge or hidden, not \
+         in a `vertical` or `horizontal` list",
+    )
   }
 
   /// The row of previews it shows, and the edge it sits along.
@@ -720,9 +711,7 @@ impl OverviewLayout {
       OverviewOpenStyle::Zoom => (OverviewZoomStyle::Zoom, false),
       OverviewOpenStyle::Fade => (OverviewZoomStyle::Fade, false),
       OverviewOpenStyle::None => (OverviewZoomStyle::None, false),
-      OverviewOpenStyle::Cascade => {
-        (OverviewZoomStyle::Zoom, self.workspaces.is_list())
-      }
+      OverviewOpenStyle::Cascade => (OverviewZoomStyle::Zoom, true),
     }
   }
 

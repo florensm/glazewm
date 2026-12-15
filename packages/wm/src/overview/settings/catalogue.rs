@@ -342,7 +342,8 @@ pub(super) static LAYOUT: &[Setting<OverviewLayout>] = &[
     field!(open_style),
     never,
     "This layout's own open and close; inherit takes animation.style. \
-     cascade is for lists. Close and reopen to see it.",
+     cascade brings the workspaces in one after another. Close and \
+     reopen to see it.",
   ),
   setting(
     "workspace_size",

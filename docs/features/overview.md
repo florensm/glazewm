@@ -93,7 +93,9 @@ strips at full length, to move windows between them.
   `animation.switch_ms`, overshooting by `animation.bounce`.
   `open_style` gives the stack its own open and close: `zoom`,
   `fade`, `none`, or `cascade`, a zoom that brings the workspaces in one
-  after another, outward from the selected one.
+  after another, outward from the selected one. Any layout can cascade:
+  along an edge, the row's previews come in that way around the large
+  workspace.
 - **Exposé** (default), for finding a window: the activities' row of
   miniatures, and below it the shown workspace's windows gathered as one
   cluster in the middle of the room, as macOS's Mission Control does:

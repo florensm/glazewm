@@ -3302,11 +3302,14 @@ mod tests {
       "a"
     )
     .is_some_and(|problem| problem.contains("spread")));
-    assert!(problem(
-      serde_json::json!({ "a": { "open_style": "cascade" } }),
-      "a"
-    )
-    .is_some_and(|problem| problem.contains("cascade")));
+    // A cascade goes with any layout.
+    assert_eq!(
+      problem(
+        serde_json::json!({ "a": { "open_style": "cascade" } }),
+        "a"
+      ),
+      None
+    );
     assert!(problem(serde_json::json!({ "a": null }), "b")
       .is_some_and(|problem| problem.contains("'b'")));
     assert!(problem(serde_json::json!({}), "a").is_some());

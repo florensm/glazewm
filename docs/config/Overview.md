@@ -38,9 +38,9 @@ Without `layouts`, the overview has one, `expose`, as in the
 it, so keep it if you still want it. A layout written as just its name (`grid:`) takes every
 default: a spread exposé under a slim top row.
 
-A setting a layout doesn't use is ignored, e.g. `zoom` with the workspaces on an edge. Two
-combinations aren't possible yet, and the config won't load with them: `windows: "spread"` in a
-`vertical` or `horizontal` list, and `open_style: "cascade"` without one.
+A setting a layout doesn't use is ignored, e.g. `zoom` with the workspaces on an edge. One
+combination isn't possible yet, and the config won't load with it: `windows: "spread"` in a
+`vertical` or `horizontal` list.
 
 ### Layout
 
@@ -76,8 +76,9 @@ How a layout shows the selected workspace's windows.
 
 - `margin`: space kept free along the screen's edges, `8` to `120`. Default: `32`.
 - `open_style`: the layout's own open and close: `inherit` takes
-  [`animation.style`](#open-and-close) (default); or `zoom`, `fade`, `none`, or `cascade` (lists
-  only), a zoom that brings the workspaces in one after another, outward from the selected one.
+  [`animation.style`](#open-and-close) (default); or `zoom`, `fade`, `none`, or `cascade`, a zoom
+  that brings the workspaces in one after another, outward from the selected one (along an edge,
+  the row's previews).
 
 ### Workspaces on an edge
 
