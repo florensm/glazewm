@@ -19,14 +19,20 @@
 //! after screen, so a window can be carried, dragged or searched for
 //! anywhere.
 
-use std::{borrow::Cow, ops::Range};
+use std::{borrow::Cow, ops::Range, sync::Arc};
 
 use crate::{
-  overview::layout::RectF, OverviewAction, OverviewExposeHints,
-  OverviewFrame, OverviewInput, OverviewLayoutMode, OverviewNamedLayout,
-  OverviewOnScreen, OverviewPeekKey, OverviewPick, OverviewRowSide,
-  OverviewScreen, OverviewStackDirection, OverviewWindow,
-  OverviewWorkspace, Point, Rect,
+  overview::{
+    layout::RectF,
+    settings::{
+      OverviewSettingId, OverviewSettings, OverviewSettingsAction,
+      SettingsFocus, SettingsPart,
+    },
+  },
+  OverviewAction, OverviewExposeHints, OverviewFrame, OverviewInput,
+  OverviewLayoutMode, OverviewNamedLayout, OverviewOnScreen,
+  OverviewPeekKey, OverviewPick, OverviewRowSide, OverviewScreen,
+  OverviewStackDirection, OverviewWindow, OverviewWorkspace, Point, Rect,
 };
 
 /// Where the keyboard is in the overview's flow.
@@ -69,6 +75,7 @@ pub(crate) enum Key {
   ShiftRight,
   Escape,
   F1,
+  F2,
 
   /// A typed character other than whitespace.
   Text(char),
@@ -101,6 +108,7 @@ impl Key {
       Self::ShiftRight => "\u{21e7}\u{2192}".into(),
       Self::Escape => "Esc".into(),
       Self::F1 => "F1".into(),
+      Self::F2 => "F2".into(),
       Self::Text(text) => text.to_string(),
       Self::Alt(key) => format!("Alt+{}", key.to_ascii_uppercase()),
       Self::AltShift(key) => {
@@ -116,6 +124,9 @@ impl Key {
 enum Command {
   Cancel,
   ShowShortcuts,
+
+  /// Open the settings panel.
+  ShowSettings,
   CloseWindow,
 
   /// The next match of a search, or else the next layout.
@@ -156,6 +167,7 @@ enum Command {
 const BINDINGS: &[(Command, &[Key])] = &[
   (Command::Cancel, &[Key::Escape]),
   (Command::ShowShortcuts, &[Key::F1]),
+  (Command::ShowSettings, &[Key::F2]),
   (Command::CloseWindow, &[Key::Delete]),
   (Command::Next, &[Key::Tab]),
   (Command::Previous, &[Key::BackTab]),
@@ -268,6 +280,9 @@ pub(crate) enum Control {
 
   /// The button closing this window.
   Close(isize),
+
+  /// A part of the settings panel.
+  Setting(SettingsPart),
 }
 
 /// Keyboard shortcuts of one step, as the shortcut sheet lists them.
@@ -421,6 +436,12 @@ pub(crate) struct Interaction {
   /// Whether the sheet of keyboard shortcuts is open.
   pub shows_shortcuts: bool,
 
+  /// The settings panel's selection, while it is open.
+  settings_cursor: Option<SettingsCursor>,
+
+  /// The settings panel's contents, as of the latest frame.
+  pub settings: Option<Arc<OverviewSettings>>,
+
   /// Workspace under the cursor.
   pub hover: Option<usize>,
 
@@ -490,6 +511,21 @@ impl WmFocus {
   }
 }
 
+/// Where the settings panel's selection is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct SettingsCursor {
+  /// Row selected, counting group after group.
+  index: usize,
+
+  /// Setting of that row, which the selection stays on as rows come and
+  /// go, e.g. those only some layouts have.
+  id: Option<OverviewSettingId>,
+}
+
+/// Steps `Shift` with `←` or `→` changes a setting by in the settings
+/// panel.
+const COARSE_STEPS: i32 = 5;
+
 /// A modifier key, which the overview follows on its own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Modifier {
@@ -555,6 +591,8 @@ impl Interaction {
       matches: Vec::new(),
       match_index: None,
       shows_shortcuts: false,
+      settings_cursor: None,
+      settings: None,
       hover: None,
       hover_control: None,
       press: None,
@@ -738,6 +776,10 @@ impl Interaction {
       && matches!(command, Some(Command::ShowShortcuts | Command::Cancel))
     {
       return None;
+    }
+
+    if self.settings_cursor.is_some() {
+      return self.settings_key(key);
     }
 
     // A hint's letter picks its window.
@@ -1012,6 +1054,10 @@ impl Interaction {
     match command {
       Command::Cancel => return Some(self.cancel(workspaces)),
       Command::ShowShortcuts => self.shows_shortcuts = true,
+      Command::ShowSettings => {
+        self.settings_cursor = Some(SettingsCursor::default());
+        self.sync_settings(self.settings.clone());
+      }
       Command::CloseWindow => {
         let hwnd =
           self.selected_window.filter(|_| self.mode == Mode::Windows);
@@ -1812,6 +1858,7 @@ impl Interaction {
       Some(Control::Close(hwnd)) => {
         return Some(OverviewAction::CloseWindow(hwnd));
       }
+      Some(Control::Setting(part)) => return self.click_setting(part),
       Some(Control::Result(hwnd)) => {
         let workspace = self
           .matches
@@ -1974,12 +2021,131 @@ impl Interaction {
       }),
       shortcuts: (is_active && self.shows_shortcuts)
         .then(|| self.shortcuts()),
+      settings: self.settings_focus().filter(|_| is_active),
       hints: if is_active {
         self.hints(workspaces)
       } else {
         Vec::new()
       },
       peeked: self.peeked().filter(|_| is_active),
+    }
+  }
+
+  /// Layout the settings panel lists the settings of, while it is open:
+  /// the one shown.
+  pub fn settings_layout(&self) -> Option<usize> {
+    self.settings_cursor.map(|_| self.layout.index)
+  }
+
+  /// Takes in the settings panel's contents of a new frame, keeping the
+  /// selection on its setting while listed, else about where it was.
+  pub fn sync_settings(
+    &mut self,
+    settings: Option<Arc<OverviewSettings>>,
+  ) {
+    if let (Some(cursor), Some(settings)) =
+      (&mut self.settings_cursor, &settings)
+    {
+      let last = settings.row_count().saturating_sub(1);
+      cursor.index = cursor
+        .id
+        .and_then(|id| settings.index_of(id))
+        .unwrap_or(cursor.index.min(last));
+      cursor.id = settings.row(cursor.index).map(|row| row.id);
+    }
+    self.settings = settings;
+  }
+
+  /// The settings panel as the screen with the keyboard shows it, once
+  /// open with its contents.
+  fn settings_focus(&self) -> Option<SettingsFocus> {
+    Some(SettingsFocus {
+      settings: self.settings.clone()?,
+      selected: self.settings_cursor?.index,
+    })
+  }
+
+  /// Selects row `index` of the settings panel, or the nearest one.
+  fn select_setting(&mut self, index: isize) {
+    let (Some(cursor), Some(settings)) =
+      (&mut self.settings_cursor, &self.settings)
+    else {
+      return;
+    };
+    let last = settings.row_count().saturating_sub(1);
+    cursor.index = usize::try_from(index).unwrap_or(0).min(last);
+    cursor.id = settings.row(cursor.index).map(|row| row.id);
+  }
+
+  /// Selects the settings panel's next row, or the one before unless
+  /// `is_down`, for a turn of the wheel over it.
+  pub fn wheel_settings(&mut self, is_down: bool) {
+    let Some(cursor) = self.settings_cursor else {
+      return;
+    };
+    let index = isize::try_from(cursor.index).unwrap_or(0);
+    self.select_setting(if is_down { index + 1 } else { index - 1 });
+  }
+
+  /// Changes the selected setting by `steps`.
+  fn step_setting(&self, steps: i32) -> Option<OverviewAction> {
+    let id = self.settings_cursor?.id?;
+    Some(OverviewAction::Settings(OverviewSettingsAction::Step {
+      id,
+      steps,
+    }))
+  }
+
+  /// Acts on `key` while the settings panel is open: it takes every key,
+  /// typing included, but those going through the layouts, whose
+  /// settings it then lists.
+  fn settings_key(&mut self, key: Key) -> Option<OverviewAction> {
+    let index = self
+      .settings_cursor
+      .map_or(0, |cursor| isize::try_from(cursor.index).unwrap_or(0));
+    let settings_action = |action: OverviewSettingsAction| {
+      Some(OverviewAction::Settings(action))
+    };
+
+    match key {
+      Key::F2 | Key::Escape => self.settings_cursor = None,
+      Key::Up => self.select_setting(index - 1),
+      Key::Down => self.select_setting(index + 1),
+      Key::Home => self.select_setting(0),
+      Key::End => self.select_setting(isize::MAX),
+      Key::Left => return self.step_setting(-1),
+      Key::Right | Key::Space => return self.step_setting(1),
+      Key::ShiftLeft => return self.step_setting(-COARSE_STEPS),
+      Key::ShiftRight => return self.step_setting(COARSE_STEPS),
+      Key::Enter => return settings_action(OverviewSettingsAction::Save),
+      Key::Backspace => {
+        let id = self.settings_cursor?.id?;
+        return settings_action(OverviewSettingsAction::Revert(id));
+      }
+      Key::CtrlBackspace => {
+        return settings_action(OverviewSettingsAction::RevertAll);
+      }
+      Key::Tab => self.layout = self.layout.step(&self.layouts, false),
+      Key::BackTab => self.layout = self.layout.step(&self.layouts, true),
+      _ => {}
+    }
+    None
+  }
+
+  /// Acts on a click on `part` of the settings panel.
+  fn click_setting(
+    &mut self,
+    part: SettingsPart,
+  ) -> Option<OverviewAction> {
+    match part {
+      SettingsPart::Row(index) => {
+        self.select_setting(isize::try_from(index).unwrap_or(isize::MAX));
+        None
+      }
+      SettingsPart::Arrow(is_forward) => {
+        self.step_setting(if is_forward { 1 } else { -1 })
+      }
+      SettingsPart::Panel => None,
     }
   }
 
@@ -2083,6 +2249,7 @@ impl Interaction {
           Shortcut::new(&Command::Special.label(), "special"),
           Shortcut::new(&Command::Enter.label(), "go there"),
           Shortcut::new(&Command::Next.label(), &self.next_layout_label()),
+          Shortcut::new(&Command::ShowSettings.label(), "settings"),
           Shortcut::new(&Command::Cancel.label(), "close"),
         ],
       },
@@ -2179,6 +2346,9 @@ pub(crate) struct ScreenFocus {
 
   /// The keyboard shortcuts, while their sheet is open on this screen.
   pub shortcuts: Option<Vec<ShortcutGroup>>,
+
+  /// The settings panel, while it is open on this screen.
+  pub settings: Option<SettingsFocus>,
 
   /// The exposé's hints, while `Alt` shows them on this screen: each
   /// window's letter.
@@ -2555,17 +2725,25 @@ fn is_special(workspaces: &[OverviewWorkspace], index: usize) -> bool {
 
 #[cfg(test)]
 mod tests {
+  use std::sync::Arc;
+
   use super::{
     all_workspaces, find_matches, text_score, Control, Hit, Interaction,
     Key, Mode, Modifier, SearchField, Toward, WmFocus, BINDINGS,
     LOOSE_MATCH, MAX_RESULTS,
   };
   use crate::{
-    overview::layout::RectF, OverviewAction, OverviewExposeHints,
-    OverviewInput, OverviewLayoutMode, OverviewNamedLayout,
-    OverviewOnScreen, OverviewPeekKey, OverviewPick, OverviewRowSide,
-    OverviewScreen, OverviewWindow, OverviewWorkspace, OverviewWorkspaces,
-    Point, Rect,
+    overview::{
+      layout::RectF,
+      settings::{
+        OverviewSettingGroup, OverviewSettingId, OverviewSettingRow,
+        OverviewSettings, OverviewSettingsAction, SettingsPart,
+      },
+    },
+    OverviewAction, OverviewExposeHints, OverviewInput,
+    OverviewLayoutMode, OverviewNamedLayout, OverviewOnScreen,
+    OverviewPeekKey, OverviewPick, OverviewRowSide, OverviewScreen,
+    OverviewWindow, OverviewWorkspace, OverviewWorkspaces, Point, Rect,
   };
 
   /// ID of the monitor of the screen most tests have.
@@ -2741,6 +2919,7 @@ mod tests {
           "Alt+-",
           "\u{23ce}",
           "Tab",
+          "F2",
           "Esc"
         ],
         vec![
@@ -4795,6 +4974,163 @@ mod tests {
     assert_eq!(field.current, Some(9));
     assert_eq!(field.first, 10 - MAX_RESULTS);
     assert_eq!(field.results.len(), MAX_RESULTS);
+  }
+
+  /// A settings panel listing settings `ids`, as the WM fills it.
+  fn panel(ids: &[u32]) -> Arc<OverviewSettings> {
+    let row = |id: u32| OverviewSettingRow {
+      id: OverviewSettingId(id),
+      label: format!("setting_{id}"),
+      value: "on".to_string(),
+      swatch: None,
+      is_changed: false,
+      help: String::new(),
+    };
+    Arc::new(OverviewSettings {
+      layout: 0,
+      groups: vec![OverviewSettingGroup {
+        title: "Layout".to_string(),
+        rows: ids.iter().copied().map(row).collect(),
+      }],
+      unsaved: 0,
+      note: None,
+    })
+  }
+
+  fn settings(action: OverviewSettingsAction) -> OverviewAction {
+    OverviewAction::Settings(action)
+  }
+
+  fn step(id: u32, steps: i32) -> OverviewAction {
+    settings(OverviewSettingsAction::Step {
+      id: OverviewSettingId(id),
+      steps,
+    })
+  }
+
+  /// The settings panel's selected row, as the screen shows it.
+  fn selected_setting(state: &Interaction) -> Option<usize> {
+    state
+      .focus(0, &workspaces())
+      .settings
+      .map(|focus| focus.selected)
+  }
+
+  #[test]
+  fn f2_opens_the_settings_panel_which_takes_the_keys() {
+    let mut state = interaction();
+    assert_eq!(state.settings_layout(), None);
+
+    press(&mut state, &[Key::F2]);
+    assert_eq!(state.settings_layout(), Some(0));
+    // It shows once the WM fills it.
+    assert_eq!(selected_setting(&state), None);
+    state.sync_settings(Some(panel(&[1, 2, 3])));
+    assert_eq!(selected_setting(&state), Some(0));
+
+    // The arrows go through the settings, not the workspaces.
+    let workspace = state.selected();
+    press(&mut state, &[Key::Down, Key::Down, Key::Down]);
+    assert_eq!(state.selected(), workspace);
+    assert_eq!(selected_setting(&state), Some(2));
+    press(&mut state, &[Key::Up]);
+    assert_eq!(selected_setting(&state), Some(1));
+
+    assert_eq!(press(&mut state, &[Key::Right]), Some(step(2, 1)));
+    assert_eq!(press(&mut state, &[Key::Left]), Some(step(2, -1)));
+    assert_eq!(press(&mut state, &[Key::ShiftLeft]), Some(step(2, -5)));
+    assert_eq!(
+      press(&mut state, &[Key::End, Key::Space]),
+      Some(step(3, 1))
+    );
+    assert_eq!(
+      press(&mut state, &[Key::Home, Key::Backspace]),
+      Some(settings(OverviewSettingsAction::Revert(OverviewSettingId(
+        1
+      ))))
+    );
+    assert_eq!(
+      press(&mut state, &[Key::CtrlBackspace]),
+      Some(settings(OverviewSettingsAction::RevertAll))
+    );
+    assert_eq!(
+      press(&mut state, &[Key::Enter]),
+      Some(settings(OverviewSettingsAction::Save))
+    );
+
+    // Typing doesn't search while it is open.
+    press(&mut state, &typed("ed"));
+    assert!(!state.is_searching());
+
+    // `Tab` goes on to the next layout, whose settings it then lists.
+    press(&mut state, &[Key::Tab]);
+    assert_eq!(state.settings_layout(), Some(1));
+    press(&mut state, &[Key::BackTab]);
+    assert_eq!(state.settings_layout(), Some(0));
+
+    // `Escape` closes it, not the overview, and the arrows go through the
+    // workspaces again.
+    assert_eq!(press(&mut state, &[Key::Escape]), None);
+    assert_eq!(state.settings_layout(), None);
+    assert_eq!(selected_setting(&state), None);
+    press(&mut state, &[Key::Right]);
+    assert_eq!(state.selected(), workspace + 1);
+
+    // `F2` closes it too.
+    press(&mut state, &[Key::F2, Key::F2]);
+    assert_eq!(state.settings_layout(), None);
+  }
+
+  #[test]
+  fn the_settings_selection_stays_on_its_setting() {
+    let mut state = interaction();
+    press(&mut state, &[Key::F2]);
+    state.sync_settings(Some(panel(&[1, 2, 3, 4])));
+    press(&mut state, &[Key::Down, Key::Down]);
+    assert_eq!(selected_setting(&state), Some(2));
+
+    // Rows before it went: it stays on setting 3.
+    state.sync_settings(Some(panel(&[1, 3, 4])));
+    assert_eq!(selected_setting(&state), Some(1));
+    assert_eq!(press(&mut state, &[Key::Right]), Some(step(3, 1)));
+
+    // Its own row went: about where it was.
+    state.sync_settings(Some(panel(&[1, 2])));
+    assert_eq!(selected_setting(&state), Some(1));
+    assert_eq!(press(&mut state, &[Key::Right]), Some(step(2, 1)));
+    state.sync_settings(Some(panel(&[7])));
+    assert_eq!(press(&mut state, &[Key::Right]), Some(step(7, 1)));
+  }
+
+  #[test]
+  fn clicks_on_the_settings_panel_select_and_step() {
+    let workspaces = workspaces();
+    let mut state = interaction();
+    let click = |state: &mut Interaction, part: SettingsPart| {
+      let hit = Hit {
+        control: Some(Control::Setting(part)),
+        ..Hit::default()
+      };
+      state.mouse_down((0.0, 0.0), hit);
+      state.mouse_up(&workspaces)
+    };
+    press(&mut state, &[Key::F2]);
+    state.sync_settings(Some(panel(&[1, 2, 3])));
+
+    assert_eq!(click(&mut state, SettingsPart::Row(2)), None);
+    assert_eq!(selected_setting(&state), Some(2));
+    assert_eq!(
+      click(&mut state, SettingsPart::Arrow(true)),
+      Some(step(3, 1))
+    );
+    assert_eq!(
+      click(&mut state, SettingsPart::Arrow(false)),
+      Some(step(3, -1))
+    );
+
+    // The panel's background does nothing, the overview staying open.
+    assert_eq!(click(&mut state, SettingsPart::Panel), None);
+    assert_eq!(state.settings_layout(), Some(0));
   }
 
   #[test]

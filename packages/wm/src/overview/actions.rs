@@ -50,6 +50,12 @@ impl WindowManager {
         state.overview.pick = pick;
         return Ok(());
       }
+      // Only the overview shows the change, so only it is synced.
+      OverviewAction::Settings(action) => {
+        state.overview.act_on_settings(action, config);
+        crate::overview::sync_overview(state, config);
+        return Ok(());
+      }
       action => action,
     };
     tracing::debug!("Carrying out overview action {action:?}.");
@@ -143,7 +149,9 @@ impl WindowManager {
         state.overview.close();
         return platform_sync(state, config);
       }
-      OverviewAction::Hidden | OverviewAction::Pick(_) => return Ok(()),
+      OverviewAction::Hidden
+      | OverviewAction::Pick(_)
+      | OverviewAction::Settings(_) => return Ok(()),
     };
 
     self.process_commands(&commands, subject, config)?;

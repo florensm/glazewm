@@ -3,7 +3,10 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-  overview::layout::{MAX_BOUNCE, SETTLED_DECAY},
+  overview::{
+    layout::{MAX_BOUNCE, SETTLED_DECAY},
+    settings::{OverviewSettings, OverviewSettingsAction},
+  },
   BorderOverlayParams, Color, ParticleEffects, ParticleLook, Point, Rect,
   TabFrame,
 };
@@ -25,6 +28,9 @@ pub struct OverviewFrame {
   pub focused_workspace: Option<String>,
 
   pub style: OverviewStyle,
+
+  /// The settings panel's contents, while it is open.
+  pub settings: Option<Arc<OverviewSettings>>,
 }
 
 /// The overview of one monitor.
@@ -1378,6 +1384,9 @@ pub enum OverviewAction {
   /// The overview's windows hid, once it closed (after its zoom into the
   /// pick), so what the WM held off while it was on screen resumes.
   Hidden,
+
+  /// Something done in the settings panel. The overview stays open.
+  Settings(OverviewSettingsAction),
 }
 
 /// What is picked in the overview, which the WM focuses before running a

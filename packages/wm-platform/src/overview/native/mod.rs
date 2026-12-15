@@ -46,7 +46,7 @@ use windows::{
         GetAsyncKeyState, GetKeyState, ReleaseCapture, SetCapture,
         TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VIRTUAL_KEY, VK_0,
         VK_9, VK_A, VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END,
-        VK_ESCAPE, VK_F1, VK_HOME, VK_LCONTROL, VK_LEFT, VK_LMENU,
+        VK_ESCAPE, VK_F1, VK_F2, VK_HOME, VK_LCONTROL, VK_LEFT, VK_LMENU,
         VK_LSHIFT, VK_LWIN, VK_MENU, VK_OEM_MINUS, VK_RCONTROL, VK_RETURN,
         VK_RIGHT, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT, VK_SPACE,
         VK_TAB, VK_UP, VK_Z,
@@ -87,6 +87,7 @@ use crate::{
       Camera, CardMetrics, CardView, Placement, RectF, Spring, Zoom,
     },
     scene::Scene,
+    settings::{SettingsFocus, SettingsLayout},
     state::{
       all_workspaces, Hit, Interaction, Key, Modifier, ScreenFocus,
       SearchField, ShortcutGroup, WmFocus,
@@ -98,8 +99,8 @@ use crate::{
   window_class::{self, mouse_position},
   window_icons, DxgiVsyncWaiter, FrameClock, OverviewAction,
   OverviewFrame, OverviewInput, OverviewLayoutMode, OverviewPick,
-  OverviewScreen, OverviewStyle, OverviewWorkspace, OverviewZoomStyle,
-  Rect,
+  OverviewScreen, OverviewSettingsAction, OverviewStyle,
+  OverviewWorkspace, OverviewZoomStyle, Rect,
 };
 
 /// Posted with a `Box<Open>` in `WPARAM`.
@@ -854,6 +855,13 @@ struct Screen {
   sheet_drawn: Option<Vec<ShortcutGroup>>,
   sheet_alpha: Spring,
 
+  /// The settings panel, what it shows while open and where its parts
+  /// went, the first line of its list shown, and how far it is faded in.
+  settings_panel: Option<Picture>,
+  settings_drawn: Option<(SettingsFocus, SettingsLayout)>,
+  settings_first: usize,
+  settings_alpha: Spring,
+
   /// Thumbnails replaced by a new registration, kept up until the next
   /// placement puts their replacements where they are.
   retired: Vec<Thumbnail>,
@@ -988,6 +996,10 @@ struct Overview {
   /// What is picked as last told to the WM, whose keybindings act on it.
   sent_pick: Option<OverviewPick>,
 
+  /// Layout the settings panel lists the settings of, as last told to the
+  /// WM, which fills it; `None` while it is closed.
+  sent_settings: Option<usize>,
+
   /// Paces animation frames to the focused monitor.
   vsync: Option<DxgiVsyncWaiter>,
   /// When the frames waited for happen, which animations step by: the
@@ -1021,6 +1033,7 @@ impl Overview {
       is_done: false,
       pending_pick: None,
       sent_pick: None,
+      sent_settings: None,
       vsync: None,
       clock: FrameClock::new(FrameClock::DEFAULT_PERIOD),
     }
@@ -1057,6 +1070,8 @@ impl Overview {
       .digit_workspaces
       .clone_from(&frame.digit_workspaces);
     self.interaction.layouts.clone_from(&frame.style.layouts);
+    self.interaction.sync_settings(frame.settings.clone());
+    self.sent_settings = None;
     self.interaction.opened_on(WmFocus::of(&frame));
     // E.g. the `Alt` of an `Alt` + `W` that opened it.
     self.interaction.opened_holding(held_modifier());
@@ -1170,6 +1185,7 @@ impl Overview {
     self.interaction.layouts.clone_from(&frame.style.layouts);
     self.interaction.layout =
       self.interaction.layout.refreshed(&frame.style.layouts);
+    self.interaction.sync_settings(frame.settings.clone());
     self.interaction.wm_focus = WmFocus::of(&frame);
 
     let mut old_screens = std::mem::take(&mut self.screens);
@@ -1212,6 +1228,7 @@ impl Overview {
     self.after_layout();
     self.puff_closed();
     self.sync_pick();
+    self.sync_settings();
   }
 
   /// Remembers where window `hwnd`, asked to close, shows now, to puff it
@@ -1736,6 +1753,7 @@ impl Overview {
     }
     self.after_layout();
     self.sync_pick();
+    self.sync_settings();
   }
 
   fn send(&self, action: OverviewAction) {
@@ -1751,6 +1769,20 @@ impl Overview {
     if pick != self.sent_pick {
       self.send(OverviewAction::Pick(pick.clone()));
       self.sent_pick = pick;
+    }
+  }
+
+  /// Tells the WM which layout's settings the settings panel lists, if
+  /// that changed: once it opens, goes on to another layout, or closes.
+  fn sync_settings(&mut self) {
+    let layout = self.interaction.settings_layout();
+    if layout != self.sent_settings {
+      let action = match layout {
+        Some(layout) => OverviewSettingsAction::Show { layout },
+        None => OverviewSettingsAction::Close,
+      };
+      self.send(OverviewAction::Settings(action));
+      self.sent_settings = layout;
     }
   }
 
@@ -1968,8 +2000,15 @@ impl Overview {
   /// other layouts, a workspace a turn.
   #[allow(clippy::cast_precision_loss)]
   fn on_wheel(&mut self, (x, y): (i32, i32), delta: f32) {
-    if let Some((screen, _)) = self.locate((x as f32, y as f32)) {
+    if let Some((screen, point)) = self.locate((x as f32, y as f32)) {
       self.interaction.activate(screen);
+
+      // Over the settings panel, it goes through the settings.
+      if self.screens[screen].is_on_settings(point.0, point.1) {
+        self.interaction.wheel_settings(delta < 0.0);
+        self.after_input(None);
+        return;
+      }
     }
 
     let active = self.interaction.active;
@@ -2270,6 +2309,7 @@ fn to_key(
     VK_TAB => Some(Key::Tab),
     VK_ESCAPE => Some(Key::Escape),
     VK_F1 => Some(Key::F1),
+    VK_F2 => Some(Key::F2),
     _ => None,
   }
 }

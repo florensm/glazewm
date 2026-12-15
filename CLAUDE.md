@@ -33,14 +33,16 @@ in the glossary at the top of `wm/src/animation/mod.rs`. Feature docs (full refe
   `workspace_switch` (switch surrogates), `edge_colors` (fill colors).
 - `animation/scroll_view.rs`: scrolling-layout columns reaching onto other monitors.
 - `overview/`: the WM side of the overview. `frame` (what it shows), `actions` (what is picked),
-  `hot_corner`.
+  `hot_corner`, `settings` (the `F2` settings panel's settings, live changes and saving).
+- `config_files.rs`: reading and merging the config's files. `config_edit.rs`: writing settings
+  back into them in place.
 - `tab_bars.rs`, `auto_stack.rs`: stacks. `grab.rs`: grab and move. `flicker_log.rs`: the
   `GLAZEWM_FLICKER_LOG` diagnostics.
 
 `packages/wm-platform/src/` (every Windows API call):
 
-- `overview/`: the overview's model, state, layout and look; `native/` is its runtime (thread,
-  screens, cards).
+- `overview/`: the overview's model, state, layout and look; `settings.rs` is the settings
+  panel's model and layout; `native/` is its runtime (thread, screens, cards).
 - `listeners/`: keyboard, mouse, window, display and grab input. `overlays/`: border, backdrop,
   drop indicator windows. `tab_bar/`: stack tab bar window, layout, painting.
 - `window_peek.rs`, `peek_surface.rs`, `native_surrogate.rs`, `workspace_surrogate.rs`,

@@ -71,7 +71,14 @@ pub use overlays::{
   backdrop::NativeBackdropOverlay, border::NativeBorderOverlay,
   drop_indicator::NativeDropIndicator, window::Overlay,
 };
-pub use overview::{model::*, native::NativeOverview};
+pub use overview::{
+  model::*,
+  native::NativeOverview,
+  settings::{
+    OverviewSettingGroup, OverviewSettingId, OverviewSettingRow,
+    OverviewSettings, OverviewSettingsAction, OverviewSettingsNote,
+  },
+};
 pub use particles::{
   ParticleBurst, ParticleEdges, ParticleEffects, ParticleLook,
   ParticleSource, ParticleStyle,

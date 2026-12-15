@@ -35,9 +35,9 @@ use crate::{
   dwm_thumbnail::Thumbnail,
   overview::{
     chrome::{
-      draw_card, draw_plain_card, draw_search, draw_sheet, draw_spotlight,
-      picture_size, plain_picture_size, sheet_size, spotlight_margin,
-      spotlight_size, TagPicture,
+      draw_card, draw_plain_card, draw_search, draw_settings, draw_sheet,
+      draw_spotlight, picture_size, plain_picture_size, sheet_size,
+      spotlight_margin, spotlight_size, TagPicture,
     },
     effects::{lean_toward, Entrance},
     layout::{
@@ -46,6 +46,7 @@ use crate::{
       SceneChrome, Spring, Zoom, SEARCH_HEIGHT,
     },
     scene::SceneWindow,
+    settings::{SettingsLayout, SETTINGS_MARGIN},
     state::{Control, Hit, ScreenFocus, Toward},
     thumbnails::Picture,
   },
@@ -55,7 +56,8 @@ use crate::{
   OverviewExposeSearchScope, OverviewExposeTitles, OverviewLayoutMode,
   OverviewPace, OverviewSpringPace, OverviewStackDirection,
   OverviewStripView, OverviewStyle, OverviewWallpaperStyle,
-  OverviewWindow, OverviewWorkspace, OverviewZoomStyle,
+  OverviewWindow, OverviewWorkspace, OverviewWorkspaces,
+  OverviewZoomStyle,
 };
 
 /// Registers `card`'s thumbnails on `host`: its tab bars under its
@@ -178,6 +180,10 @@ impl Screen {
       sheet: None,
       sheet_drawn: None,
       sheet_alpha: Spring::new(0.0, 0.0, 0.002),
+      settings_panel: None,
+      settings_drawn: None,
+      settings_first: 0,
+      settings_alpha: Spring::new(0.0, 0.0, 0.002),
       retired: Vec::new(),
       pan: None,
       scroll: 0.0,
@@ -345,10 +351,9 @@ impl Screen {
     };
 
     self.work = RectF::from_rect(&frame.rect);
-    if old.bounds != frame.bounds
-      || old.scale_factor != frame.scale_factor
-      || old.style.layouts != frame.style.layouts
-    {
+    let is_resized =
+      old.bounds != frame.bounds || old.scale_factor != frame.scale_factor;
+    if is_resized {
       self.area = RectF::from_rect(&frame.bounds);
       self.drawn_for = self.drawn_for.refreshed(&frame.style.layouts);
       self.metrics = CardMetrics::new(
@@ -365,6 +370,11 @@ impl Screen {
     let is_restyled = old.style != frame.style;
     self.frame = Some(frame);
     self.sync_durations();
+    // A layout's settings changed, e.g. in the settings panel: the cards
+    // move to their new size as on going to another layout.
+    if !is_resized {
+      self.draw_for_layout();
+    }
     let is_changed = self.rebuild_cards() | self.rebuild_scenes();
     self.ensure_labels();
     self.retarget(false);
@@ -473,6 +483,9 @@ impl Screen {
     self.zoomed = None;
     self.sheet_drawn = None;
     self.sheet_alpha.snap(0.0);
+    self.settings_drawn = None;
+    self.settings_first = 0;
+    self.settings_alpha.snap(0.0);
     self.is_tracking_leave = false;
   }
 
@@ -523,6 +536,7 @@ impl Screen {
     self.spotlight_alpha.retune(highlight_ms);
     self.overlays_alpha.retune(highlight_ms);
     self.sheet_alpha.retune(highlight_ms);
+    self.settings_alpha.retune(highlight_ms);
     if let Some(overlays) = &mut self.overlays {
       overlays.retune(highlight_ms);
     }
@@ -717,11 +731,14 @@ impl Screen {
           overlays.register(host, self.focus.layout);
         }
 
-        // Over everything else, the search box over the search line, and
-        // the sheet over both.
-        for picture in
-          [&mut self.search, &mut self.spotlight, &mut self.sheet]
-        {
+        // Over everything else, the search box over the search line,
+        // the settings panel over both, and the sheet over all.
+        for picture in [
+          &mut self.search,
+          &mut self.spotlight,
+          &mut self.settings_panel,
+          &mut self.sheet,
+        ] {
           if picture.is_none() {
             *picture = Picture::new();
           }
@@ -769,9 +786,14 @@ impl Screen {
     if let Some(overlays) = &mut self.overlays {
       overlays.retire(&mut retired);
     }
-    for picture in [&mut self.search, &mut self.spotlight, &mut self.sheet]
-      .into_iter()
-      .flatten()
+    for picture in [
+      &mut self.search,
+      &mut self.spotlight,
+      &mut self.settings_panel,
+      &mut self.sheet,
+    ]
+    .into_iter()
+    .flatten()
     {
       picture.retire(&mut retired);
     }
@@ -1264,6 +1286,7 @@ impl Screen {
 
     self.refresh_search(&style, force);
     self.refresh_spotlight(&style, force);
+    self.refresh_settings(&style, force);
     self.refresh_sheet(&style, force);
     self.cards_behind = budget.is_behind();
     self.is_dirty = true;
@@ -1381,6 +1404,41 @@ impl Screen {
     }
     self.spotlight_alpha.target = if is_searching { 1.0 } else { 0.0 };
     self.spotlight_drawn = Some(drawn);
+  }
+
+  /// Redraws the settings panel if what it shows changed, or when
+  /// `force`, and fades it in or out as it opens or closes.
+  fn refresh_settings(&mut self, style: &OverviewStyle, force: bool) {
+    let focus = self.focus.settings.clone();
+    let drawn = self.settings_drawn.as_ref().map(|(drawn, _)| drawn);
+    if !force && drawn == focus.as_ref() {
+      return;
+    }
+
+    // Closing keeps what it showed, to fade out.
+    self.settings_alpha.target = if focus.is_some() { 1.0 } else { 0.0 };
+    let scale_factor = self.metrics.scale_factor;
+    #[allow(clippy::cast_possible_truncation)]
+    let max_height =
+      (self.view().h - 2.0 * SETTINGS_MARGIN * scale_factor) as i32;
+    let (Some(focus), Some(picture)) = (focus, &mut self.settings_panel)
+    else {
+      self.settings_first = 0;
+      return;
+    };
+
+    let layout = SettingsLayout::new(
+      &focus.settings,
+      focus.selected,
+      self.settings_first,
+      scale_factor,
+      max_height,
+    );
+    picture.draw(layout.size, |surface| {
+      draw_settings(surface, &focus, &layout, scale_factor, style);
+    });
+    self.settings_first = layout.first;
+    self.settings_drawn = Some((focus, layout));
   }
 
   /// Redraws the shortcut sheet if what it lists changed, or when
@@ -1733,6 +1791,7 @@ impl Screen {
     }
 
     is_moving |= self.sheet_alpha.step(dt);
+    is_moving |= self.settings_alpha.step(dt);
     is_moving |= self.spotlight_y.step(dt);
     is_moving |= self.spotlight_alpha.step(dt);
     // Hidden while a zoom moves everything, in once it rests.
@@ -1827,6 +1886,17 @@ impl Screen {
           spotlight.place(&rect, &view, spotlight_opacity);
         }
         _ => spotlight.hide(),
+      }
+    }
+
+    let settings_rect = self.settings_rect();
+    let settings_opacity = context.chrome * self.settings_alpha.value;
+    if let Some(panel) = &mut self.settings_panel {
+      match settings_rect {
+        Some(rect) if settings_opacity > 0.002 => {
+          panel.place(&rect, &view, settings_opacity);
+        }
+        _ => panel.hide(),
       }
     }
 
@@ -2093,6 +2163,50 @@ impl Screen {
     })
   }
 
+  /// Where the settings panel shows, once drawn: along the right edge,
+  /// or the left when the workspaces are along the right, centered top
+  /// to bottom.
+  #[allow(clippy::cast_precision_loss)]
+  fn settings_rect(&self) -> Option<RectF> {
+    let (width, height) = self.settings_panel.as_ref()?.size();
+    let view = self.view();
+    let margin = (SETTINGS_MARGIN * self.metrics.scale_factor).round();
+    let is_on_left =
+      self.focus.layout.layout.workspaces == OverviewWorkspaces::Right;
+    let x = if is_on_left {
+      margin
+    } else {
+      view.w - width as f32 - margin
+    };
+    (width > 0).then(|| {
+      RectF::new(
+        x,
+        ((view.h - height as f32) / 2.0).round(),
+        width as f32,
+        height as f32,
+      )
+    })
+  }
+
+  /// Whether the open settings panel is under (`x`, `y`) of the screen.
+  pub(super) fn is_on_settings(&self, x: f32, y: f32) -> bool {
+    self.settings_drawn.is_some()
+      && self.focus.settings.is_some()
+      && self.settings_rect().is_some_and(|rect| rect.contains(x, y))
+  }
+
+  /// The part of the open settings panel under (`x`, `y`) of the screen.
+  #[allow(clippy::cast_possible_truncation)]
+  fn hit_settings(&self, x: f32, y: f32) -> Option<Control> {
+    if !self.is_on_settings(x, y) {
+      return None;
+    }
+    let rect = self.settings_rect()?;
+    let (_, layout) = self.settings_drawn.as_ref()?;
+    let part = layout.hit((x - rect.x) as i32, (y - rect.y) as i32)?;
+    Some(Control::Setting(part))
+  }
+
   /// Where a window let go of over card `index` lands: the scene, for
   /// the activities' shown workspace, or else the card.
   pub(super) fn landing_rect(&self, index: usize) -> Option<RectF> {
@@ -2114,7 +2228,8 @@ impl Screen {
     }
 
     if let Some(control) = self
-      .hit_spotlight(x, y)
+      .hit_settings(x, y)
+      .or_else(|| self.hit_spotlight(x, y))
       .or_else(|| self.hit_control(x, y))
       .or_else(|| self.hit_close(x, y).map(Control::Close))
     {

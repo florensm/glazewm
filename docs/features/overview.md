@@ -246,6 +246,7 @@ An arrow goes to what lies that way on screen:
 | `Backspace` | | Back to browsing. | Put the window down. |
 | `Tab` / `Shift`+`Tab` | Switch to the next or previous layout. | Same. | Same. |
 | `F1` | Show the keyboard shortcuts. | Same. | Same. |
+| `F2` | Open the [settings panel](#settings-panel). | Same. | Same. |
 | `Escape` | Close, back to the window focused at open (see [Your own keybindings](#your-own-keybindings)). | Same. | Same. |
 | Any letter, digit or symbol | Start or extend a [search](#search). | Same. | Same. |
 
@@ -410,6 +411,58 @@ Three options, all off by default, give the exposé keys of its own:
   selected window, or workspace, once the selection has moved, as
   Alt+Tab does; if it hasn't, the overview stays. Until that modifier
   is let go of, it shows no hints and peeks at nothing.
+
+### Settings panel
+
+`F2` opens a panel docked to the right of the overview on the monitor
+the keyboard is on (the left, when its workspaces are along the right),
+listing the
+settings of the layout it shows, then the overview's own: its look,
+wallpaper, animation and effects. Settings that do nothing as the rest
+are set aren't listed: `zoom` only for a list of workspaces, `arrange`
+only for spread windows, `wallpaper.blur` only for `blurred`.
+
+Each change goes to the WM, which sets it on the config the overview is
+drawn from and sends a new frame, so the open overview shows it as it
+always draws: a layout's settings move the cards to their new size as a
+switch of layouts does, and colors, fonts and effects redraw. Nothing
+in the panel imitates the overview, so what it shows can't drift from it.
+`animation.style` and a layout's `open_style` show on the next open.
+
+| Key | Settings panel |
+| --- | --- |
+| `↑` / `↓`, `Home` / `End`, wheel over the panel | Select a setting. Clicking a row does too. |
+| `←` / `→`, `Space`, or click an arrow | Step it: on to the next choice, going round, or a number up or down by its step. |
+| `Shift`+`←` / `→` | Step a number five steps. |
+| `Enter` | Save. |
+| `Backspace` | Put the selected setting back as the config files have it. |
+| `Ctrl`+`Backspace` | Put every setting back. |
+| `Tab` / `Shift`+`Tab` | Switch layout, and list its settings. |
+| `F2` / `Escape` | Close the panel; the overview stays open. |
+
+The panel takes every key while open, typing included. A choice that
+would make the overview's settings unusable (see `OverviewConfig::problem`,
+e.g. `windows: spread` with a list of workspaces) is skipped; when none
+is left, the panel says why along its bottom.
+
+Changes stay in the running WM until saved, put back, or the config is
+reloaded, which drops them. A dot marks each changed setting, and the
+title counts them.
+
+Saving writes each changed setting into the config file that already
+has most of its keys (the main one for a setting no file has), changing
+only its line or adding one where it belongs, so comments, order and
+quoting elsewhere stay (`wm/src/config_edit.rs`). Before writing, it
+reads the files again and checks they still load as what was loaded,
+and that the edited files load as what is shown; either failing writes
+nothing. Each file is written to a temporary file next to it and renamed
+over it. A setting inside a mapping written on one line
+(`look: { corner_radius: 8 }`) is refused rather than the line rewritten.
+
+The settings, their steps and choices are listed once, in
+`wm/src/overview/settings/catalogue.rs`; each reads and writes its field
+through the field's own serde, so the panel can only set values the
+config would load.
 
 ### Special workspace
 

@@ -6,12 +6,13 @@
 //! own; the WM decides what it shows and carries out what is picked.
 //!
 //! `frame` builds what it shows from the WM's state, `actions` carries
-//! out what is picked in it, and `hot_corner` opens it from a corner of
-//! a monitor.
+//! out what is picked in it, `hot_corner` opens it from a corner of a
+//! monitor, and `settings` changes its settings from its settings panel.
 
 mod actions;
 mod frame;
 mod hot_corner;
+mod settings;
 
 use std::time::Instant;
 
@@ -19,11 +20,12 @@ use anyhow::Context;
 use frame::overview_frame;
 use hot_corner::CornerVisit;
 pub use hot_corner::{check_hot_corner, process_hot_corner};
+use settings::SettingsSession;
 use tokio::sync::mpsc;
 use wm_common::InvokeCommand;
 use wm_platform::{
   Color, NativeOverview, OverviewAction, OverviewInput,
-  OverviewLayoutMode, OverviewPick,
+  OverviewLayoutMode, OverviewPick, OverviewSettingsAction,
 };
 
 use crate::{user_config::UserConfig, wm_state::WmState};
@@ -53,6 +55,9 @@ pub struct Overview {
 
   /// Where the native overview sends user actions, with their session.
   action_tx: mpsc::UnboundedSender<(u64, OverviewAction)>,
+
+  /// The settings panel, and changes made in it not yet saved.
+  settings: SettingsSession,
 }
 
 /// Colors of an open overview, resolved once per open, since they can be
@@ -62,6 +67,24 @@ struct OpenOverview {
 
   /// Around the `framed` backdrop's panel.
   frame_color: Color,
+}
+
+impl OpenOverview {
+  fn resolve(config: &UserConfig) -> Self {
+    let overview = &config.value.overview;
+    Self {
+      accent: overview
+        .look
+        .colors
+        .accent
+        .as_ref()
+        .unwrap_or(
+          &config.value.window_effects.focused_window.border.color,
+        )
+        .resolve(),
+      frame_color: overview.wallpaper.color.resolve(),
+    }
+  }
 }
 
 impl Overview {
@@ -76,6 +99,7 @@ impl Overview {
       pick: None,
       hot_corner: CornerVisit::Away,
       action_tx,
+      settings: SettingsSession::default(),
     }
   }
 
@@ -153,6 +177,28 @@ impl Overview {
   /// let the OS pick the next one.
   pub fn close(&mut self) {
     self.closing = self.open.take();
+    self.settings.close();
+  }
+
+  /// Carries out what was done in the settings panel, on the settings the
+  /// open overview is drawn from.
+  pub fn act_on_settings(
+    &mut self,
+    action: OverviewSettingsAction,
+    config: &mut UserConfig,
+  ) {
+    let is_changed = self.settings.act(action, config);
+
+    // Its colors can be set as ones it resolves, e.g. `"accent"`.
+    if is_changed && self.open.is_some() {
+      self.open = Some(OpenOverview::resolve(config));
+    }
+  }
+
+  /// Takes in that the config was loaded again, which drops changes made
+  /// in the settings panel and not saved.
+  pub fn forget_setting_changes(&mut self) {
+    self.settings.forget_changes();
   }
 
   /// The native overview, created on first use.
@@ -287,17 +333,7 @@ pub fn toggle_overview(
     return Ok(());
   }
 
-  let overview = &config.value.overview;
-  let open = OpenOverview {
-    accent: overview
-      .look
-      .colors
-      .accent
-      .as_ref()
-      .unwrap_or(&config.value.window_effects.focused_window.border.color)
-      .resolve(),
-    frame_color: overview.wallpaper.color.resolve(),
-  };
+  let open = OpenOverview::resolve(config);
   let frame = overview_frame(state, &open, config);
   if frame.screens.is_empty() {
     anyhow::bail!("No monitors to show the overview on.");

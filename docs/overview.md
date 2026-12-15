@@ -44,7 +44,7 @@ would use. Drop a window on it, or pick it.
 ## Keyboard
 
 Typing searches, so the overview's keys are ones that type nothing, and `alt` chords. `F1` shows
-them all.
+them all, and `F2` opens its [settings](#settings).
 
 `space` goes a step deeper each time: from browsing workspaces, to picking a window in one, to
 carrying that window to another workspace.
@@ -118,6 +118,27 @@ instead.
 - `backspace` deletes a character and `escape` clears the search. With no search left, they step
   back and close as usual.
 - `space` types a space once a search has started.
+
+## Settings
+
+`F2` opens a panel of the overview's settings beside it: those of the layout it shows, then its
+look, wallpaper, animation and effects. Each change shows at once, on your real windows, so you
+can tune it by eye. Only the settings the layout uses are listed, and choices that can't go
+together (a list of workspaces with `windows: "spread"`) are skipped.
+
+| Key | Does |
+| --- | --- |
+| `↑` `↓`, wheel over the panel | Select a setting. Clicking one does too. |
+| `←` `→`, `space`, or click the arrows | Change it. `shift+←` / `shift+→` change a number five steps at once. |
+| `enter` | Save the changes into your config files. |
+| `backspace` / `ctrl+backspace` | Put the selected setting / every setting back as the files have it. |
+| `tab` / `shift+tab` | Go to the next or previous layout, and its settings. |
+| `f2` / `escape` | Close the panel. |
+
+Changes not saved stay while the WM runs, until you save them or reload the config. Saving
+rewrites only the lines of the changed settings, in the file that sets them, so your comments and
+order stay; a setting not written yet gets a line where it belongs. If the files changed since
+the config was loaded, it saves nothing: reload the config first.
 
 ## Monitors
 

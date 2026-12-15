@@ -39,6 +39,7 @@ mod animation;
 mod auto_stack;
 mod closing_windows;
 mod commands;
+mod config_edit;
 mod config_files;
 mod covered_tiles;
 mod drop_indicator;

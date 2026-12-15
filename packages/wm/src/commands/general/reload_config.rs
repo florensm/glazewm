@@ -29,6 +29,7 @@ pub fn reload_config(
   config.reload()?;
 
   state.tab_bar_settings = None;
+  state.overview.forget_setting_changes();
 
   // Marks are re-applied by the window rules below, so that removing
   // the rule takes effect.

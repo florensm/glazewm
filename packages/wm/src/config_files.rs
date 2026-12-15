@@ -12,7 +12,7 @@ use wm_common::ParsedConfig;
 const INCLUDE_KEY: &str = "include";
 
 /// A config file's path and contents.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct ConfigFile {
   pub path: PathBuf,
   pub contents: String,
@@ -35,6 +35,28 @@ pub struct LoadedConfig {
 /// Reads the config at `main_path`, along with every file it lists under
 /// `include`.
 pub fn load(main_path: &Path) -> anyhow::Result<LoadedConfig> {
+  let (files, documents) = read(main_path)?;
+  let loaded = merge(&files, documents)?;
+  if !loaded.unknown_keys.is_empty() {
+    tracing::warn!(
+      "Config keys ignored, as no setting reads them: {}.",
+      loaded.unknown_keys.join(", ")
+    );
+  }
+
+  Ok(loaded)
+}
+
+/// The config file at `main_path` and every file it lists under
+/// `include`, the main one first.
+pub fn read_files(main_path: &Path) -> anyhow::Result<Vec<ConfigFile>> {
+  Ok(read(main_path)?.0)
+}
+
+/// The config's files, as `read_files` has them, and each parsed.
+fn read(
+  main_path: &Path,
+) -> anyhow::Result<(Vec<ConfigFile>, Vec<Mapping>)> {
   let main_file = read_file(main_path)?;
   let main_document = parse_document(&main_file)?;
   let include_paths = include_paths(&main_document, main_path)?;
@@ -47,19 +69,10 @@ pub fn load(main_path: &Path) -> anyhow::Result<LoadedConfig> {
     files.push(file);
   }
 
-  let loaded = merge(&files, documents)?;
-  if !loaded.unknown_keys.is_empty() {
-    tracing::warn!(
-      "Config keys ignored, as no setting reads them: {}.",
-      loaded.unknown_keys.join(", ")
-    );
-  }
-
-  Ok(loaded)
+  Ok((files, documents))
 }
 
 /// [`merge`] for files not parsed yet.
-#[cfg(test)]
 pub fn combine(files: &[ConfigFile]) -> anyhow::Result<LoadedConfig> {
   let documents = files
     .iter()

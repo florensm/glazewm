@@ -110,6 +110,7 @@ pub(super) fn overview_frame(
       search_hint: overview.search_hint,
       particles: config.value.animations.particles.look(),
     },
+    settings: state.overview.settings.panel(config, open),
   }
 }
 

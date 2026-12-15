@@ -1,7 +1,8 @@
 # Overview
 
 Options in `overview.yaml`: the overview `toggle-overview` (`alt+w`) opens. See
-[Overview](../overview.md) for how it behaves and its keys.
+[Overview](../overview.md) for how it behaves and its keys. `F2` in the open overview changes
+most of them while you watch, and saves them back here (see [Settings](../overview.md#settings)).
 
 ```yaml
 overview:
