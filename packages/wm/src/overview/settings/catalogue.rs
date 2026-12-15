@@ -222,11 +222,12 @@ fn needs_list(layout: &OverviewLayout) -> Option<&'static str> {
   )
 }
 
+/// Inert while the selected workspace's windows stay on its card: in a
+/// list, unless they spread.
 fn needs_scene(layout: &OverviewLayout) -> Option<&'static str> {
-  layout
-    .workspaces
-    .is_list()
-    .then_some("Only with the workspaces along an edge or hidden.")
+  (layout.workspaces.is_list()
+    && layout.windows == OverviewWindows::Normal)
+    .then_some("In a list, only with windows: spread.")
 }
 
 /// Inert unless windows spread: by the layout, or by a search that
@@ -309,8 +310,7 @@ pub(super) static LAYOUT: &[Setting<OverviewLayout>] = &[
     field!(workspaces),
     never,
     "Where the workspaces go: previews along an edge, hidden, or a \
-     vertical or horizontal list of them all at one size. Lists need \
-     windows: normal.",
+     vertical or horizontal list of them all at one size.",
   ),
   setting(
     "windows",
@@ -319,7 +319,8 @@ pub(super) static LAYOUT: &[Setting<OverviewLayout>] = &[
     field!(windows),
     never,
     "spread: side by side at one scale, every tab and minimized window \
-     included. normal: as laid out on screen.",
+     included; in a list, lifted off the selected card. normal: as laid \
+     out on screen.",
   ),
   setting(
     "margin",
@@ -885,7 +886,8 @@ pub(super) static GENERAL: &[Setting<OverviewConfig>] = &[
     field!(animation.switch),
     never,
     "How the workspace shown large changes, with the workspaces on an \
-     edge: sliding in, fading, or flying out of its preview.",
+     edge: sliding in, fading, or flying out of its preview. A list's \
+     spread windows always fly out of their card.",
   ),
   setting(
     "animation.switch_ms",

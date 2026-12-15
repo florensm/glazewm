@@ -596,6 +596,8 @@ struct PlaceContext {
   view: RectF,
   /// Card the screen zooms out of or into.
   zoom_card: Option<usize>,
+  /// Card whose windows show in the scene lifted off it, not on it.
+  lifted: Option<usize>,
   /// Cards popping in on open, and how long ago it opened, while they do.
   entrance: Option<(Entrance, f32)>,
 }
@@ -624,6 +626,7 @@ fn place_card(card: &mut Card, index: usize, context: &PlaceContext) {
     presence,
     view,
     zoom_card,
+    lifted,
     entrance,
   } = context;
   let (appear, pop) = entrance
@@ -636,6 +639,7 @@ fn place_card(card: &mut Card, index: usize, context: &PlaceContext) {
   let metrics = card.metrics;
   let rect = camera.apply(&placement.rect(&metrics));
   let is_visible = rect.intersect(view).is_some();
+  let shows_windows = is_visible && *lifted != Some(index);
 
   // Only the zoomed card has windows on screen to zoom from or into. It
   // shows at full strength while it does, so its windows can't dim in or
@@ -652,7 +656,7 @@ fn place_card(card: &mut Card, index: usize, context: &PlaceContext) {
 
   for preview in &mut card.previews {
     let dest = camera.apply(&placement.map(&metrics, &preview.tile.rect));
-    if is_visible {
+    if shows_windows {
       preview.place_faded(
         &dest,
         view,
@@ -673,7 +677,7 @@ fn place_card(card: &mut Card, index: usize, context: &PlaceContext) {
       .map_or(1.0, |preview| preview.zoomed_opacity(openness));
     let dest = camera.apply(&placement.map(&metrics, &bar.rect));
 
-    if is_visible {
+    if shows_windows {
       bar.picture.place(&dest, view, opacity * alpha);
     } else {
       bar.picture.hide();

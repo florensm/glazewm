@@ -13,7 +13,7 @@ use crate::{
   overview::{
     chrome::note_size,
     expose::{arrange, shelf, Arrangement},
-    layout::{CardView, RectF, Tile},
+    layout::{self, CardView, RectF, Tile},
     native::cards::SEARCH_MISS_OPACITY,
     scene::{Scene, SceneWindow},
     state::ScreenFocus,
@@ -456,6 +456,24 @@ fn scene_tiles(
     .collect()
 }
 
+/// Where each of `scene`'s windows shows on its card, of the card's
+/// `tiles`, for a list's scene, which lifts off its card.
+fn card_tiles(
+  scene: &Scene,
+  tiles: Option<&Vec<(isize, Tile)>>,
+) -> Vec<Option<Tile>> {
+  scene
+    .windows
+    .iter()
+    .map(|window| {
+      tiles?
+        .iter()
+        .find(|(hwnd, _)| *hwnd == window.preview.hwnd)
+        .map(|(_, tile)| *tile)
+    })
+    .collect()
+}
+
 /// The windows a search gathers in `home`'s room, as positions of a
 /// scene and of its window: every window of `home`, and the matches of
 /// the other scenes, which `matches` holds by scene.
@@ -543,6 +561,59 @@ impl Screen {
       .collect()
   }
 
+  /// Where each card of a list shows its windows once it settles, before
+  /// the camera: its scene lifts off it, landing on, flying out of and
+  /// going back into those as the card moves with the list. `None`
+  /// outside a list.
+  fn lifted_tiles(&self) -> Option<Vec<Vec<(isize, Tile)>>> {
+    if !self.focus.layout.is_list() {
+      return None;
+    }
+
+    let cards = self.cards.iter().map(|card| {
+      let placement = layout::Placement::new(
+        card.cx.target,
+        card.cy.target,
+        card.scale.target,
+      );
+      card
+        .previews
+        .iter()
+        .map(|preview| {
+          let tile = Tile {
+            rect: placement.map(&card.metrics, &preview.tile.rect),
+            crop: preview.tile.crop,
+          };
+          (preview.hwnd, tile)
+        })
+        .collect()
+    });
+    Some(cards.collect())
+  }
+
+  /// Where each card shows its windows for its scene to go back into:
+  /// where it settles in a list, of `lifted` (see `lifted_tiles`), else
+  /// where it is now.
+  fn miniatures(
+    &self,
+    lifted: Option<&[Vec<(isize, Tile)>]>,
+  ) -> Vec<Vec<(isize, RectF)>> {
+    match lifted {
+      Some(cards) => cards
+        .iter()
+        .map(|tiles| {
+          tiles
+            .iter()
+            .map(|(hwnd, tile)| (*hwnd, tile.rect))
+            .collect()
+        })
+        .collect(),
+      None => (0..self.cards.len())
+        .map(|index| self.miniature_rects(index))
+        .collect(),
+    }
+  }
+
   /// Puts the selected workspace's scene windows where its card shows
   /// them now, so they fly on from there at `pace`. With `keep_shown`,
   /// those still showing (e.g. on their way back into the card) carry on
@@ -573,6 +644,17 @@ impl Screen {
     }
   }
 
+  /// How the shown workspace changes over: as the style has it, but in a
+  /// list, whose scenes lift off their cards and go back into them.
+  fn switch_style(&self) -> Option<OverviewSwitchStyle> {
+    let style = self.style()?.switch_style;
+    Some(if self.focus.layout.is_list() {
+      OverviewSwitchStyle::Miniature
+    } else {
+      style
+    })
+  }
+
   /// Brings the selected workspace's scene windows on at `pace` as
   /// `style` has a newly shown workspace come in, from `previous`, the one
   /// shown until now: sliding in from its side, or fading in in place.
@@ -585,6 +667,12 @@ impl Screen {
     slide: (f32, f32),
     pace: &OverviewPace,
   ) {
+    // A list's card hides its windows as its scene shows them, so they
+    // lift off it, zooming into it too.
+    if self.focus.layout.is_list() {
+      self.seed_scene_from_card(true, pace);
+      return;
+    }
     let selected = self.focus.selected;
     // Zooming into it, its windows come in where they land, with the
     // zoom, rather than from the side.
@@ -633,7 +721,7 @@ impl Screen {
     snap: bool,
     pace: &OverviewPace,
   ) {
-    let Some(style) = self.style().map(|style| style.switch_style) else {
+    let Some(style) = self.switch_style() else {
       return;
     };
 
@@ -652,9 +740,8 @@ impl Screen {
       self.scene_shown = Some(selected);
     }
 
-    let miniatures = (0..self.cards.len())
-      .map(|index| self.miniature_rects(index))
-      .collect::<Vec<_>>();
+    let lifts_off = self.lifted_tiles();
+    let miniatures = self.miniatures(lifts_off.as_deref());
     let closing = self.closing_card();
     let spreads = self.focus.layout.spreads_windows();
     // Opening, spread windows fly out of where they are on screen.
@@ -692,7 +779,10 @@ impl Screen {
       let offset = slide_offset(slide, index.cmp(&selected));
       let alpha = if index == selected { 1.0 } else { 0.0 };
 
-      let tiles = scene_tiles(scene, workspace, frame, strip, &scene_area);
+      let tiles = match &lifts_off {
+        Some(cards) => card_tiles(scene, cards.get(index)),
+        None => scene_tiles(scene, workspace, frame, strip, &scene_area),
+      };
 
       // A scene being zoomed into lands as laid out, where the real
       // windows are, whole if they were spread.
@@ -915,8 +1005,11 @@ impl Screen {
 
   /// Where `style` has a later workspace's scene wait beside the shown
   /// one, along the way the row runs: a full slide clears the scene; a
-  /// fade stays in place.
+  /// fade stays in place. A list's scenes wait on their cards.
   fn slide(&self, style: OverviewSwitchStyle) -> (f32, f32) {
+    if self.focus.layout.is_list() {
+      return (0.0, 0.0);
+    }
     let is_column = matches!(
       self.scene_chrome().side,
       OverviewRowSide::Left | OverviewRowSide::Right

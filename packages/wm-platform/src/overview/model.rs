@@ -378,7 +378,8 @@ impl OverviewWorkspaces {
 )]
 #[serde(rename_all = "snake_case")]
 pub enum OverviewWindows {
-  /// Spread out side by side at one scale, each tab of its stacks too.
+  /// Spread out side by side at one scale, each tab of its stacks too;
+  /// in a list, over the selected workspace's card.
   #[default]
   Spread,
 
@@ -676,16 +677,6 @@ impl OverviewLayout {
       margin: 48.0,
       ..Self::default()
     }
-  }
-
-  /// Why this layout can't be shown, if it can't.
-  #[must_use]
-  pub fn problem(&self) -> Option<&'static str> {
-    (self.workspaces.is_list() && self.windows == OverviewWindows::Spread)
-      .then_some(
-      "`windows: spread` needs the workspaces on an edge or hidden, not \
-         in a `vertical` or `horizontal` list",
-    )
   }
 
   /// The row of previews it shows, and the edge it sits along.
@@ -1286,11 +1277,12 @@ impl OverviewLayoutMode {
     [Self::activities(), Self::stack(), Self::expose()]
   }
 
-  /// Whether the selected workspace's windows are laid out on their own
-  /// rather than on its card.
+  /// Whether the selected workspace's windows show on their own rather
+  /// than on its card: always beside a row of previews or with it
+  /// hidden; in a list, lifted off its card while they spread.
   #[must_use]
   pub fn has_scene(self) -> bool {
-    !self.is_list()
+    !self.is_list() || self.layout.windows == OverviewWindows::Spread
   }
 
   /// Whether the workspaces scroll past as a list.
@@ -1303,7 +1295,7 @@ impl OverviewLayoutMode {
   /// as laid out.
   #[must_use]
   pub fn spreads_windows(self) -> bool {
-    self.has_scene() && self.layout.windows == OverviewWindows::Spread
+    self.layout.windows == OverviewWindows::Spread
   }
 
   /// Whether a search's matches show in its scene as the results, so the

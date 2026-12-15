@@ -38,9 +38,8 @@ Without `layouts`, the overview has one, `expose`, as in the
 it, so keep it if you still want it. A layout written as just its name (`grid:`) takes every
 default: a spread exposé under a slim top row.
 
-A setting a layout doesn't use is ignored, e.g. `zoom` with the workspaces on an edge. One
-combination isn't possible yet, and the config won't load with it: `windows: "spread"` in a
-`vertical` or `horizontal` list.
+A setting a layout doesn't use is ignored, e.g. `zoom` with the workspaces on an edge. Every
+setting goes with every other.
 
 ### Layout
 
@@ -69,7 +68,8 @@ Where a layout puts the workspaces.
 How a layout shows the selected workspace's windows.
 
 - `spread` (default): side by side at one scale, every stack tab and minimized window included,
-  to find one. Only with the workspaces on an edge or `hidden`.
+  to find one. In a `vertical` or `horizontal` list, the selected workspace's windows lift off
+  its card and spread over it; the other cards stay pictures.
 - `normal`: as laid out on screen, so a window dropped there lands where it will.
 
 ### General settings
@@ -141,8 +141,8 @@ How windows spread: with `windows: "spread"`, and with `normal` while a search s
 
 ### Windows on their own
 
-With the workspaces on an edge or `hidden`, whether the windows are `spread` or `normal`;
-`pick_on_release` in every layout.
+With the workspaces on an edge or `hidden`, whether the windows are `spread` or `normal`; in a
+list, with `windows: "spread"`; `pick_on_release` in every layout.
 
 - `window_titles`: `hover` shows the title of the picked window only (default); `always` of
   every window.
@@ -353,9 +353,10 @@ overview:
 
 ### Switch
 
-- `switch`: how a layout with its workspaces on an edge changes the workspace it shows large. `slide` slides the new one in
-  from the side its miniature is on (default), `fade` fades one into the other, and `miniature`
-  flies the new one's windows out of its miniature.
+- `switch`: how a layout with its workspaces on an edge changes the workspace it shows large.
+  `slide` slides the new one in from the side its miniature is on (default), `fade` fades one into
+  the other, and `miniature` flies the new one's windows out of its miniature. A list's spread
+  windows always fly out of their card, and back into it.
 - `switch_ms`: about how long cards and windows take to move to a new selection or layout. `0`
   moves them at once. Default: `260`.
 - `highlight_ms`: how long highlights take to settle on what they mark next. `0` snaps them.

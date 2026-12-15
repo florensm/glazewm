@@ -363,7 +363,8 @@ impl Screen {
   }
 
   /// Everything card `index` shows, but for its selection and hover,
-  /// which show as highlights over it.
+  /// which show as highlights over it. A card whose windows lift off it
+  /// into a scene shows none of them, nor its strip.
   pub(super) fn card_picture(
     &self,
     index: usize,
@@ -371,6 +372,7 @@ impl Screen {
   ) -> CardPicture {
     let workspace = self.workspaces().get(index);
     let card = self.cards.get(index);
+    let shown = card.filter(|_| self.lifted_card() != Some(index));
     let focus = &self.focus;
     let look = self.metrics.look;
 
@@ -378,7 +380,7 @@ impl Screen {
     let focused_window =
       self.frame.as_ref().and_then(|frame| frame.focused_window);
 
-    let tiles = card.map_or_else(Vec::new, |card| {
+    let tiles = shown.map_or_else(Vec::new, |card| {
       card
         .previews
         .iter()
@@ -435,7 +437,7 @@ impl Screen {
     });
 
     // A strip's card shows where its monitor is on it.
-    let viewport = card.and_then(|card| {
+    let viewport = shown.and_then(|card| {
       let view = card.view.map(&self.work);
       (view.w < card.metrics.tile_area().w - 1.0).then_some(view)
     });
@@ -448,15 +450,18 @@ impl Screen {
       is_new: workspace.is_some_and(|w| w.is_new),
       is_special: workspace.is_some_and(|w| w.is_special),
       is_receiving: focus.floating.is_some(),
-      minimized: workspace.map_or_else(Vec::new, |w| {
-        w.windows
-          .iter()
-          .filter(|window| window.is_minimized)
-          .map(|window| window.hwnd)
-          .collect()
-      }),
+      minimized: workspace.filter(|_| shown.is_some()).map_or_else(
+        Vec::new,
+        |w| {
+          w.windows
+            .iter()
+            .filter(|window| window.is_minimized)
+            .map(|window| window.hwnd)
+            .collect()
+        },
+      ),
       tiles,
-      tab_bars: card.map_or_else(Vec::new, |card| {
+      tab_bars: shown.map_or_else(Vec::new, |card| {
         card.tab_bars.iter().map(CardTabBar::hole).collect()
       }),
       icons: card.map_or(0, |card| card.icons),

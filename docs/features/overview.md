@@ -41,7 +41,8 @@ docs](../config/Overview.md#layouts)), each made of two choices:
   `hidden` (the scene alone), or a `vertical` or `horizontal` *list* of
   every workspace at one zoom.
 - `windows`: `spread` out in the scene (the exposé) or `normal`, as laid
-  out. Spreading needs a scene, so a list's windows are always `normal`.
+  out. In a list, spread windows lift off the selected card into a scene
+  over it (below); `normal` ones stay on their card.
 
 Every other window option works on a scene whichever `windows` it has:
 titles, app icons, letter hints, `Ctrl` enlarging, the minimized shelf
@@ -50,7 +51,19 @@ and the search styles. The scene places its windows in one go
 tested off Windows): spread, while the layout or a search spreads them,
 or else laid out in the room the shelf leaves, which the slab behind
 them and the drop point follow (`Scene::room`). A list's cards take only
-`pick_on_release`.
+`pick_on_release`, until its windows spread.
+
+A list's scene lifts off its card (`Screen::lifted_card`): the card
+hides its previews and draws no windows (`card_picture`), the scene
+spreads them over the card's windows short of the screen's margins
+(`lifted_area`), and lands on, flies out of and goes back into the
+card's windows where the card settles (`lifted_tiles`), as the cards
+move with the list. Its zoom is still the card's (`zoom_rect`), and it
+changes over as `miniature` does whatever `animation.switch` says
+(`switch_style`), closing too, as the card hides its windows as the
+scene shows them. Its scenes are registered over its cards
+(`pacing::registrations`); the one registered with its card on open
+registers again once the cards are, rising over them.
 
 In code a layout is an `OverviewLayout`; the overview shows one as an
 `OverviewLayoutMode` (its index among the layouts, for `Tab`, and its
@@ -460,10 +473,10 @@ in the panel imitates the overview, so what it shows can't drift from it.
 | `Tab` / `Shift`+`Tab` | Switch layout, and list its settings. |
 | `F2` / `Escape` | Close the panel; the overview stays open. |
 
-The panel takes every key while open, typing included. A choice that
-would make the overview's settings unusable (see `OverviewConfig::problem`,
-e.g. `windows: spread` with a list of workspaces) is skipped; when none
-is left, the panel says why along its bottom.
+The panel takes every key while open, typing included. Every setting
+goes with every other; a choice that would make the overview's settings
+unusable all the same (see `OverviewConfig::problem`) is skipped, and
+when none is left, the panel says why along its bottom.
 
 Changes stay in the running WM until saved, put back, or the config is
 reloaded, which drops them. A dot marks each changed setting, and the

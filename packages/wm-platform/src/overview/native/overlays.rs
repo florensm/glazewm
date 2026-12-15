@@ -128,10 +128,8 @@ impl Overlays {
     host: HWND,
     layout: OverviewLayoutMode,
   ) {
-    if layout.has_scene() {
-      for label in &mut self.labels {
-        label.picture.register(host);
-      }
+    for label in &mut self.labels {
+      label.picture.register(host);
     }
 
     self.screen_ring.slices.register(host);
@@ -287,16 +285,11 @@ impl Screen {
     style: &OverviewStyle,
     force: bool,
   ) {
-    let layout = self.focus.layout;
     let metrics = self.metrics;
     let scale_factor = metrics.scale_factor;
     let notify = self.notify;
 
-    let labels = if layout.has_scene() || layout.is_list() {
-      self.label_pictures()
-    } else {
-      Vec::new()
-    };
+    let labels = self.label_pictures();
     let tag = self.tag_picture();
     let note = self.note_text();
     let shelf_text =

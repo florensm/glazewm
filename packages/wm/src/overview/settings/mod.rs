@@ -950,40 +950,26 @@ mod tests {
   }
 
   #[test]
-  fn choices_go_round_past_ones_that_cant_be_shown() {
+  fn choices_go_round_and_combine_with_every_other() {
     let mut config = config_of(&[main_file(MAIN)]);
     let expose = 2;
     let mut session = session_on(expose);
     let workspaces = id_of("workspaces");
 
-    // `hidden`, then the lists, which can't spread windows, then `top`.
-    for steps in [-1, -1, 1] {
-      session.act(
-        OverviewSettingsAction::Step {
-          id: workspaces,
-          steps,
-        },
-        &mut config,
-      );
-    }
-    assert_eq!(
-      row_value(&panel(&session, &config), "workspaces").0,
-      "hidden"
-    );
+    // From `top` back round to the lists, keeping the spread windows.
     session.act(
       OverviewSettingsAction::Step {
         id: workspaces,
-        steps: 1,
+        steps: -1,
       },
       &mut config,
     );
-    assert_eq!(
-      row_value(&panel(&session, &config), "workspaces").0,
-      "top"
-    );
+    let shown = panel(&session, &config);
+    assert_eq!(row_value(&shown, "workspaces").0, "horizontal");
+    assert_eq!(row_value(&shown, "windows").0, "spread");
+    assert!(shown.note.is_none());
 
-    // A list's windows can't spread, so `windows` doesn't change, and the
-    // panel says why.
+    // A list's windows spread too, over the selected workspace's card.
     let stack = 1;
     let mut session = session_on(stack);
     session.act(
@@ -993,12 +979,12 @@ mod tests {
       },
       &mut config,
     );
-    let panel = panel(&session, &config);
-    assert_eq!(
-      row_value(&panel, "windows"),
-      ("normal".to_string(), false)
-    );
-    assert!(panel.note.as_ref().is_some_and(|note| note.is_error));
+    let shown = panel(&session, &config);
+    assert_eq!(row_value(&shown, "windows").0, "spread");
+    assert!(shown.note.is_none());
+    let letter_hints =
+      shown.rows().find(|row| row.label == "letter_hints");
+    assert!(letter_hints.is_some_and(|row| row.inert.is_none()));
   }
 
   #[test]

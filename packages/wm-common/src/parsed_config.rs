@@ -733,20 +733,12 @@ impl OverviewConfig {
       })
   }
 
-  /// Why the overview's settings can't be used, if they can't: a layout
-  /// that can't be shown, or `layout` naming none.
+  /// Why the overview's settings can't be used, if they can't: no
+  /// layouts, or `layout` naming none.
   #[must_use]
   pub fn problem(&self) -> Option<String> {
     if self.layouts.0.is_empty() {
       return Some("`overview.layouts` has no layouts.".to_string());
-    }
-    for named in &self.layouts.0 {
-      if let Some(problem) = named.layout.problem() {
-        return Some(format!(
-          "Overview layout '{}': {problem}.",
-          named.name
-        ));
-      }
     }
     if self.layout_mode(None).is_none() {
       let names = self
@@ -3287,7 +3279,7 @@ mod tests {
   }
 
   #[test]
-  fn overview_layouts_that_cant_be_shown_are_problems() {
+  fn overview_settings_naming_no_layout_are_problems() {
     let problem = |layouts: serde_json::Value, layout: &str| {
       serde_json::from_value::<OverviewConfig>(serde_json::json!({
         "layout": layout,
@@ -3297,15 +3289,12 @@ mod tests {
       .problem()
     };
 
-    assert!(problem(
-      serde_json::json!({ "a": { "workspaces": "vertical" } }),
-      "a"
-    )
-    .is_some_and(|problem| problem.contains("spread")));
-    // A cascade goes with any layout.
+    // Every setting goes with every other: e.g. spread windows in a list.
     assert_eq!(
       problem(
-        serde_json::json!({ "a": { "open_style": "cascade" } }),
+        serde_json::json!({
+          "a": { "workspaces": "vertical", "open_style": "cascade" },
+        }),
         "a"
       ),
       None
@@ -3655,7 +3644,6 @@ mod tests {
       list.zoom_style(OverviewZoomStyle::Fade),
       (OverviewZoomStyle::Zoom, true)
     );
-    assert_eq!(list.problem(), None);
 
     // Out of range is held to the range.
     let wild = parse_layout(serde_json::json!({

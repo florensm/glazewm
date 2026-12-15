@@ -111,34 +111,48 @@ pub(super) enum Registration {
 /// Every step of registering a screen's thumbnails, bottom to top, as
 /// DWM stacks a host's thumbnails in the order they're registered.
 ///
-/// `scenes` holds each scene's window count, when the layout has scenes.
-/// The workspace `shown`, registered already, is left out: its scene, or
-/// its card when there are no scenes.
+/// `scenes` holds each scene's window count, when the layout has scenes:
+/// under the cards, or over them in a list (`is_list`), as they lift off
+/// its selected card. The workspace `shown`, registered already, is left
+/// out: its scene, its card, or both in a list. A list's shown scene
+/// comes again all the same, to rise over the cards registered after it.
 pub(super) fn registrations(
   scenes: Option<&[usize]>,
   cards: usize,
   shown: Option<usize>,
+  is_list: bool,
 ) -> VecDeque<Registration> {
-  let mut steps = VecDeque::new();
-
-  if let Some(scenes) = scenes {
-    for (scene, &count) in scenes.iter().enumerate() {
-      if Some(scene) != shown {
-        steps.extend(
-          (0..count)
-            .map(|window| Registration::SceneWindow { scene, window }),
-        );
-      }
-    }
-    steps.push_back(Registration::SceneMarks);
-  }
-
-  let shown_card = shown.filter(|_| scenes.is_none());
-  steps.extend(
+  let scene_windows = |left_out: Option<usize>| {
+    scenes
+      .unwrap_or_default()
+      .iter()
+      .enumerate()
+      .filter(move |(scene, _)| Some(*scene) != left_out)
+      .flat_map(|(scene, &count)| {
+        (0..count)
+          .map(move |window| Registration::SceneWindow { scene, window })
+      })
+  };
+  let cards = |left_out: Option<usize>| {
     (0..cards)
-      .filter(|card| Some(*card) != shown_card)
-      .map(Registration::Card),
-  );
+      .filter(move |card| Some(*card) != left_out)
+      .map(Registration::Card)
+  };
+
+  let mut steps = VecDeque::new();
+  match scenes {
+    Some(_) if is_list => {
+      steps.extend(cards(shown));
+      steps.extend(scene_windows(None));
+      steps.push_back(Registration::SceneMarks);
+    }
+    Some(_) => {
+      steps.extend(scene_windows(shown));
+      steps.push_back(Registration::SceneMarks);
+      steps.extend(cards(None));
+    }
+    None => steps.extend(cards(shown)),
+  }
   steps.push_back(Registration::Top);
   steps
 }
@@ -201,7 +215,7 @@ mod tests {
   fn registers_bottom_to_top_but_the_shown_scene() {
     use Registration::{Card, SceneMarks, SceneWindow, Top};
 
-    let steps = registrations(Some(&[1, 2, 1]), 3, Some(1));
+    let steps = registrations(Some(&[1, 2, 1]), 3, Some(1), false);
     assert_eq!(
       steps.into_iter().collect::<Vec<_>>(),
       vec![
@@ -227,16 +241,41 @@ mod tests {
   fn registers_the_cards_but_the_shown_one_without_scenes() {
     use Registration::{Card, Top};
 
-    let steps = registrations(None, 3, Some(1));
+    let steps = registrations(None, 3, Some(1), true);
     assert_eq!(
       steps.into_iter().collect::<Vec<_>>(),
       vec![Card(0), Card(2), Top]
     );
 
-    let all = registrations(None, 2, None);
+    let all = registrations(None, 2, None, true);
     assert_eq!(
       all.into_iter().collect::<Vec<_>>(),
       vec![Card(0), Card(1), Top]
+    );
+  }
+
+  /// A list's scenes lift off its cards, so they go over them, the shown
+  /// one's windows again so they rise over the cards after them.
+  #[test]
+  fn registers_a_lists_scenes_over_its_cards() {
+    use Registration::{Card, SceneMarks, SceneWindow, Top};
+
+    let steps = registrations(Some(&[1, 1]), 2, Some(1), true);
+    assert_eq!(
+      steps.into_iter().collect::<Vec<_>>(),
+      vec![
+        Card(0),
+        SceneWindow {
+          scene: 0,
+          window: 0
+        },
+        SceneWindow {
+          scene: 1,
+          window: 0
+        },
+        SceneMarks,
+        Top,
+      ]
     );
   }
 }

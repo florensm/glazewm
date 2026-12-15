@@ -604,25 +604,30 @@ impl Screen {
   }
 
   /// Registers, on open, only what zooms before the first frame: the
-  /// shown workspace's previews (its scene's windows, or its card in the
-  /// stack). The rest follows from the next frame on, a few steps a frame
-  /// (see `tick`), each fading in as it comes, so neither the first frame
-  /// nor any after waits on a round trip to DWM per thumbnail. Its
-  /// thumbnails then sit under the rest, other scenes' windows included,
-  /// which only meet it sliding in.
+  /// shown workspace's previews (its scene's windows, its card in a list,
+  /// or both, the scene over the card it lifts off). The rest follows from
+  /// the next frame on, a few steps a frame (see `tick`), each fading in
+  /// as it comes, so neither the first frame nor any after waits on a
+  /// round trip to DWM per thumbnail. Its thumbnails then sit under the
+  /// rest, other scenes' windows included, which only meet it sliding in;
+  /// a list's shown scene rises over the cards once they are registered.
   fn register_shown_first(&mut self) {
     let retired = self.retire_thumbnails();
     self.retired.extend(retired);
 
     let (host, shown) = (self.hwnd, self.focus.selected);
-    if self.focus.layout.has_scene() {
+    let layout = self.focus.layout;
+    if layout.is_list() {
+      if let Some(card) = self.cards.get_mut(shown) {
+        register_card(card, host);
+      }
+    }
+    if layout.has_scene() {
       if let Some(scene) = self.scenes.get_mut(shown) {
         for window in &mut scene.windows {
           window.preview.register(host);
         }
       }
-    } else if let Some(card) = self.cards.get_mut(shown) {
-      register_card(card, host);
     }
     self.pending_registration = self.registrations(Some(shown));
     self.registered_for = Some(self.focus.layout);
@@ -639,7 +644,12 @@ impl Screen {
         .map(|scene| scene.windows.len())
         .collect::<Vec<_>>()
     });
-    registrations(scenes.as_deref(), self.cards.len(), shown)
+    registrations(
+      scenes.as_deref(),
+      self.cards.len(),
+      shown,
+      self.focus.layout.is_list(),
+    )
   }
 
   /// Takes pending registration steps in order until `budget` is spent,
@@ -686,10 +696,15 @@ impl Screen {
         else {
           return;
         };
+        // Registered already (a list's shown scene, rising over the
+        // cards), it stays up until the new thumbnails are placed.
+        let mut retired = Vec::new();
+        window.preview.retire(&mut retired);
         window.preview.register(host);
-        if arrive {
+        if arrive && retired.is_empty() {
           window.arrive(arrival_ms);
         }
+        self.retired.extend(retired);
       }
       Registration::SceneMarks => {
         let bordered = self
@@ -841,6 +856,11 @@ impl Screen {
     };
 
     self.retarget_cards(&targets.cards, snap, &pace);
+    if let Some(area) =
+      self.lifted_card().and_then(|index| self.lifted_area(index))
+    {
+      self.scene_area = area;
+    }
 
     self.search_y.aim(targets.search_y, snap);
     self.spotlight_y.aim(targets.spotlight_y, snap);
@@ -1127,10 +1147,11 @@ impl Screen {
   }
 
   /// Pans the stack's selected strip `distance` monitor widths along,
-  /// e.g. for the wheel turned sideways.
+  /// e.g. for the wheel turned sideways; not once its windows lift off it.
   pub(super) fn pan_by(&mut self, distance: f32) {
     let is_still = self.zoom.is_some() || self.frame.is_none();
-    if !self.focus.layout.is_list() || is_still {
+    let layout = self.focus.layout;
+    if !layout.is_list() || layout.has_scene() || is_still {
       return;
     }
 
@@ -1547,21 +1568,21 @@ impl Screen {
   }
 
   /// Where workspace `index` shows its monitor's working area, on its
-  /// card or in the activities' scene: a scrolling workspace's strip
+  /// card in a list or else in the scene: a scrolling workspace's strip
   /// reaches past it. Follows its card if that is still moving.
   fn zoom_rect(&self, index: usize) -> Option<RectF> {
-    if self.focus.layout.has_scene() {
-      let workspace = self.workspaces().get(index)?;
-      let content =
-        scene_content(workspace, self.frame.as_ref()?, self.strip());
-      Some(CardView::fitted(&content, &self.scene_area).map(&self.work))
-    } else {
+    if self.focus.layout.is_list() {
       let card = self.cards.get(index)?;
       Some(
         card
           .placement()
           .map(&card.metrics, &card.view.map(&self.work)),
       )
+    } else {
+      let workspace = self.workspaces().get(index)?;
+      let content =
+        scene_content(workspace, self.frame.as_ref()?, self.strip());
+      Some(CardView::fitted(&content, &self.scene_area).map(&self.work))
     }
   }
 
@@ -1593,8 +1614,11 @@ impl Screen {
   ) {
     // What the open has yet to register, at once: the zoom may land on it.
     self.register_pending(None, false);
+    // In a list the cards hold still, and with them the scene lifted off
+    // one.
     let is_switching =
-      focus.layout.has_scene() && index != self.focus.selected;
+      !focus.layout.is_list() && index != self.focus.selected;
+    let lifted = self.lifted_card();
     self.focus = focus;
     self.picked_card = None;
     self.entrance = None;
@@ -1613,6 +1637,10 @@ impl Screen {
     if self.focus.layout.has_scene() {
       let pace = self.switch_pace();
       self.retarget_scenes(false, &pace);
+    }
+    // Zooming into another card of a list, its windows lift off it now.
+    if self.lifted_card() != lifted {
+      self.refresh_pictures(false);
     }
     self.raise_picked(index);
     self.celebrate_exit(index, zoom.duration());
@@ -1705,6 +1733,33 @@ impl Screen {
       .map(|(zoom, _)| zoom.card)
   }
 
+  /// Card of a list whose windows lift off it into its scene while they
+  /// spread: the selected one, or the one zoomed into on close.
+  pub(super) fn lifted_card(&self) -> Option<usize> {
+    let layout = self.focus.layout;
+    (layout.is_list() && layout.has_scene())
+      .then(|| self.closing_card().unwrap_or(self.focus.selected))
+  }
+
+  /// Where the scene lifted off card `index` spreads its windows: over
+  /// the card's windows where it settles, short of the screen's margins
+  /// that a strip reaches past.
+  fn lifted_area(&self, index: usize) -> Option<RectF> {
+    let card = self.cards.get(index)?;
+    let placement =
+      Placement::new(card.cx.target, card.cy.target, card.scale.target);
+    let tiles = placement.map(&card.metrics, &card.metrics.tile_area());
+    let margin =
+      self.metrics.px(self.focus.layout.layout.clamped_margin());
+    let across = RectF::new(
+      margin,
+      tiles.y,
+      self.metrics.view.0 - 2.0 * margin,
+      tiles.h,
+    );
+    Some(tiles.intersect(&across).unwrap_or(tiles))
+  }
+
   /// Stops the cards and the shown workspace's area where they are now.
   fn hold(&mut self) {
     for card in &mut self.cards {
@@ -1738,6 +1793,7 @@ impl Screen {
         .map(|(entrance, started)| (entrance, self.since(started))),
       view: self.view(),
       zoom_card: self.zoom.map(|(zoom, _)| zoom.card),
+      lifted: self.lifted_card(),
     }
   }
 
@@ -1944,13 +2000,14 @@ impl Screen {
   }
 
   /// Wallpaper the framed panel shows around the scene's windows, in
-  /// physical pixels; none without a scene or a framed backdrop.
+  /// physical pixels; none in a list, where it frames the selected card,
+  /// or without a framed backdrop.
   fn frame_padding(&self) -> f32 {
     self
       .style()
       .filter(|style| {
         style.wallpaper.style == OverviewWallpaperStyle::Framed
-          && self.focus.layout.has_scene()
+          && !self.focus.layout.is_list()
       })
       .map_or(0.0, |style| self.metrics.px(style.wallpaper.padding))
   }
@@ -1961,7 +2018,7 @@ impl Screen {
   fn backdrop_panel(&self, camera: &Camera) -> Option<RectF> {
     let rect = match self.zoom {
       Some((zoom, _)) => self.zoom_rect(zoom.card),
-      None if self.focus.layout.has_scene() => self
+      None if !self.focus.layout.is_list() => self
         .overlays
         .as_ref()
         .map(|overlays| overlays.workspace_rect.value())
@@ -2112,10 +2169,10 @@ impl Screen {
   fn spotlight_rect(&self) -> Option<RectF> {
     let (width, height) = self.spotlight.as_ref()?.size();
     // Over the scene, which a row in a column pushes aside.
-    let middle = if self.focus.layout.has_scene() {
-      self.scene_area.center().0
-    } else {
+    let middle = if self.focus.layout.is_list() {
       self.view().w / 2.0
+    } else {
+      self.scene_area.center().0
     };
     let margin = spotlight_margin(self.metrics.scale_factor);
     (width > 0).then(|| {
@@ -2243,8 +2300,8 @@ impl Screen {
     // Mid-zoom, nothing is where it will settle.
     let (x, y) = self.camera().unapply(x, y);
 
-    if !self.focus.layout.has_scene() {
-      return self.hit_cards(x, y);
+    if self.focus.layout.is_list() {
+      return self.hit_list(x, y);
     }
     let hit = self.hit_cards(x, y);
     if hit.workspace.is_some() {
@@ -2273,6 +2330,29 @@ impl Screen {
     .into_iter()
     .find(|(rect, _)| RectF::from_rect(rect).contains(x, y))
     .map(|(_, control)| control)
+  }
+
+  /// What of a list is under (`x`, `y`), before the camera: the scene
+  /// lifted off the selected card, over every card, or else a card.
+  fn hit_list(&self, x: f32, y: f32) -> Hit {
+    let lifted = self.lifted_card();
+    if lifted.is_some() {
+      let scene = self.hit_scene(x, y, &self.scene_area);
+      if scene.workspace.is_some() {
+        return scene;
+      }
+    }
+
+    let hit = self.hit_cards(x, y);
+    if hit.workspace.is_some() && hit.workspace == lifted {
+      // Its windows show in the scene, not on it.
+      Hit {
+        workspace: hit.workspace,
+        ..Hit::default()
+      }
+    } else {
+      hit
+    }
   }
 
   /// What card is under (`x`, `y`), before the camera, and what window

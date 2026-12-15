@@ -14,8 +14,9 @@ Its layout, look and motion are set in [`overview.yaml`](config/Overview.md).
 You make your own layouts in [`overview.layouts`](config/Overview.md#layouts), each from two
 choices: where the workspaces go (small previews along an edge, hidden, or a `vertical` or
 `horizontal` list of them all at one size) and how the selected one's windows show (`spread` out
-to find one, or `normal`, as laid out). Without any, there is one, `expose`. Three to start from,
-named as the rest of these docs call them:
+to find one, or `normal`, as laid out; in a list, spread windows lift off the selected workspace and
+spread over it). Without any, there is one, `expose`. Three to start from, named as the rest of
+these docs call them:
 
 | Layout | Made of | Shows |
 | --- | --- | --- |
@@ -80,8 +81,9 @@ Digits go to the workspace with that name (`0` is `10`), or by card position whe
 has a numeric name.
 
 A layout with its workspaces on an edge or hidden can have a few keys of its own, spread windows or
-not: letters on each window while `alt` is held, `ctrl` held to enlarge the picked window, and
-letting go of `alt` to pick, as Alt+Tab does (that one in any layout). See
+not, and a list too once its windows spread: letters on each window while `alt` is held, `ctrl`
+held to enlarge the picked window, and letting go of `alt` to pick, as Alt+Tab does (that one in
+any layout). See
 [Windows on their own](config/Overview.md#windows-on-their-own).
 
 ### Your own keybindings
@@ -126,9 +128,8 @@ workspaces, the list of matches shows and the other windows fade.
 
 `F2` opens a panel of the overview's settings beside it: those of the layout it shows, then its
 look, wallpaper, animation and effects. Each change shows at once, on your real windows, so you
-can tune it by eye. Every setting is listed: one that does nothing with the others as they are
-(`zoom` outside a list) is dimmed, and its help says why. Choices that can't go together (a list
-of workspaces with `windows: "spread"`) are skipped.
+can tune it by eye. Every setting is listed, and every one goes with every other: one that does
+nothing with the others as they are (`zoom` outside a list) is dimmed, and its help says why.
 
 | Key | Does |
 | --- | --- |
