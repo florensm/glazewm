@@ -1656,7 +1656,8 @@ pub(crate) fn draw_settings(
   );
 }
 /// Draws the selected setting's help under the settings panel's list,
-/// and the last note or the keys along its bottom.
+/// after why it is inert if it is, and the last note or the keys along
+/// its bottom.
 fn draw_settings_footer(
   surface: &mut Surface,
   focus: &SettingsFocus,
@@ -1666,12 +1667,27 @@ fn draw_settings_footer(
   style: &OverviewStyle,
 ) {
   let settings = &focus.settings;
-  let help = settings
-    .row(focus.selected)
-    .map_or("", |row| row.help.as_str());
+  let selected = settings.row(focus.selected);
+  let inert = selected.and_then(|row| row.inert.as_deref());
+  let help = selected.map_or("", |row| row.help.as_str());
+
+  let mut help_rects = layout.help.as_slice();
+  if let (Some(reason), Some((rect, rest))) =
+    (inert, help_rects.split_first())
+  {
+    draw_text(
+      surface,
+      small_font,
+      reason,
+      rect,
+      style.accent,
+      Align::Left,
+    );
+    help_rects = rest;
+  }
   let lines =
-    wrapped(small_font, help, layout.help.len(), layout.list.width());
-  for (text, rect) in lines.iter().zip(&layout.help) {
+    wrapped(small_font, help, help_rects.len(), layout.list.width());
+  for (text, rect) in lines.iter().zip(help_rects) {
     draw_text(
       surface,
       small_font,
@@ -1703,7 +1719,8 @@ fn draw_settings_footer(
   );
 }
 /// Draws setting `row` of the settings panel into `rect`: its key, a dot
-/// if changed, and its value, between arrows while selected.
+/// if changed, and its value, between arrows while selected; dimmed while
+/// inert.
 fn draw_setting_row(
   surface: &mut Surface,
   (row, is_selected): (&crate::OverviewSettingRow, bool),
@@ -1750,10 +1767,11 @@ fn draw_setting_row(
     before.left - px(8.0),
     rect.bottom,
   );
+  let opacity = if row.inert.is_some() { 0.45 } else { 1.0 };
   let text = if is_selected {
-    style.text
+    fade(style.text, opacity)
   } else {
-    with_alpha(style.text, 0.82)
+    with_alpha(style.text, 0.82 * opacity)
   };
   draw_text(surface, font, &row.label, &label, text, Align::Left);
 
@@ -1781,7 +1799,11 @@ fn draw_setting_row(
       value.bottom,
     );
   }
-  let value_color = if row.is_changed { style.accent } else { text };
+  let value_color = if row.is_changed {
+    fade(style.accent, opacity)
+  } else {
+    text
+  };
   draw_text(
     surface,
     font,

@@ -4985,6 +4985,7 @@ mod tests {
       swatch: None,
       is_changed: false,
       help: String::new(),
+      inert: None,
     };
     Arc::new(OverviewSettings {
       layout: 0,

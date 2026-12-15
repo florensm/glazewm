@@ -73,7 +73,6 @@ impl SettingsSession {
     let layout_rows = LAYOUT
       .iter()
       .zip(0..)
-      .filter(|(setting, _)| (setting.applies)(&named.layout))
       .map(|(setting, index)| {
         row(
           setting,
@@ -94,9 +93,7 @@ impl SettingsSession {
       let rows = GENERAL
         .iter()
         .zip(GENERAL_BASE..)
-        .filter(|(setting, _)| {
-          setting.group == group && (setting.applies)(overview)
-        })
+        .filter(|(setting, _)| setting.group == group)
         .map(|(setting, id)| {
           row(setting, OverviewSettingId(id), overview, saved, open)
         })
@@ -450,6 +447,7 @@ fn row<T: Clone>(
     swatch,
     is_changed: saved.is_some_and(|saved| (setting.get)(saved) != value),
     help: setting.help.to_string(),
+    inert: (setting.inert)(of).map(str::to_string),
   }
 }
 
@@ -1004,7 +1002,7 @@ mod tests {
   }
 
   #[test]
-  fn the_panel_lists_what_applies_and_marks_changes() {
+  fn the_panel_lists_every_setting_and_marks_changes() {
     let mut config = config_of(&[main_file(MAIN)]);
     let expose = 2;
     let mut session = session_on(expose);
@@ -1012,8 +1010,17 @@ mod tests {
     let shown = panel(&session, &config);
     assert_eq!(shown.groups[0].title, "Layout · expose");
     assert_eq!(row_value(&shown, "margin"), ("32 px".to_string(), false));
-    // Only lists zoom.
-    assert!(shown.rows().all(|row| row.label != "zoom"));
+    // Every setting, those doing nothing as things are dimmed, with why.
+    assert_eq!(shown.row_count(), LAYOUT.len() + GENERAL.len());
+    let inert = |shown: &OverviewSettings, label: &str| {
+      shown
+        .rows()
+        .find(|row| row.label == label)
+        .and_then(|row| row.inert.clone())
+    };
+    assert!(inert(&shown, "zoom").is_some_and(|why| why.contains("list")));
+    assert_eq!(inert(&shown, "window_gap"), None);
+    assert!(inert(&shown, "wallpaper.blur").is_some());
     // The accent is the border color's until set.
     assert_eq!(row_value(&shown, "look.colors.accent").0, "border color");
 

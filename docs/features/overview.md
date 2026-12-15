@@ -419,9 +419,11 @@ Three options, all off by default, give the exposé keys of its own:
 the keyboard is on (the left, when its workspaces are along the right),
 listing the
 settings of the layout it shows, then the overview's own: its look,
-wallpaper, animation and effects. Settings that do nothing as the rest
-are set aren't listed: `zoom` only for a list of workspaces, `arrange`
-only for spread windows, `wallpaper.blur` only for `blurred`.
+wallpaper, animation and effects. Every setting is listed, so the list
+doesn't jump as values change; one that does nothing as the rest are set
+(`zoom` outside a list of workspaces, `arrange` without spread windows,
+`wallpaper.blur` when `framed`) is dimmed, and the reason, from its
+catalogue entry's `inert`, shows over its help.
 
 Each change goes to the WM, which sets it on the config the overview is
 drawn from and sends a new frame, so the open overview shows it as it

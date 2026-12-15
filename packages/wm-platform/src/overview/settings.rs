@@ -74,6 +74,10 @@ pub struct OverviewSettingRow {
 
   /// What it does, shown while it is selected.
   pub help: String,
+
+  /// Why it does nothing as the settings are, if it doesn't, e.g. only
+  /// in a list. Drawn dimmed, the reason over its help.
+  pub inert: Option<String>,
 }
 
 /// A setting, as the WM tells them apart. Means nothing to the panel.
@@ -137,8 +141,9 @@ pub(crate) enum SettingsPart {
 const PANEL: (f32, f32, f32, f32, f32, f32, f32) =
   (384.0, 18.0, 30.0, 28.0, 30.0, 17.0, 34.0);
 
-/// Lines of help under the list, and the gap above them.
-const HELP_LINES: (usize, f32) = (2, 10.0);
+/// Lines of help under the list, and the gap above them: room for two
+/// of help under a row's reason to be inert.
+const HELP_LINES: (usize, f32) = (3, 10.0);
 
 /// Width of the value column, as a part of a row, and of each arrow in
 /// it, in logical pixels.
@@ -410,6 +415,7 @@ mod tests {
                 swatch: None,
                 is_changed: false,
                 help: String::new(),
+                inert: None,
               }
             })
             .collect(),

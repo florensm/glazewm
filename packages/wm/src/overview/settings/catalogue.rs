@@ -19,6 +19,9 @@ pub(super) type Get<T> = fn(&T) -> Value;
 /// Writes a setting's value into what has it.
 pub(super) type Set<T> = fn(&mut T, Value) -> anyhow::Result<()>;
 
+/// Why a setting does nothing with what has it as it is, if it doesn't.
+pub(super) type Inert<T> = fn(&T) -> Option<&'static str>;
+
 /// What an unset number shows as, and what it takes then.
 pub(super) type Unset<T> = (&'static str, fn(&T) -> f64);
 
@@ -36,9 +39,9 @@ pub(super) struct Setting<T: 'static> {
   pub get: Get<T>,
   pub set: Set<T>,
 
-  /// Whether it does anything with `T` as it is, e.g. `zoom` only for
-  /// the workspaces in a list. The panel lists only those that do.
-  pub applies: fn(&T) -> bool,
+  /// Why it does nothing with `T` as it is, if it doesn't, e.g. `zoom`
+  /// without the workspaces in a list. The panel dims it and says why.
+  pub inert: Inert<T>,
 }
 
 /// What a setting is about, which the panel lists it under.
@@ -166,7 +169,7 @@ const fn setting<T>(
   group: Group,
   kind: Kind<T>,
   access: (Get<T>, Set<T>),
-  applies: fn(&T) -> bool,
+  inert: Inert<T>,
   help: &'static str,
 ) -> Setting<T> {
   Setting {
@@ -176,7 +179,7 @@ const fn setting<T>(
     kind,
     get: access.0,
     set: access.1,
-    applies,
+    inert,
   }
 }
 
@@ -194,8 +197,8 @@ const fn choice<T>(options: &'static [&'static str]) -> Kind<T> {
   Kind::Choice { options, unset: "" }
 }
 
-fn always<T>(_: &T) -> bool {
-  true
+fn never<T>(_: &T) -> Option<&'static str> {
+  None
 }
 
 /// `#rrggbbaa`, as the config writes colors.
@@ -206,17 +209,31 @@ pub(super) fn hex(color: Color) -> String {
   )
 }
 
-fn on_edge(layout: &OverviewLayout) -> bool {
-  !layout.workspaces.is_list()
-    && layout.workspaces != OverviewWorkspaces::Hidden
+fn needs_edge(layout: &OverviewLayout) -> Option<&'static str> {
+  (layout.workspaces.is_list()
+    || layout.workspaces == OverviewWorkspaces::Hidden)
+    .then_some("Only with the workspaces along an edge.")
 }
 
-fn in_list(layout: &OverviewLayout) -> bool {
-  layout.workspaces.is_list()
+fn needs_list(layout: &OverviewLayout) -> Option<&'static str> {
+  (!layout.workspaces.is_list()).then_some(
+    "Only with the workspaces in a vertical or horizontal list.",
+  )
 }
 
-fn spreads(layout: &OverviewLayout) -> bool {
-  layout.windows == OverviewWindows::Spread && !layout.workspaces.is_list()
+fn needs_spread(layout: &OverviewLayout) -> Option<&'static str> {
+  (layout.windows != OverviewWindows::Spread)
+    .then_some("Only with windows: spread.")
+}
+
+/// Inert unless the selected workspace shows large, as laid out.
+fn needs_normal_scene(layout: &OverviewLayout) -> Option<&'static str> {
+  if layout.workspaces.is_list() {
+    Some("Not in a list, which shows each strip whole.")
+  } else {
+    (layout.windows == OverviewWindows::Spread)
+      .then_some("Only with windows: normal.")
+  }
 }
 
 /// Easings offered for the open, close and search.
@@ -273,7 +290,7 @@ pub(super) static LAYOUT: &[Setting<OverviewLayout>] = &[
       "\"horizontal\"",
     ]),
     field!(workspaces),
-    always,
+    never,
     "Where the workspaces go: previews along an edge, hidden, or a \
      vertical or horizontal list of them all at one size. Lists need \
      windows: normal.",
@@ -283,7 +300,7 @@ pub(super) static LAYOUT: &[Setting<OverviewLayout>] = &[
     Group::Layout,
     choice(&["\"spread\"", "\"normal\""]),
     field!(windows),
-    always,
+    never,
     "spread: side by side at one scale, every tab and minimized window \
      included. normal: as laid out on screen.",
   ),
@@ -292,7 +309,7 @@ pub(super) static LAYOUT: &[Setting<OverviewLayout>] = &[
     Group::Layout,
     number(8.0, 120.0, 4.0, Unit::Pixels),
     field!(margin),
-    always,
+    never,
     "Space kept free along the screen's edges.",
   ),
   setting(
@@ -306,7 +323,7 @@ pub(super) static LAYOUT: &[Setting<OverviewLayout>] = &[
       "\"cascade\"",
     ]),
     field!(open_style),
-    always,
+    never,
     "This layout's own open and close; inherit takes animation.style. \
      cascade is for lists. Close and reopen to see it.",
   ),
@@ -315,7 +332,7 @@ pub(super) static LAYOUT: &[Setting<OverviewLayout>] = &[
     Group::Layout,
     choice(&["\"small\"", "\"large\""]),
     field!(workspace_size),
-    on_edge,
+    needs_edge,
     "Size of the previews along the edge: a slim strip, or large.",
   ),
   setting(
@@ -323,10 +340,7 @@ pub(super) static LAYOUT: &[Setting<OverviewLayout>] = &[
     Group::Layout,
     choice(&["\"visible\"", "\"whole\""]),
     field!(scrolling_strip),
-    |layout| {
-      !layout.workspaces.is_list()
-        && layout.windows == OverviewWindows::Normal
-    },
+    needs_normal_scene,
     "How much of a scrolling workspace shows large: the columns on \
      screen, or the whole strip scaled to fit.",
   ),
@@ -335,7 +349,7 @@ pub(super) static LAYOUT: &[Setting<OverviewLayout>] = &[
     Group::Layout,
     number(0.2, 0.9, 0.05, Unit::None),
     field!(zoom),
-    in_list,
+    needs_list,
     "How large the selected workspace shows, as a part of the screen's \
      width.",
   ),
@@ -344,7 +358,7 @@ pub(super) static LAYOUT: &[Setting<OverviewLayout>] = &[
     Group::Layout,
     number(0.0, 200.0, 4.0, Unit::Pixels),
     field!(workspace_gap),
-    in_list,
+    needs_list,
     "Space between the workspaces in the list.",
   ),
   setting(
@@ -352,7 +366,7 @@ pub(super) static LAYOUT: &[Setting<OverviewLayout>] = &[
     Group::Layout,
     choice(&["\"beside\"", "\"above\"", "\"below\"", "\"hidden\""]),
     field!(workspace_names),
-    in_list,
+    needs_list,
     "Where each workspace's name goes.",
   ),
   setting(
@@ -360,7 +374,7 @@ pub(super) static LAYOUT: &[Setting<OverviewLayout>] = &[
     Group::Layout,
     number(0.2, 1.0, 0.05, Unit::None),
     field!(unselected_opacity),
-    in_list,
+    needs_list,
     "Opacity of the workspaces but the selected one.",
   ),
   setting(
@@ -368,7 +382,7 @@ pub(super) static LAYOUT: &[Setting<OverviewLayout>] = &[
     Group::Layout,
     number(0.7, 1.0, 0.02, Unit::None),
     field!(unselected_scale),
-    in_list,
+    needs_list,
     "Size of the workspaces but the selected one, against it.",
   ),
   setting(
@@ -376,7 +390,7 @@ pub(super) static LAYOUT: &[Setting<OverviewLayout>] = &[
     Group::Layout,
     choice(&["\"cluster\"", "\"grid\"", "\"rows\""]),
     field!(arrange),
-    spreads,
+    needs_spread,
     "cluster: one group, each window about where it sits. grid: even \
      cells in reading order. rows: as GNOME's overview has them.",
   ),
@@ -385,7 +399,7 @@ pub(super) static LAYOUT: &[Setting<OverviewLayout>] = &[
     Group::Layout,
     number(0.0, 96.0, 4.0, Unit::Pixels),
     field!(window_gap),
-    spreads,
+    needs_spread,
     "Least space between the windows.",
   ),
   setting(
@@ -393,7 +407,7 @@ pub(super) static LAYOUT: &[Setting<OverviewLayout>] = &[
     Group::Layout,
     number(0.6, 1.0, 0.02, Unit::None),
     field!(max_size),
-    spreads,
+    needs_spread,
     "Most of the room's width and height the windows take together.",
   ),
   setting(
@@ -402,7 +416,10 @@ pub(super) static LAYOUT: &[Setting<OverviewLayout>] = &[
     number(0.0, 0.6, 0.05, Unit::None),
     field!(grow_small_windows),
     |layout| {
-      spreads(layout) && layout.arrange == OverviewExposeArrange::Cluster
+      needs_spread(layout).or_else(|| {
+        (layout.arrange != OverviewExposeArrange::Cluster)
+          .then_some("Only with arrange: cluster.")
+      })
     },
     "How much the cluster grows small windows against large ones.",
   ),
@@ -412,7 +429,10 @@ pub(super) static LAYOUT: &[Setting<OverviewLayout>] = &[
     number(0.0, 0.7, 0.05, Unit::None),
     field!(rows_below),
     |layout| {
-      spreads(layout) && layout.arrange != OverviewExposeArrange::Rows
+      needs_spread(layout).or_else(|| {
+        (layout.arrange == OverviewExposeArrange::Rows)
+          .then_some("Not with arrange: rows, which always has rows.")
+      })
     },
     "Window scale under which a crowded workspace switches to rows; 0 \
      never does.",
@@ -422,7 +442,7 @@ pub(super) static LAYOUT: &[Setting<OverviewLayout>] = &[
     Group::Layout,
     choice(&["\"hover\"", "\"always\""]),
     field!(window_titles),
-    spreads,
+    needs_spread,
     "Title of the picked window only, or of every window.",
   ),
   setting(
@@ -430,7 +450,7 @@ pub(super) static LAYOUT: &[Setting<OverviewLayout>] = &[
     Group::Layout,
     Kind::Toggle,
     field!(app_icons),
-    spreads,
+    needs_spread,
     "Each window's app icon, large in its middle.",
   ),
   setting(
@@ -438,7 +458,7 @@ pub(super) static LAYOUT: &[Setting<OverviewLayout>] = &[
     Group::Layout,
     choice(&["\"inline\"", "\"shelf\""]),
     field!(minimized_windows),
-    spreads,
+    needs_spread,
     "Minimized windows with the others, or in a row of small previews \
      along the bottom.",
   ),
@@ -447,7 +467,7 @@ pub(super) static LAYOUT: &[Setting<OverviewLayout>] = &[
     Group::Layout,
     choice(&["\"spread\"", "\"dim\"", "\"shelf\""]),
     field!(search_style),
-    spreads,
+    needs_spread,
     "How a search shows: the matches spread out alone, the rest dimmed, \
      or the rest on a shelf. Type a search before opening this panel.",
   ),
@@ -456,7 +476,7 @@ pub(super) static LAYOUT: &[Setting<OverviewLayout>] = &[
     Group::Layout,
     choice(&["\"workspace\"", "\"all\""]),
     field!(search_scope),
-    spreads,
+    needs_spread,
     "Search the selected workspace's windows, or every workspace's on \
      the monitor.",
   ),
@@ -465,7 +485,7 @@ pub(super) static LAYOUT: &[Setting<OverviewLayout>] = &[
     Group::Layout,
     choice(&["\"off\"", "\"alt\""]),
     field!(letter_hints),
-    spreads,
+    needs_spread,
     "alt shows a letter on each window while Alt is held; Alt and the \
      letter picks it.",
   ),
@@ -474,7 +494,7 @@ pub(super) static LAYOUT: &[Setting<OverviewLayout>] = &[
     Group::Layout,
     choice(&["\"none\"", "\"ctrl\""]),
     field!(enlarge_key),
-    spreads,
+    needs_spread,
     "ctrl enlarges the picked window while Ctrl is held.",
   ),
   setting(
@@ -482,7 +502,7 @@ pub(super) static LAYOUT: &[Setting<OverviewLayout>] = &[
     Group::Layout,
     Kind::Toggle,
     field!(pick_on_release),
-    spreads,
+    needs_spread,
     "Letting go of the modifier of the keybinding that opened the \
      overview picks the selected window, as Alt+Tab does.",
   ),
@@ -495,7 +515,7 @@ pub(super) static GENERAL: &[Setting<OverviewConfig>] = &[
     Group::Overview,
     Kind::LayoutName,
     field!(layout),
-    always,
+    never,
     "The layout toggle-overview opens on.",
   ),
   setting(
@@ -503,7 +523,7 @@ pub(super) static GENERAL: &[Setting<OverviewConfig>] = &[
     Group::Overview,
     Kind::Toggle,
     field!(search_hint),
-    always,
+    never,
     "The \"Type to search\" field along the bottom. Typing searches \
      either way.",
   ),
@@ -518,7 +538,7 @@ pub(super) static GENERAL: &[Setting<OverviewConfig>] = &[
       "\"bottom_right\"",
     ]),
     field!(hot_corner.corner),
-    always,
+    never,
     "A monitor corner that opens the overview when the cursor rests in \
      it.",
   ),
@@ -527,7 +547,10 @@ pub(super) static GENERAL: &[Setting<OverviewConfig>] = &[
     Group::Overview,
     number(0.0, 2000.0, 50.0, Unit::Milliseconds),
     field!(hot_corner.delay_ms),
-    |overview| overview.hot_corner.corner != wm_common::HotCorner::None,
+    |overview| {
+      (overview.hot_corner.corner == wm_common::HotCorner::None)
+        .then_some("Only with a hot corner.")
+    },
     "How long the cursor rests in the corner first.",
   ),
   setting(
@@ -535,7 +558,7 @@ pub(super) static GENERAL: &[Setting<OverviewConfig>] = &[
     Group::Look,
     number(0.0, 40.0, 1.0, Unit::Pixels),
     field!(look.corner_radius),
-    always,
+    never,
     "Rounding of the cards and the framed wallpaper's panel; 0 for \
      square.",
   ),
@@ -552,7 +575,7 @@ pub(super) static GENERAL: &[Setting<OverviewConfig>] = &[
       "\"Arial\"",
     ]),
     field!(look.font_family),
-    always,
+    never,
     "Font of the overview's text; Segoe UI where it isn't installed.",
   ),
   setting(
@@ -576,7 +599,7 @@ pub(super) static GENERAL: &[Setting<OverviewConfig>] = &[
       live: Some(Live::Accent),
     },
     field!(look.colors.accent),
-    always,
+    never,
     "Rings and highlights: the focused window's border color, the \
      Windows accent color, or any color.",
   ),
@@ -596,7 +619,7 @@ pub(super) static GENERAL: &[Setting<OverviewConfig>] = &[
       live: None,
     },
     color_field!(look.colors.card),
-    always,
+    never,
     "Workspace cards.",
   ),
   setting(
@@ -614,7 +637,7 @@ pub(super) static GENERAL: &[Setting<OverviewConfig>] = &[
       live: None,
     },
     color_field!(look.colors.surface),
-    always,
+    never,
     "Hovered cards, and windows without a preview.",
   ),
   setting(
@@ -632,7 +655,7 @@ pub(super) static GENERAL: &[Setting<OverviewConfig>] = &[
       live: None,
     },
     color_field!(look.colors.caption),
-    always,
+    never,
     "The strip under a window's title.",
   ),
   setting(
@@ -649,7 +672,7 @@ pub(super) static GENERAL: &[Setting<OverviewConfig>] = &[
       live: None,
     },
     color_field!(look.colors.text),
-    always,
+    never,
     "Text.",
   ),
   setting(
@@ -666,7 +689,7 @@ pub(super) static GENERAL: &[Setting<OverviewConfig>] = &[
       live: None,
     },
     color_field!(look.colors.subtext),
-    always,
+    never,
     "Secondary text, e.g. the search's hit count.",
   ),
   setting(
@@ -684,7 +707,7 @@ pub(super) static GENERAL: &[Setting<OverviewConfig>] = &[
       live: None,
     },
     color_field!(look.colors.search),
-    always,
+    never,
     "What matched, in the search results.",
   ),
   setting(
@@ -692,7 +715,7 @@ pub(super) static GENERAL: &[Setting<OverviewConfig>] = &[
     Group::Look,
     choice(&["\"ring\"", "\"glow\"", "\"none\""]),
     field!(look.window_highlight.style),
-    always,
+    never,
     "What marks the picked window: a ring, a glow fading out from its \
      edge, or only its title.",
   ),
@@ -701,10 +724,7 @@ pub(super) static GENERAL: &[Setting<OverviewConfig>] = &[
     Group::Look,
     number(0.0, 24.0, 1.0, Unit::Pixels),
     field!(look.window_highlight.width),
-    |overview| {
-      overview.look.window_highlight.style
-        != OverviewWindowHighlightStyle::None
-    },
+    needs_highlight,
     "The ring's thickness, or the glow's reach.",
   ),
   setting(
@@ -712,10 +732,7 @@ pub(super) static GENERAL: &[Setting<OverviewConfig>] = &[
     Group::Look,
     number(0.0, 24.0, 1.0, Unit::Pixels),
     field!(look.window_highlight.gap),
-    |overview| {
-      overview.look.window_highlight.style
-        != OverviewWindowHighlightStyle::None
-    },
+    needs_highlight,
     "Space between the window and its ring or glow.",
   ),
   setting(
@@ -723,7 +740,7 @@ pub(super) static GENERAL: &[Setting<OverviewConfig>] = &[
     Group::Wallpaper,
     choice(&["\"framed\"", "\"blurred\""]),
     field!(wallpaper.style),
-    always,
+    never,
     "framed: the desktop shrinks onto a rounded panel of sharp \
      wallpaper. blurred: the wallpaper blurred and tinted over the whole \
      screen.",
@@ -744,7 +761,7 @@ pub(super) static GENERAL: &[Setting<OverviewConfig>] = &[
       live: Some(Live::Frame),
     },
     field!(wallpaper.color),
-    is_framed,
+    needs_framed,
     "Around the framed panel.",
   ),
   setting(
@@ -752,7 +769,7 @@ pub(super) static GENERAL: &[Setting<OverviewConfig>] = &[
     Group::Wallpaper,
     number(0.0, 64.0, 2.0, Unit::Pixels),
     field!(wallpaper.padding),
-    is_framed,
+    needs_framed,
     "Wallpaper showing around the windows on the panel.",
   ),
   setting(
@@ -760,7 +777,7 @@ pub(super) static GENERAL: &[Setting<OverviewConfig>] = &[
     Group::Wallpaper,
     Kind::Toggle,
     field!(wallpaper.shadow),
-    is_framed,
+    needs_framed,
     "Whether the panel casts a shadow.",
   ),
   setting(
@@ -768,7 +785,7 @@ pub(super) static GENERAL: &[Setting<OverviewConfig>] = &[
     Group::Wallpaper,
     number(0.0, 120.0, 5.0, Unit::None),
     field!(wallpaper.blur),
-    |overview| !is_framed(overview),
+    needs_blurred,
     "How blurred the wallpaper is.",
   ),
   setting(
@@ -787,7 +804,7 @@ pub(super) static GENERAL: &[Setting<OverviewConfig>] = &[
       live: None,
     },
     color_field!(wallpaper.tint),
-    |overview| !is_framed(overview),
+    needs_blurred,
     "A color over the blur; its alpha sets how dark.",
   ),
   setting(
@@ -795,7 +812,7 @@ pub(super) static GENERAL: &[Setting<OverviewConfig>] = &[
     Group::Animation,
     choice(&["\"zoom\"", "\"fade\"", "\"none\""]),
     field!(animation.style),
-    always,
+    never,
     "How it opens and closes: zooming out of the workspace on screen, \
      fading, or at once. Close and reopen to see it.",
   ),
@@ -807,7 +824,7 @@ pub(super) static GENERAL: &[Setting<OverviewConfig>] = &[
       unset: "as easing",
     },
     field!(animation.open_easing),
-    always,
+    never,
     "Pace of the open alone; unset opens at easing's.",
   ),
   setting(
@@ -815,7 +832,7 @@ pub(super) static GENERAL: &[Setting<OverviewConfig>] = &[
     Group::Animation,
     choice(EASINGS),
     field!(animation.easing),
-    always,
+    never,
     "Pace of the open and close. A spring ignores the durations below.",
   ),
   setting(
@@ -823,7 +840,7 @@ pub(super) static GENERAL: &[Setting<OverviewConfig>] = &[
     Group::Animation,
     number(0.0, 1000.0, 20.0, Unit::Milliseconds),
     field!(animation.open_ms),
-    always,
+    never,
     "Length of the open, for a curve; 0 is instant.",
   ),
   setting(
@@ -831,7 +848,7 @@ pub(super) static GENERAL: &[Setting<OverviewConfig>] = &[
     Group::Animation,
     number(0.0, 1000.0, 20.0, Unit::Milliseconds),
     field!(animation.close_ms),
-    always,
+    never,
     "Length of the close, for a curve; 0 is instant.",
   ),
   setting(
@@ -839,7 +856,7 @@ pub(super) static GENERAL: &[Setting<OverviewConfig>] = &[
     Group::Animation,
     number(0.0, 0.95, 0.05, Unit::None),
     field!(animation.chrome_from),
-    always,
+    never,
     "How far open the zoom is when names and highlights start to fade \
      in.",
   ),
@@ -848,7 +865,7 @@ pub(super) static GENERAL: &[Setting<OverviewConfig>] = &[
     Group::Animation,
     choice(&["\"slide\"", "\"fade\"", "\"miniature\""]),
     field!(animation.switch),
-    always,
+    never,
     "How the workspace shown large changes, with the workspaces on an \
      edge: sliding in, fading, or flying out of its preview.",
   ),
@@ -857,7 +874,7 @@ pub(super) static GENERAL: &[Setting<OverviewConfig>] = &[
     Group::Animation,
     number(0.0, 1000.0, 20.0, Unit::Milliseconds),
     field!(animation.switch_ms),
-    always,
+    never,
     "About how long cards and windows take to move to a new selection \
      or layout.",
   ),
@@ -866,7 +883,7 @@ pub(super) static GENERAL: &[Setting<OverviewConfig>] = &[
     Group::Animation,
     number(0.0, 600.0, 20.0, Unit::Milliseconds),
     field!(animation.highlight_ms),
-    always,
+    never,
     "How long highlights take to settle on what they mark next.",
   ),
   setting(
@@ -874,7 +891,7 @@ pub(super) static GENERAL: &[Setting<OverviewConfig>] = &[
     Group::Animation,
     number(0.0, 0.8, 0.05, Unit::None),
     field!(animation.bounce),
-    always,
+    never,
     "How far cards and windows overshoot before settling.",
   ),
   setting(
@@ -885,7 +902,7 @@ pub(super) static GENERAL: &[Setting<OverviewConfig>] = &[
       unset: "as a switch",
     },
     field!(animation.search_easing),
-    always,
+    never,
     "Pace of what a search moves as you type; unset moves it as a \
      switch does.",
   ),
@@ -902,7 +919,7 @@ pub(super) static GENERAL: &[Setting<OverviewConfig>] = &[
       })),
     },
     field!(animation.search_ms),
-    always,
+    never,
     "Length of what a search moves; unset takes switch_ms.",
   ),
   setting(
@@ -910,7 +927,7 @@ pub(super) static GENERAL: &[Setting<OverviewConfig>] = &[
     Group::Effects,
     number(0.0, 0.15, 0.01, Unit::None),
     field!(effects.window_lift),
-    always,
+    never,
     "How much the picked window grows.",
   ),
   setting(
@@ -918,7 +935,7 @@ pub(super) static GENERAL: &[Setting<OverviewConfig>] = &[
     Group::Effects,
     number(0.0, 1.0, 0.04, Unit::None),
     field!(effects.dim),
-    always,
+    never,
     "How much other cards dim while one is hovered.",
   ),
   setting(
@@ -926,7 +943,7 @@ pub(super) static GENERAL: &[Setting<OverviewConfig>] = &[
     Group::Effects,
     number(0.0, 200.0, 5.0, Unit::Milliseconds),
     field!(effects.stagger_ms),
-    always,
+    never,
     "Delay between cards popping in as it opens; 0 brings them in as \
      one.",
   ),
@@ -935,7 +952,7 @@ pub(super) static GENERAL: &[Setting<OverviewConfig>] = &[
     Group::Effects,
     Kind::Toggle,
     field!(effects.glow),
-    always,
+    never,
     "Accent glow around the selected workspace.",
   ),
   setting(
@@ -943,7 +960,9 @@ pub(super) static GENERAL: &[Setting<OverviewConfig>] = &[
     Group::Effects,
     Kind::Toggle,
     field!(effects.pulse),
-    |overview| overview.effects.glow,
+    |overview| {
+      (!overview.effects.glow).then_some("Only with effects.glow on.")
+    },
     "The glow slowly breathes; keeps the overview drawing every frame.",
   ),
   setting(
@@ -951,7 +970,7 @@ pub(super) static GENERAL: &[Setting<OverviewConfig>] = &[
     Group::Effects,
     Kind::Toggle,
     field!(effects.ripples),
-    always,
+    never,
     "Rings out of a clicked card or one a window lands on.",
   ),
   setting(
@@ -959,7 +978,7 @@ pub(super) static GENERAL: &[Setting<OverviewConfig>] = &[
     Group::Effects,
     Kind::Toggle,
     field!(effects.jelly),
-    always,
+    never,
     "A card wobbles as a window lands on it.",
   ),
   setting(
@@ -967,7 +986,7 @@ pub(super) static GENERAL: &[Setting<OverviewConfig>] = &[
     Group::Effects,
     number(0.0, 24.0, 1.0, Unit::Pixels),
     field!(effects.lean),
-    always,
+    never,
     "How far a hovered card leans toward the cursor.",
   ),
   setting(
@@ -975,7 +994,7 @@ pub(super) static GENERAL: &[Setting<OverviewConfig>] = &[
     Group::Effects,
     number(0.0, 1.0, 0.1, Unit::None),
     field!(effects.squash),
-    always,
+    never,
     "How much a dragged window stretches with its speed.",
   ),
   setting(
@@ -983,7 +1002,7 @@ pub(super) static GENERAL: &[Setting<OverviewConfig>] = &[
     Group::Effects,
     number(0.0, 8.0, 1.0, Unit::None),
     field!(effects.trail),
-    always,
+    never,
     "Fading outlines trailing a dragged window.",
   ),
   setting(
@@ -991,7 +1010,7 @@ pub(super) static GENERAL: &[Setting<OverviewConfig>] = &[
     Group::Effects,
     choice(PARTICLES),
     field!(effects.drop_particles),
-    always,
+    never,
     "A burst where a dropped window lands.",
   ),
   setting(
@@ -999,7 +1018,7 @@ pub(super) static GENERAL: &[Setting<OverviewConfig>] = &[
     Group::Effects,
     choice(PARTICLES),
     field!(effects.close_particles),
-    always,
+    never,
     "A burst off a window closed in the overview.",
   ),
   setting(
@@ -1007,7 +1026,7 @@ pub(super) static GENERAL: &[Setting<OverviewConfig>] = &[
     Group::Effects,
     choice(PARTICLES),
     field!(effects.open_particles),
-    always,
+    never,
     "A burst off the shown workspace as it opens.",
   ),
   setting(
@@ -1015,11 +1034,23 @@ pub(super) static GENERAL: &[Setting<OverviewConfig>] = &[
     Group::Effects,
     choice(PARTICLES),
     field!(effects.exit_particles),
-    always,
+    never,
     "A burst off the windows zoomed into as it closes.",
   ),
 ];
 
-fn is_framed(overview: &OverviewConfig) -> bool {
-  overview.wallpaper.style == OverviewWallpaperStyle::Framed
+fn needs_highlight(overview: &OverviewConfig) -> Option<&'static str> {
+  (overview.look.window_highlight.style
+    == OverviewWindowHighlightStyle::None)
+    .then_some("Only with a ring or a glow.")
+}
+
+fn needs_framed(overview: &OverviewConfig) -> Option<&'static str> {
+  (overview.wallpaper.style != OverviewWallpaperStyle::Framed)
+    .then_some("Only with wallpaper.style: framed.")
+}
+
+fn needs_blurred(overview: &OverviewConfig) -> Option<&'static str> {
+  (overview.wallpaper.style != OverviewWallpaperStyle::Blurred)
+    .then_some("Only with wallpaper.style: blurred.")
 }

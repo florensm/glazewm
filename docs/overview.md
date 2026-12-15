@@ -124,8 +124,9 @@ instead.
 
 `F2` opens a panel of the overview's settings beside it: those of the layout it shows, then its
 look, wallpaper, animation and effects. Each change shows at once, on your real windows, so you
-can tune it by eye. Only the settings the layout uses are listed, and choices that can't go
-together (a list of workspaces with `windows: "spread"`) are skipped.
+can tune it by eye. Every setting is listed: one that does nothing with the others as they are
+(`zoom` outside a list) is dimmed, and its help says why. Choices that can't go together (a list
+of workspaces with `windows: "spread"`) are skipped.
 
 | Key | Does |
 | --- | --- |
