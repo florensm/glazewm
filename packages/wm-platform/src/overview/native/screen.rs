@@ -841,17 +841,20 @@ impl Screen {
         }
 
         // Over everything else, the search box over the search line,
-        // the settings panel over both, and the sheet over all.
-        for picture in [
-          &mut self.search,
-          &mut self.spotlight,
-          &mut self.settings_panel,
-          &mut self.sheet,
+        // the settings panel over both, and the sheet over all. The panel
+        // only while open: most opens never show it, and it registers
+        // once they do (see `register_settings_panel`).
+        let shows_settings = self.focus.settings.is_some();
+        for (picture, is_shown) in [
+          (&mut self.search, true),
+          (&mut self.spotlight, true),
+          (&mut self.settings_panel, shows_settings),
+          (&mut self.sheet, true),
         ] {
           if picture.is_none() {
             *picture = Picture::new();
           }
-          if let Some(picture) = picture {
+          if let Some(picture) = picture.as_mut().filter(|_| is_shown) {
             picture.register(host);
           }
         }
@@ -1557,6 +1560,43 @@ impl Screen {
     });
     self.settings_first = layout.first;
     self.settings_drawn = Some((focus, layout));
+    self.register_settings_panel();
+  }
+
+  /// Registers the settings panel, unless it is already, over everything
+  /// but what `Registration::Top` puts over it: the sheet and the raised
+  /// window, which register again over it. Left out until first shown,
+  /// and to `Registration::Top` while that is still to come.
+  fn register_settings_panel(&mut self) {
+    let host = self.hwnd;
+    let is_pending = !self.pending_registration.is_empty();
+    let Some(panel) = self
+      .settings_panel
+      .as_mut()
+      .filter(|panel| !is_pending && !panel.is_registered())
+    else {
+      return;
+    };
+    panel.register(host);
+
+    // What's replaced stays up until its replacement is placed.
+    let mut retired = Vec::new();
+    if let Some(sheet) =
+      self.sheet.as_mut().filter(|sheet| sheet.is_registered())
+    {
+      sheet.retire(&mut retired);
+      sheet.register(host);
+    }
+    if let Some(window) = self
+      .raised_window()
+      .filter(|window| window.preview.is_registered())
+    {
+      window.preview.retire(&mut retired);
+      window.preview.register(host);
+    }
+    self.retired.extend(retired);
+    self.registration = NEXT_REGISTRATION.fetch_add(1, Ordering::Relaxed);
+    self.is_dirty = true;
   }
 
   /// Redraws the shortcut sheet if what it lists changed, or when
