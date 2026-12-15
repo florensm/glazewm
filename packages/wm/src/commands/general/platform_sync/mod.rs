@@ -960,24 +960,10 @@ fn preposition_cloaked(
     return;
   }
 
-  // Maximized or restored under its cloak, e.g. toggled in or out of
-  // fullscreen, so the app has redrawn at its show state's size by the
-  // time it lands, and its landing resizes nothing. At the landing, a
-  // maximize resized it to the work area and back as it was uncloaked.
-  // Both are posted, so the move below follows the maximize.
-  let change = show_change(window);
-  if change == ShowChange::Restore && window.native().is_maximized() {
-    if let Err(err) = window.native().restore(Some(target_rect)) {
-      tracing::warn!("Failed to restore {window} under its peek: {err}");
-    }
-    return;
-  }
-  if change == ShowChange::Maximize {
-    if let Err(err) = window.native().maximize() {
-      tracing::warn!("Failed to maximize {window} under its peek: {err}");
-    }
-  }
-
+  // Its show state is left for the landing: maximizing or restoring
+  // activates the window, cloaked or not, putting it over the surface its
+  // peek is raised on, and focus sync then stacks its neighbours just
+  // under it, over the peek too. Moved as below, it keeps its place.
   let swp_flags = SWP_NOZORDER
     | SWP_FRAMECHANGED
     | SWP_NOACTIVATE
@@ -2809,8 +2795,7 @@ fn reposition_window(
         window.native().maximize()?;
         window.native().set_window_pos(z_order, rect, swp_flags)?;
       }
-      // Maximized already, e.g. as its peek took over (see
-      // `preposition_cloaked`), but not where it lands.
+      // Maximized already, but not where it lands.
       WindowState::Fullscreen(fullscreen)
         if fullscreen.maximized
           && !already_at_rect
