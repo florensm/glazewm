@@ -145,6 +145,10 @@ impl Picture {
     retired.extend(self.thumbnail.take());
   }
 
+  pub fn is_registered(&self) -> bool {
+    self.thumbnail.is_some()
+  }
+
   pub fn hide(&mut self) {
     if let Some(thumbnail) = &mut self.thumbnail {
       thumbnail.hide();
@@ -413,6 +417,20 @@ impl Preview {
       self.opacity * openness
     } else {
       self.opacity
+    }
+  }
+
+  /// Whether it and all its overlays have a thumbnail.
+  pub fn is_registered(&self) -> bool {
+    match &self.placeholder {
+      Some(placeholder) => placeholder.picture.is_registered(),
+      None => {
+        self.thumbnail.is_some()
+          && self
+            .overlays
+            .iter()
+            .all(|overlay| overlay.thumbnail.is_some())
+      }
     }
   }
 
