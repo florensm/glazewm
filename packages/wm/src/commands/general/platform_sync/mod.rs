@@ -199,9 +199,10 @@ pub fn platform_sync(
     repositioned.into_iter().chain(z_order_touched),
   );
 
-  // Last of what restacks windows in the pass: a close or minimize stays
-  // over the neighbours handed back while it plays (proposal 6).
-  crate::animation::peek_view::keep_leaving_above(state);
+  // Last of what restacks windows in the pass: a close, minimize or
+  // fullscreen toggle stays over its neighbours while it plays (proposal
+  // 6).
+  crate::animation::peek_view::keep_over_neighbours(state);
 
   let restack = if state.pending_sync.needs_tab_bar_update() {
     crate::tab_bars::Restack::All

@@ -42,7 +42,7 @@ pub(super) use stretch::note_fill_inputs;
 use stretch::{
   is_same_size, resizes_at_start, restretched, sampled_size, Stretch,
 };
-pub use surfaces::keep_leaving_above;
+pub use surfaces::keep_over_neighbours;
 pub(crate) use surfaces::surface_clips;
 use surfaces::{
   keeps_rest_hosted, lanes_meet, rank, rests, Lane, Level, Stacking,
@@ -186,6 +186,10 @@ pub(super) struct Entry {
   /// has been composited, held, so its cloak needs no flush (see
   /// [`PeekView::needs_flush`]).
   ready_mark: Option<u64>,
+  /// Whether its surface is kept over its neighbours' real windows while
+  /// it moves, as a fullscreen toggle's is (see
+  /// [`keep_over_neighbours`]).
+  over_neighbours: bool,
 }
 
 /// A second pinned peek of a tile moving onto another monitor, cut at the
@@ -856,6 +860,14 @@ impl PeekView {
             entry.peek.stacking().map(|(_, last)| last),
           )
       })
+  }
+
+  /// Keeps `id`'s moving peek over its neighbours' real windows until it
+  /// lands (see [`keep_over_neighbours`]).
+  pub(super) fn hold_over_neighbours(&mut self, id: &Uuid) {
+    if let Some(entry) = self.entries.get_mut(id) {
+      entry.over_neighbours = true;
+    }
   }
 
   /// Holds `id`'s peek where a grab draws it, never landing, or lets go
@@ -1839,6 +1851,7 @@ impl PeekView {
       entry.role = role;
       entry.transit = None;
       entry.hold = Hold::Free;
+      entry.over_neighbours = false;
       entry.stretch = restretched(
         entry.stretch.take(),
         resizes,
@@ -2476,6 +2489,7 @@ fn entry_on(
     trail: None,
     tenancy: None,
     ready_mark: None,
+    over_neighbours: false,
   };
 
   (entry, covers_shown_window)
