@@ -170,7 +170,7 @@ const Builder = (() => {
         { key: 'threshold_px', kind: 'num', min: 0, max: 100, step: 1, def: 10, np: true },
         { key: 'style', kind: 'enum', options: ['fill', 'stretch'], def: 'fill', np: true },
       ]),
-      animation('window_fullscreen', 'Fullscreen', { duration_ms: 220, easing: 'cubic_bezier(0.16, 1.0, 0.3, 1.0)' }, [
+      animation('window_fullscreen', 'Fullscreen', { duration_ms: 250, easing: 'cubic_bezier(0.2, 0.0, 0.0, 1.0)' }, [
         { key: 'style', kind: 'enum', options: ['fill', 'stretch'], def: 'stretch', np: true },
       ]),
       animation('window_open', 'Opening', { duration_ms: 250, easing: 'cubic_bezier(0.05, 0.9, 0.1, 1.05)' }, [

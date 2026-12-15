@@ -33,8 +33,10 @@ animations:
   # windows it covers stay where they are meanwhile.
   window_fullscreen:
     enabled: true
-    duration_ms: 220
-    easing: "cubic_bezier(0.16, 1.0, 0.3, 1.0)"
+    duration_ms: 250
+    # Eases in a little: an ease-out this large covers most of the monitor
+    # in its first frame or two, which reads as a jump.
+    easing: "cubic_bezier(0.2, 0.0, 0.0, 1.0)"
     # Same as `window_resize`'s; 'fill' paints most of the monitor in the
     # window's edge color until the app has redrawn at its new size.
     style: "stretch"

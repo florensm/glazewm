@@ -8,9 +8,9 @@ use wm_platform::{Color, Rect};
 use super::{Hold, PeekResize};
 use crate::{traits::WindowGetters, wm_state::WmState};
 
-/// How long a stretched window takes to ease back to the scale of its
-/// rect over its target once it has grown (see [`Stretch`]): a few frames,
-/// short of `window_resize`'s 150 ms.
+/// How long a stretched window takes at least to ease back to the scale
+/// of its rect over its target once it has grown (see [`Stretch`]): a few
+/// frames, short of `window_resize`'s 150 ms.
 const STRETCH_SETTLE: Duration = Duration::from_millis(80);
 
 /// Whether a window going from `from` to `target`, drawn filled, is sent
@@ -31,8 +31,10 @@ pub(super) fn resizes_at_start(from: &Rect, target: &Rect) -> bool {
 /// arrives, times a cover of 1 or more (see
 /// `WindowPeek::place_stretched`): what it takes a window yet to grow to
 /// reach across the rect. Once it has grown, the cover eases back to 1
-/// over [`STRETCH_SETTLE`] rather than stepping, which shows as a zoom at
-/// landing.
+/// rather than stepping, over what is left of the motion or
+/// [`STRETCH_SETTLE`], whichever is longer (see [`Settle`]). Over a fixed
+/// time alone, an app redrawn early zoomed out ahead of the motion, and
+/// one redrawn late zoomed out after it had come to rest.
 #[derive(Clone, Debug)]
 pub(super) struct Stretch {
   /// The real window's rect, as last read.
@@ -43,8 +45,8 @@ pub(super) struct Stretch {
   pub(super) reached: bool,
   /// The cover it was last drawn with, per axis.
   pub(super) cover: (f32, f32),
-  /// When its cover began to ease back to 1, and from what.
-  settle: Option<(Instant, (f32, f32))>,
+  /// How its cover eases back to 1, once it began to.
+  settle: Option<Settle>,
   /// Whether it is drawn filled rather than scaled (see [`PeekResize`]).
   pub(super) filled: bool,
   /// Whether, filled, its window is sent its new size only as it lands
@@ -56,6 +58,37 @@ pub(super) struct Stretch {
   /// The smallest size, per axis, the window was sent by a grab and may
   /// not have reported yet (see `WindowPlacer::unlanded`).
   pub(super) in_flight: Option<(i32, i32)>,
+}
+
+/// A stretched window's cover easing back to 1 (see [`Stretch`]).
+#[derive(Clone, Debug)]
+struct Settle {
+  /// When it began to.
+  since: Instant,
+  /// The cover it began from, per axis.
+  from: (f32, f32),
+  /// The size it was drawn at as it began to, and the target's, per
+  /// axis: what is left of that way paces it. `None` for one retargeted,
+  /// which eases over [`STRETCH_SETTLE`] alone.
+  span: Option<((i32, i32), (i32, i32))>,
+}
+
+impl Settle {
+  /// The cover, per axis, at `now` with the window drawn at `rect`.
+  fn cover_at(&self, now: Instant, rect: &Rect) -> (f32, f32) {
+    let time = time_left(now.saturating_duration_since(self.since));
+    let way = self.span.map_or((0.0, 0.0), |(start, target)| {
+      (
+        way_left(start.0, target.0, rect.width()),
+        way_left(start.1, target.1, rect.height()),
+      )
+    });
+
+    (
+      1.0 + (self.from.0 - 1.0) * time.max(way.0),
+      1.0 + (self.from.1 - 1.0) * time.max(way.1),
+    )
+  }
 }
 
 impl Stretch {
@@ -88,9 +121,14 @@ impl Stretch {
     }
   }
 
-  /// Notes at `now` whether the window has reached the size of `target`,
-  /// from when its cover settles.
-  pub(super) fn note_target(&mut self, target: &Rect, now: Instant) {
+  /// Notes at `now`, drawn at `rect`, whether the window has reached the
+  /// size of `target`, from when its cover settles.
+  pub(super) fn note_target(
+    &mut self,
+    target: &Rect,
+    rect: &Rect,
+    now: Instant,
+  ) {
     if !self.reached
       && self
         .actual
@@ -98,7 +136,14 @@ impl Stretch {
         .is_some_and(|actual| is_same_size(actual, target))
     {
       self.reached = true;
-      self.settle = Some((now, self.cover));
+      self.settle = Some(Settle {
+        since: now,
+        from: self.cover,
+        span: Some((
+          (rect.width(), rect.height()),
+          (target.width(), target.height()),
+        )),
+      });
     }
   }
 
@@ -116,37 +161,53 @@ impl Stretch {
     let cover = self.cover;
 
     self.reached = false;
-    self.settle = Some((
-      now,
-      (
+    self.settle = Some(Settle {
+      since: now,
+      from: (
         kept(cover.0, from.width(), target.width()),
         kept(cover.1, from.height(), target.height()),
       ),
-    ));
+      span: None,
+    });
   }
 
-  /// The least cover it is drawn with at `now`.
-  pub(super) fn cover_at(&self, now: Instant) -> (f32, f32) {
-    self.settle.map_or((1.0, 1.0), |(since, from)| {
-      let elapsed = now.saturating_duration_since(since);
-      (settling(from.0, elapsed), settling(from.1, elapsed))
-    })
+  /// The least cover it is drawn with at `now`, drawn at `rect`.
+  pub(super) fn cover_at(&self, now: Instant, rect: &Rect) -> (f32, f32) {
+    self
+      .settle
+      .as_ref()
+      .map_or((1.0, 1.0), |settle| settle.cover_at(now, rect))
   }
 
-  /// Whether its scale has come to rest at `now`, so it can land. One
-  /// short of its target isn't waited for.
-  pub(super) fn is_settled(&self, now: Instant) -> bool {
-    !self.reached || self.cover_at(now) == (1.0, 1.0)
+  /// Whether its scale has come to rest at `now`, drawn at `rect`, so it
+  /// can land. One short of its target isn't waited for.
+  pub(super) fn is_settled(&self, now: Instant, rect: &Rect) -> bool {
+    !self.reached || self.cover_at(now, rect) == (1.0, 1.0)
   }
 }
 
-/// A cover easing from `from` back to 1, `elapsed` after it began to:
-/// fast at first, 1 from [`STRETCH_SETTLE`] on.
-fn settling(from: f32, elapsed: Duration) -> f32 {
+/// What is left of a cover easing back to 1, `elapsed` after it began to,
+/// by time alone: fast at first, 0 from [`STRETCH_SETTLE`] on.
+fn time_left(elapsed: Duration) -> f32 {
   let left =
     1.0 - (elapsed.as_secs_f32() / STRETCH_SETTLE.as_secs_f32()).min(1.0);
 
-  1.0 + (from - 1.0) * left * left
+  left * left
+}
+
+/// What is left, along one axis, of the way from the length `start` a
+/// window was drawn at as its cover began to settle to its `target`, drawn
+/// `drawn` long: 1 where it began, 0 once there (or past it,
+/// overshooting). The motion's own easing then paces the cover, so it ends
+/// with it.
+#[allow(clippy::cast_precision_loss)]
+fn way_left(start: i32, target: i32, drawn: i32) -> f32 {
+  let way = target - start;
+  if way == 0 {
+    return 0.0;
+  }
+
+  ((target - drawn) as f32 / way as f32).clamp(0.0, 1.0)
 }
 
 /// The size of a window, drawn filled at `rect`, that is sure to be drawn
@@ -243,21 +304,59 @@ mod tests {
   use wm_platform::Rect;
 
   use super::{
-    resizes_at_start, restretched, sampled_size, settling, Stretch,
-    STRETCH_SETTLE,
+    resizes_at_start, restretched, sampled_size, time_left, way_left,
+    Stretch, STRETCH_SETTLE,
   };
   use crate::animation::peek_view::{tests::tile, PeekResize};
 
-  /// A cover eases back to 1 without a step: all there as it begins,
-  /// most of the way early, exactly 1 from the settle time on.
+  /// By time, a cover eases back without a step: all there as it begins,
+  /// most of the way early, none of it from the settle time on.
   #[test]
   fn a_cover_settles_to_one_without_a_step() {
-    assert_eq!(settling(1.5, Duration::ZERO), 1.5);
-    let half = settling(1.5, STRETCH_SETTLE / 2);
-    assert!(half > 1.0 && half < 1.25, "{half}");
-    assert_eq!(settling(1.5, STRETCH_SETTLE), 1.0);
-    assert_eq!(settling(1.5, STRETCH_SETTLE * 3), 1.0);
-    assert_eq!(settling(1.0, Duration::ZERO), 1.0);
+    assert_eq!(time_left(Duration::ZERO), 1.0);
+    let half = time_left(STRETCH_SETTLE / 2);
+    assert!(half > 0.0 && half < 0.5, "{half}");
+    assert_eq!(time_left(STRETCH_SETTLE), 0.0);
+    assert_eq!(time_left(STRETCH_SETTLE * 3), 0.0);
+  }
+
+  /// By the way left to its target, growing or shrinking: all of it where
+  /// it began, none once there or past it, and none on an axis that
+  /// doesn't change.
+  #[test]
+  fn a_cover_settles_with_the_way_left() {
+    assert_eq!(way_left(1000, 2000, 1000), 1.0);
+    assert_eq!(way_left(1000, 2000, 1750), 0.25);
+    assert_eq!(way_left(1000, 2000, 2000), 0.0);
+    assert_eq!(way_left(1000, 2000, 2010), 0.0);
+    assert_eq!(way_left(2000, 1000, 1500), 0.5);
+    assert_eq!(way_left(600, 600, 600), 0.0);
+  }
+
+  /// Reached early, a cover settles with the motion rather than ahead of
+  /// it, and is 1 as the window is drawn at its target.
+  #[test]
+  fn a_stretch_reached_early_settles_with_its_motion() {
+    let t0 = Instant::now();
+    let target = Rect::from_xy(0, 0, 2000, 600);
+    let mut stretch = Stretch::at(
+      Some(Rect::from_xy(0, 0, 2000, 600)),
+      PeekResize::Stretch,
+      false,
+    );
+    stretch.cover = (2.0, 1.0);
+    stretch.note_target(&target, &Rect::from_xy(0, 0, 1000, 600), t0);
+
+    // Past the settle time, half the way left: half the cover left.
+    let later = t0 + STRETCH_SETTLE * 2;
+    let halfway = Rect::from_xy(0, 0, 1500, 600);
+    assert_eq!(stretch.cover_at(later, &halfway), (1.5, 1.0));
+    assert!(!stretch.is_settled(later, &halfway));
+    assert_eq!(stretch.cover_at(later, &target), (1.0, 1.0));
+    assert!(stretch.is_settled(later, &target));
+
+    // Early on, by time where that is slower.
+    assert_eq!(stretch.cover_at(t0, &target), (2.0, 1.0));
   }
 
   /// A window seen at its target's size settles from the cover it was
@@ -271,22 +370,22 @@ mod tests {
       Stretch::at(Some(tile()), PeekResize::Stretch, false);
     stretch.cover = (1.5, 1.0);
 
-    stretch.note_target(&target, t0);
-    assert!(!stretch.reached && stretch.is_settled(t0));
-    assert_eq!(stretch.cover_at(t0), (1.0, 1.0));
+    stretch.note_target(&target, &target, t0);
+    assert!(!stretch.reached && stretch.is_settled(t0, &target));
+    assert_eq!(stretch.cover_at(t0, &target), (1.0, 1.0));
 
     // Reached wherever it is: only its size counts.
     stretch.actual = Some(Rect::from_xy(500, 50, 1200, 600));
-    stretch.note_target(&target, t0);
+    stretch.note_target(&target, &target, t0);
     assert!(stretch.reached);
-    assert_eq!(stretch.cover_at(t0), (1.5, 1.0));
-    assert!(!stretch.is_settled(t0));
+    assert_eq!(stretch.cover_at(t0, &target), (1.5, 1.0));
+    assert!(!stretch.is_settled(t0, &target));
 
     // Noted again later, it doesn't start over.
     let later = t0 + STRETCH_SETTLE;
-    stretch.note_target(&target, later);
-    assert_eq!(stretch.cover_at(later), (1.0, 1.0));
-    assert!(stretch.is_settled(later));
+    stretch.note_target(&target, &target, later);
+    assert_eq!(stretch.cover_at(later, &target), (1.0, 1.0));
+    assert!(stretch.is_settled(later, &target));
   }
 
   /// A stretch kept as its window moves on keeps its last read. Headed
@@ -299,7 +398,7 @@ mod tests {
     let read = || {
       let mut stretch =
         Stretch::at(Some(old.clone()), PeekResize::Stretch, false);
-      stretch.note_target(&old, t0);
+      stretch.note_target(&old, &old, t0);
       stretch
     };
     let unread = || -> Option<Rect> { panic!("read again") };
@@ -328,7 +427,7 @@ mod tests {
     assert!(resized.is_some_and(|kept| {
       !kept.reached
         && kept.actual == Some(old.clone())
-        && kept.cover_at(t0) == (1.2, 1.0)
+        && kept.cover_at(t0, &wider) == (1.2, 1.0)
     }));
 
     assert!(restretched(
@@ -356,7 +455,7 @@ mod tests {
         && !fresh.reached
         && fresh.filled
         && fresh.deferred
-        && fresh.cover_at(t0) == (1.0, 1.0)
+        && fresh.cover_at(t0, &wider) == (1.0, 1.0)
     }));
   }
 
