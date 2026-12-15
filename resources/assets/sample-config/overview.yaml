@@ -12,28 +12,14 @@ overview:
   # selected one's windows show; everything else is optional. Add as many
   # as you like. Every setting is in docs/config/Overview.md.
   layouts:
-    # The selected workspace as laid out, under a row of every workspace.
-    activities:
+    # The windows gathered in the middle, every stack tab and minimized
+    # window included, under a slim strip of every workspace.
+    expose:
       # 'top', 'bottom', 'left' or 'right': small previews along that
       # edge. 'hidden': none. 'vertical' or 'horizontal': every
       # workspace the same size, scrolled through.
       workspaces: "top"
-      # 'normal' (as on screen) or 'spread' (side by side, to find one).
-      windows: "normal"
-      margin: 48
-
-    # Every workspace the same size, top to bottom.
-    stack:
-      workspaces: "vertical"
-      windows: "normal"
-      # Size of the selected workspace, as a part of the screen's width.
-      zoom: 0.5
-      margin: 48
-
-    # The windows gathered in the middle, every stack tab and minimized
-    # window included, under a slim strip of every workspace.
-    expose:
-      workspaces: "top"
+      # 'spread' (side by side, to find one) or 'normal' (as on screen).
       windows: "spread"
       # 'small' or 'large' previews.
       workspace_size: "small"
@@ -43,6 +29,13 @@ overview:
       max_size: 0.94
       margin: 32
       window_gap: 24
+
+    # Another one, e.g. every workspace the same size, top to bottom, its
+    # size a part of the screen's width:
+    # stack:
+    #   workspaces: "vertical"
+    #   windows: "normal"
+    #   zoom: 0.5
 
   # Opening the overview by resting the cursor in a corner: 'top_left',
   # 'top_right', 'bottom_left' or 'bottom_right', after `delay_ms`.

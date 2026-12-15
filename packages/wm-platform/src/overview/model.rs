@@ -814,21 +814,28 @@ pub struct OverviewNamedLayout {
 }
 
 impl OverviewNamedLayout {
-  /// The layouts without any in the config: the activities, the stack and
-  /// the exposé, in that order.
+  /// The layouts without any in the config: the exposé alone.
   #[must_use]
   pub fn defaults() -> Vec<Self> {
-    [
-      ("activities", OverviewLayout::activities()),
-      ("stack", OverviewLayout::stack()),
-      ("expose", OverviewLayout::expose()),
+    vec![Self::new("expose", OverviewLayout::expose())]
+  }
+
+  /// The activities, the stack and the exposé, in that order: every
+  /// preset, for tests that go through layouts.
+  #[cfg(test)]
+  pub(crate) fn presets() -> Vec<Self> {
+    vec![
+      Self::new("activities", OverviewLayout::activities()),
+      Self::new("stack", OverviewLayout::stack()),
+      Self::new("expose", OverviewLayout::expose()),
     ]
-    .into_iter()
-    .map(|(name, layout)| Self {
+  }
+
+  fn new(name: &str, layout: OverviewLayout) -> Self {
+    Self {
       name: name.to_string(),
       layout,
-    })
-    .collect()
+    }
   }
 }
 
@@ -1262,25 +1269,25 @@ impl OverviewLayoutMode {
     )
   }
 
-  /// The default activities, as `OverviewNamedLayout::defaults` has it.
+  /// The activities, as `OverviewNamedLayout::presets` has it.
   #[cfg(test)]
   pub(crate) fn activities() -> Self {
     Self::new(0, OverviewLayout::activities())
   }
 
-  /// The default stack.
+  /// The preset stack.
   #[cfg(test)]
   pub(crate) fn stack() -> Self {
     Self::new(1, OverviewLayout::stack())
   }
 
-  /// The default exposé.
+  /// The preset exposé.
   #[cfg(test)]
   pub(crate) fn expose() -> Self {
     Self::new(2, OverviewLayout::expose())
   }
 
-  /// Every default layout, in the order `Tab` goes through them.
+  /// Every preset, in the order `Tab` goes through them.
   #[cfg(test)]
   pub(crate) fn all() -> [Self; 3] {
     [Self::activities(), Self::stack(), Self::expose()]

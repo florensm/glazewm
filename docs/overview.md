@@ -14,15 +14,16 @@ Its layout, look and motion are set in [`overview.yaml`](config/Overview.md).
 You make your own layouts in [`overview.layouts`](config/Overview.md#layouts), each from two
 choices: where the workspaces go (small previews along an edge, hidden, or a `vertical` or
 `horizontal` list of them all at one size) and how the selected one's windows show (`spread` out
-to find one, or `normal`, as laid out). Without any, there are three:
+to find one, or `normal`, as laid out). Without any, there is one, `expose`. Three to start from,
+named as the rest of these docs call them:
 
-| Layout | Shows |
-| --- | --- |
-| `expose` (default) | The shown workspace's windows gathered in the middle, every stack tab and minimized window included, under a row of workspace miniatures. |
-| `activities` | The shown workspace large, as laid out, under the row of miniatures. |
-| `stack` | Every workspace at the same size, top to bottom, the selected one in the middle. |
+| Layout | Made of | Shows |
+| --- | --- | --- |
+| `expose` (default) | `top`, `spread` | The shown workspace's windows gathered in the middle, every stack tab and minimized window included, under a row of workspace miniatures. |
+| `activities` | `top`, `normal` | The shown workspace large, as laid out, under the row of miniatures. |
+| `stack` | `vertical`, `normal` | Every workspace at the same size, top to bottom, the selected one in the middle. |
 
-`Tab` goes through them while it's open. `toggle-overview --layout <name>` opens on a given
+`Tab` goes through your layouts while it's open. `toggle-overview --layout <name>` opens on a given
 layout; while open, it switches to it, or closes the overview if it already shows it.
 
 After the last workspace, a **+** stands for a new one: the workspace `move --next-empty-workspace`

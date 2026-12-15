@@ -60,8 +60,8 @@ New in this fork:
 
 - **Animations** for moves, resizes, opens, closes, fullscreen, minimize and workspace switches,
   with bezier and spring easings. [Config](docs/config/Animations.md)
-- **Overview** (`alt+w`): every workspace's windows, live, in three layouts. Search, drag between
-  workspaces, your own keybindings, hot corner. [Guide](docs/overview.md) •
+- **Overview** (`alt+w`): every workspace's windows, live, in layouts you make. Search, drag
+  between workspaces, your own keybindings, hot corner, settings you change live (`F2`). [Guide](docs/overview.md) •
   [Config](docs/config/Overview.md)
 - **Layouts**: `split`, `dwindle` and `scrolling` (columns on a strip that scrolls sideways),
   per workspace.

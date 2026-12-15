@@ -2771,7 +2771,7 @@ mod tests {
       layout,
       6.0,
     );
-    state.layouts = OverviewNamedLayout::defaults();
+    state.layouts = OverviewNamedLayout::presets();
     state
   }
 

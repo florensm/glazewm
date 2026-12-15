@@ -1173,7 +1173,7 @@ mod tests {
     );
     std::fs::write(
       &overview_file,
-      after.replace("margin: 48", "margin: 40"),
+      after.replace("window_gap: 24", "window_gap: 20"),
     )
     .expect("a write");
     session.act(OverviewSettingsAction::Save, &mut config);

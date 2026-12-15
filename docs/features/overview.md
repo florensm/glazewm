@@ -47,9 +47,10 @@ In code a layout is an `OverviewLayout`; the overview shows one as an
 `OverviewLayoutMode` (its index among the layouts, for `Tab`, and its
 settings). What used to branch on the three layouts now asks
 `has_scene()`, `is_list()` and `spreads_windows()`. Without any in the
-config there are three, described below by what they are made of:
-`activities` (top row, `normal`), `stack` (`vertical` list) and `expose`
-(top row, `spread`).
+config there is one, `expose` (top row, `spread`). Below, three layouts
+are described by name, by what they are made of: `activities` (top row,
+`normal`), `stack` (`vertical` list) and `expose`. Tests build the three
+from `OverviewNamedLayout::presets`.
 
 Each layout is best at one job. Exposé, the default, spreads the
 windows out as large as they go, to find one. Activities shows the

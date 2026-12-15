@@ -3238,7 +3238,7 @@ mod tests {
   }
 
   #[test]
-  fn overview_layouts_default_to_the_three_built_in_ones() {
+  fn overview_layouts_default_to_the_expose_alone() {
     let config = OverviewConfig::default();
     let names = config
       .layouts
@@ -3247,13 +3247,9 @@ mod tests {
       .map(|named| named.name.as_str())
       .collect::<Vec<_>>();
 
-    assert_eq!(names, ["activities", "stack", "expose"]);
-    assert_eq!(config.layout_mode(None).map(|mode| mode.index), Some(2));
-    assert_eq!(
-      config.layout_mode(Some("stack")).map(|mode| mode.index),
-      Some(1)
-    );
-    assert!(config.layout_mode(Some("nope")).is_none());
+    assert_eq!(names, ["expose"]);
+    assert_eq!(config.layout_mode(None).map(|mode| mode.index), Some(0));
+    assert!(config.layout_mode(Some("stack")).is_none());
     assert_eq!(config.problem(), None);
   }
 

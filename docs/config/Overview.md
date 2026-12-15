@@ -33,9 +33,9 @@ overview:
       zoom: 0.7
 ```
 
-Without `layouts`, the overview has `activities`, `stack` and `expose`, as in the
+Without `layouts`, the overview has one, `expose`, as in the
 [sample config](../../resources/assets/sample-config/overview.yaml). Writing `layouts` replaces
-them, so keep the ones you still want. A layout written as just its name (`grid:`) takes every
+it, so keep it if you still want it. A layout written as just its name (`grid:`) takes every
 default: a spread exposé under a slim top row.
 
 A setting a layout doesn't use is ignored, e.g. `zoom` with the workspaces on an edge. Two
