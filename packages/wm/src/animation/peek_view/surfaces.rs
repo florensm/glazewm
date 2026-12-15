@@ -472,18 +472,23 @@ fn lowest<T: Copy>(
 }
 
 /// Keeps the surface of each tile closing or minimizing on one above the
-/// real windows of the tiles shown on its monitor until its transit ends
-/// (see [`keeps_above_neighbours`]; proposal 6), so its neighbours, landed
-/// and handed back while it plays, don't cover it: the surface goes just
-/// above each of those windows it is below, never down. A neighbour still
-/// drawn by a peek is left to it. Run at the end of every sync and on
-/// every restack another app makes.
+/// real windows of the tiles shown on its monitor until its transit ends,
+/// and of each tile toggled in or out of fullscreen on one until it lands
+/// (see [`keeps_above_neighbours`]; proposal 6), so its neighbours don't
+/// cover it: the surface goes just above each of those windows it is
+/// below, never down. A neighbour still drawn by a peek is left to it.
+/// Run at the end of every sync and on every restack another app makes.
+///
+/// A closing tile's neighbours are landed and handed back while it plays.
+/// A fullscreen toggle's stay where they are (see `covered_tiles`), but
+/// are restacked under the focused window as the toggle reorders its
+/// workspace, after the raise, as their apps take the posted moves.
 ///
 /// Only tiling windows: floating ones above stay above. The neighbours'
 /// rings and backdrops sit behind their windows, so under the surface too.
-pub fn keep_leaving_above(state: &WmState) {
+pub fn keep_over_neighbours(state: &WmState) {
   let peeks = &state.animation_manager.peeks;
-  let leaving = peeks
+  let kept = peeks
     .entries
     .values()
     .filter(|entry| {
@@ -494,10 +499,11 @@ pub fn keep_leaving_above(state: &WmState) {
           .transit
           .as_ref()
           .is_some_and(|transit| !transit.is_complete()),
+        entry.over_neighbours,
       )
     })
     .collect::<Vec<_>>();
-  if leaving.is_empty() {
+  if kept.is_empty() {
     return;
   }
 
@@ -515,7 +521,7 @@ pub fn keep_leaving_above(state: &WmState) {
     else {
       continue;
     };
-    for entry in leaving.iter().filter(|entry| entry.clip == clip) {
+    for entry in kept.iter().filter(|entry| entry.clip == clip) {
       entry.peek.keep_surface_above(window.native().hwnd());
     }
   }
@@ -523,14 +529,21 @@ pub fn keep_leaving_above(state: &WmState) {
 
 /// Whether a tile in `role`, on a surface (`is_hosted`) or not, keeps its
 /// surface above its neighbours' real windows (see
-/// [`keep_leaving_above`]): one closing or minimizing there while its
-/// transit runs.
+/// [`keep_over_neighbours`]): one closing or minimizing there while its
+/// transit runs, or one moving there `over_neighbours`, as a fullscreen
+/// toggle does.
 fn keeps_above_neighbours(
   role: Role,
   is_hosted: bool,
   transit_runs: bool,
+  over_neighbours: bool,
 ) -> bool {
-  matches!(role, Role::Leaving(_)) && is_hosted && transit_runs
+  is_hosted
+    && match role {
+      Role::Leaving(_) => transit_runs,
+      Role::Moving { .. } => over_neighbours,
+      _ => false,
+    }
 }
 
 /// The clips a tile, column or top band surface may span, read only for a
@@ -1293,13 +1306,30 @@ mod tests {
     let close = Role::Leaving(AwayTransition::Close);
     let minimize = Role::Leaving(AwayTransition::Minimize);
 
-    assert!(keeps_above_neighbours(close, true, true));
-    assert!(keeps_above_neighbours(minimize, true, true));
-    assert!(!keeps_above_neighbours(close, false, true));
-    assert!(!keeps_above_neighbours(close, true, false));
+    assert!(keeps_above_neighbours(close, true, true, false));
+    assert!(keeps_above_neighbours(minimize, true, true, false));
+    assert!(!keeps_above_neighbours(close, false, true, false));
+    assert!(!keeps_above_neighbours(close, true, false, false));
     assert!(!keeps_above_neighbours(
       Role::Moving { ends_shown: true },
       true,
+      true,
+      false
+    ));
+  }
+
+  /// A fullscreen toggle on a surface keeps it above its neighbours while
+  /// it moves, not once it hands back.
+  #[test]
+  fn a_fullscreen_toggle_keeps_its_surface_above_while_it_moves() {
+    let moving = Role::Moving { ends_shown: true };
+
+    assert!(keeps_above_neighbours(moving, true, false, true));
+    assert!(!keeps_above_neighbours(moving, false, false, true));
+    assert!(!keeps_above_neighbours(
+      Role::HandingBack,
+      true,
+      false,
       true
     ));
   }

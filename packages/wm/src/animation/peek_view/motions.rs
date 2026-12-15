@@ -543,7 +543,8 @@ pub fn fullscreen_peek_raise(
 ///
 /// Drawn among the tiles as a resize is, or on the
 /// always-on-top band's surface if its pass `raise`s it there (see
-/// [`fullscreen_peek_raise`], [`host_for`]).
+/// [`fullscreen_peek_raise`], [`host_for`]), kept over its neighbours
+/// until it lands (see `keep_over_neighbours`).
 pub fn fullscreen_on_peek(
   state: &mut WmState,
   window: &WindowContainer,
@@ -599,6 +600,10 @@ pub fn fullscreen_on_peek(
   );
 
   if moved {
+    state
+      .animation_manager
+      .peeks
+      .hold_over_neighbours(&window.id());
     perf::note_animation_start(!is_same_size(from, target));
     state.animation_manager.ensure_waiter_for(handle);
     state.animation_manager.ensure_timer_running();

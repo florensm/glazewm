@@ -42,7 +42,7 @@ pub(super) use stretch::note_fill_inputs;
 use stretch::{
   is_same_size, resizes_at_start, restretched, sampled_size, Stretch,
 };
-pub use surfaces::keep_leaving_above;
+pub use surfaces::keep_over_neighbours;
 pub(crate) use surfaces::surface_clips;
 use surfaces::{
   keeps_rest_hosted, lanes_meet, rank, rests, Lane, Level, Stacking,
@@ -186,6 +186,10 @@ pub(super) struct Entry {
   /// has been composited, held, so its cloak needs no flush (see
   /// [`PeekView::needs_flush`]).
   ready_mark: Option<u64>,
+  /// Whether its surface is kept over its neighbours' real windows while
+  /// it moves, as a fullscreen toggle's is (see
+  /// [`keep_over_neighbours`]).
+  over_neighbours: bool,
 }
 
 /// A second pinned peek of a tile moving onto another monitor, cut at the
@@ -385,7 +389,8 @@ impl Entry {
   /// held one for its grab to let go of it (see [`Hold`]).
   fn may_land(&mut self, now: Instant) -> bool {
     let stretch = self.stretch.as_ref();
-    let is_done = stretch.is_none_or(|stretch| stretch.is_settled(now))
+    let is_done = stretch
+      .is_none_or(|stretch| stretch.is_settled(now, &self.rect))
       && has_landed(&self.motion, self.transit.as_ref());
     let reached = stretch.is_some_and(|stretch| stretch.reached);
     let awaits_size = stretch.is_some_and(|stretch| {
@@ -446,7 +451,7 @@ impl Entry {
         &self.motion.target_rect,
         rect,
         !stretch.reached,
-        stretch.cover_at(now),
+        stretch.cover_at(now, rect),
         clip,
         self.opacity,
       );
@@ -857,6 +862,14 @@ impl PeekView {
       })
   }
 
+  /// Keeps `id`'s moving peek over its neighbours' real windows until it
+  /// lands (see [`keep_over_neighbours`]).
+  pub(super) fn hold_over_neighbours(&mut self, id: &Uuid) {
+    if let Some(entry) = self.entries.get_mut(id) {
+      entry.over_neighbours = true;
+    }
+  }
+
   /// Holds `id`'s peek where a grab draws it, never landing, or lets go
   /// of it, after which it lands as [`Hold::Released`] says. Letting go of
   /// one not held changes nothing.
@@ -947,10 +960,10 @@ impl PeekView {
           if let Some(transit) = &entry.transit {
             transit.clock.start_clock(clock_origin);
           }
-          if let Some(stretch) = &mut entry.stretch {
-            stretch.note_target(&entry.motion.target_rect, now);
-          }
           let (rect, _) = entry.motion.current_state_at(now);
+          if let Some(stretch) = &mut entry.stretch {
+            stretch.note_target(&entry.motion.target_rect, &rect, now);
+          }
           let entry_scope = perf::scope(Stage::PeekDrawEntry);
           entry.draw(&rect, now);
           drop(entry_scope);
@@ -1838,6 +1851,7 @@ impl PeekView {
       entry.role = role;
       entry.transit = None;
       entry.hold = Hold::Free;
+      entry.over_neighbours = false;
       entry.stretch = restretched(
         entry.stretch.take(),
         resizes,
@@ -2475,6 +2489,7 @@ fn entry_on(
     trail: None,
     tenancy: None,
     ready_mark: None,
+    over_neighbours: false,
   };
 
   (entry, covers_shown_window)

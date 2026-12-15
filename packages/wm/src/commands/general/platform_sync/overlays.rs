@@ -233,8 +233,9 @@ pub(crate) fn resync_overlays_and_tab_bars(state: &mut WmState) {
     bar.keep_behind_anchor();
   }
 
-  // E.g. an app raising a neighbour of a close or minimize still playing.
-  crate::animation::peek_view::keep_leaving_above(state);
+  // E.g. an app raising a neighbour of a close, minimize or fullscreen
+  // toggle still playing.
+  crate::animation::peek_view::keep_over_neighbours(state);
 }
 
 /// Puts shown overlays of kind `O` back directly behind their windows.
