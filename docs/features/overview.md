@@ -771,14 +771,6 @@ first frame showed, how long each frame's work took, and how many frames
 came over 1.5 periods apart. Open and close the overview by hand a few
 times and compare the lines between builds.
 
-## Follow-ups
-
-Not in this version:
-
-- Minimized windows among laid-out windows but on a shelf
-  (`minimized_windows: shelf`): with `inline`, only their icons show on
-  their card. The exposé shows them (see [Layouts](#layouts)).
-
 ## Experimental effects
 
 Flourishes under `overview.effects`. They still work, but aren't part of
