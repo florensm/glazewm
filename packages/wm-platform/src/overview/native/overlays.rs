@@ -442,10 +442,10 @@ impl Screen {
     })
   }
 
-  /// Band the shown workspace's shelf takes in the exposé, while it has
-  /// windows on one: the one a search gathers matches in, while it does.
+  /// Band the shown workspace's shelf takes, while it has windows on
+  /// one: the one a search gathers matches in, while it does.
   pub(super) fn shelf_band(&self) -> Option<(RectF, &'static str)> {
-    if !self.focus.layout.spreads_windows() {
+    if !self.focus.layout.has_scene() {
       return None;
     }
     let shown = self.gathering_in().unwrap_or(self.focus.selected);

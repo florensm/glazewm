@@ -1064,6 +1064,27 @@ mod tests {
     assert!(session.panel(&config, &open()).is_none());
   }
 
+  /// Window features work on laid-out windows; on a list's cards only
+  /// picking on release does.
+  #[test]
+  fn window_features_are_live_wherever_a_scene_shows_them() {
+    let config = config_of(&[main_file(MAIN)]);
+    let inert = |layout: usize, label: &str| {
+      panel(&session_on(layout), &config)
+        .rows()
+        .find(|row| row.label == label)
+        .and_then(|row| row.inert.clone())
+    };
+    let (activities, stack) = (0, 1);
+    for label in ["window_titles", "letter_hints", "minimized_windows"] {
+      assert_eq!(inert(activities, label), None, "{label}");
+      assert!(inert(stack, label).is_some(), "{label}");
+    }
+    assert_eq!(inert(stack, "pick_on_release"), None);
+    // A search spreads laid-out windows as `arrange` has them.
+    assert_eq!(inert(activities, "arrange"), None);
+  }
+
   #[test]
   fn layout_names_step_through_the_layouts() {
     let mut config = config_of(&[main_file(MAIN)]);

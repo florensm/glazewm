@@ -462,22 +462,23 @@ pub enum OverviewExposeTitles {
   Always,
 }
 
-/// How a search shows among spread windows.
+/// How a search shows in a scene.
 #[derive(
   Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize,
 )]
 #[serde(rename_all = "snake_case")]
 pub enum OverviewExposeSearch {
-  /// The matches spread out alone.
+  /// The matches spread out alone, normal windows too.
   #[default]
   Spread,
   /// Nothing moves; the rest fade where they are.
   Dim,
-  /// The matches gather in the room, the rest wait on the shelf.
+  /// The rest wait on the shelf; the matches gather in the room, or stay
+  /// as laid out above it.
   Shelf,
 }
 
-/// Which windows a search among spread windows gathers.
+/// Which windows a search gathers in a scene, spreading them.
 #[derive(
   Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize,
 )]
@@ -490,7 +491,7 @@ pub enum OverviewExposeSearchScope {
   All,
 }
 
-/// Whether holding `Alt` shows a letter on each spread window.
+/// Whether holding `Alt` shows a letter on each window of a scene.
 #[derive(
   Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize,
 )]
@@ -501,7 +502,7 @@ pub enum OverviewExposeHints {
   Alt,
 }
 
-/// Key held to enlarge the picked spread window.
+/// Key held to enlarge the picked window of a scene.
 #[derive(
   Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize,
 )]
@@ -512,7 +513,8 @@ pub enum OverviewPeekKey {
   Ctrl,
 }
 
-/// Where spread windows show minimized windows.
+/// Where a scene shows minimized windows: with the others, which only
+/// spread windows do (laid out, they have no place), or on a shelf.
 #[derive(
   Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize,
 )]
@@ -626,7 +628,7 @@ pub struct OverviewLayout {
 
   pub window_titles: OverviewExposeTitles,
 
-  /// Whether each spread window shows its app's icon large in its
+  /// Whether each window of a scene shows its app's icon large in its
   /// middle.
   pub app_icons: bool,
 
@@ -653,12 +655,14 @@ impl OverviewLayout {
     Self::default()
   }
 
-  /// The selected workspace as laid out, under a row of every workspace.
+  /// The selected workspace as laid out, under a row of every workspace;
+  /// a search dims the rest in place and lists the matches.
   #[must_use]
   pub fn activities() -> Self {
     Self {
       windows: OverviewWindows::Normal,
       margin: 48.0,
+      search_style: OverviewExposeSearch::Dim,
       ..Self::default()
     }
   }
@@ -1311,6 +1315,18 @@ impl OverviewLayoutMode {
   #[must_use]
   pub fn spreads_windows(self) -> bool {
     self.has_scene() && self.layout.windows == OverviewWindows::Spread
+  }
+
+  /// Whether a search's matches show in its scene as the results, so the
+  /// search box lists none: among spread windows, spread or gathered
+  /// there, or alone above the shelf. Only laid-out windows with the rest
+  /// dimmed, or cards, leave the matches to a list.
+  #[must_use]
+  pub fn shows_matches_in_scene(self) -> bool {
+    self.has_scene()
+      && (self.layout.windows == OverviewWindows::Spread
+        || self.layout.search_style != OverviewExposeSearch::Dim
+        || self.layout.search_scope == OverviewExposeSearchScope::All)
   }
 }
 

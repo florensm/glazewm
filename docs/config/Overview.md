@@ -124,7 +124,8 @@ overview:
 
 ### Spread windows
 
-With `windows: "spread"`.
+How windows spread: with `windows: "spread"`, and with `normal` while a search spreads them
+(`search_style: "spread"` or `search_scope: "all"`).
 
 - `arrange`: `cluster`, one group in the middle, each window about where it sits on screen
   (default); `grid`, even cells in reading order, so sizes stay most alike; or `rows`, as GNOME's
@@ -136,15 +137,24 @@ With `windows: "spread"`.
   `0.6`. Default: `0`.
 - `rows_below`: window scale under which a crowded workspace switches to `rows`, `0` (never) to
   `0.7`. Default: `0`.
+
+### Windows on their own
+
+With the workspaces on an edge or `hidden`, whether the windows are `spread` or `normal`;
+`pick_on_release` in every layout.
+
 - `window_titles`: `hover` shows the title of the picked window only (default); `always` of
   every window.
 - `app_icons`: each window's app icon, large in its middle. Default: `false`.
-- `minimized_windows`: `inline`, with the other windows, as large as where they restore to
-  (default); or `shelf`, in a row of small previews along the bottom.
-- `search_style`: `spread` spreads the matches out alone (default), `dim` fades the rest where
-  they are, and `shelf` gathers the matches and puts the rest on a shelf along the bottom.
-- `search_scope`: `workspace` shows the selected workspace's matches (default); `all` those of
-  every workspace on the monitor, each tagged with its workspace.
+- `minimized_windows`: `inline`, with spread windows, as large as where they restore to
+  (default; `normal` windows leave them out, having no place for them); or `shelf`, in a row of
+  small previews along the bottom, the rest laid out above it.
+- `search_style`: `spread` spreads the matches out alone (default), `normal` windows too; `dim`
+  fades the rest where they are; and `shelf` puts the rest on a shelf along the bottom, the
+  matches gathered above it, or laid out there. The search box lists the matches only for
+  `normal` windows with `dim`, which show them where they are.
+- `search_scope`: `workspace` shows the selected workspace's matches (default); `all` gathers
+  those of every workspace on the monitor too, spread, each tagged with its workspace.
 - `letter_hints`: `alt` shows a letter on each window while `alt` is held; `alt` + the letter
   picks it. Default: `off`.
 - `enlarge_key`: `ctrl` enlarges the picked window while `ctrl` is held. Default: `none`.

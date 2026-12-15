@@ -9,7 +9,8 @@
 use serde_json::Value;
 use wm_common::OverviewConfig;
 use wm_platform::{
-  Color, OverviewExposeArrange, OverviewLayout, OverviewWallpaperStyle,
+  Color, OverviewExposeArrange, OverviewExposeSearch,
+  OverviewExposeSearchScope, OverviewLayout, OverviewWallpaperStyle,
   OverviewWindowHighlightStyle, OverviewWindows, OverviewWorkspaces,
 };
 
@@ -221,9 +222,25 @@ fn needs_list(layout: &OverviewLayout) -> Option<&'static str> {
   )
 }
 
-fn needs_spread(layout: &OverviewLayout) -> Option<&'static str> {
-  (layout.windows != OverviewWindows::Spread)
-    .then_some("Only with windows: spread.")
+fn needs_scene(layout: &OverviewLayout) -> Option<&'static str> {
+  layout
+    .workspaces
+    .is_list()
+    .then_some("Only with the workspaces along an edge or hidden.")
+}
+
+/// Inert unless windows spread: by the layout, or by a search that
+/// spreads its matches or gathers every workspace's.
+fn needs_spreading(layout: &OverviewLayout) -> Option<&'static str> {
+  needs_scene(layout).or_else(|| {
+    let spreads = layout.windows == OverviewWindows::Spread
+      || layout.search_style == OverviewExposeSearch::Spread
+      || layout.search_scope == OverviewExposeSearchScope::All;
+    (!spreads).then_some(
+      "Only while windows spread: windows: spread, or a search_style: \
+       spread search.",
+    )
+  })
 }
 
 /// Inert unless the selected workspace shows large, as laid out.
@@ -390,7 +407,7 @@ pub(super) static LAYOUT: &[Setting<OverviewLayout>] = &[
     Group::Layout,
     choice(&["\"cluster\"", "\"grid\"", "\"rows\""]),
     field!(arrange),
-    needs_spread,
+    needs_spreading,
     "cluster: one group, each window about where it sits. grid: even \
      cells in reading order. rows: as GNOME's overview has them.",
   ),
@@ -399,7 +416,7 @@ pub(super) static LAYOUT: &[Setting<OverviewLayout>] = &[
     Group::Layout,
     number(0.0, 96.0, 4.0, Unit::Pixels),
     field!(window_gap),
-    needs_spread,
+    needs_spreading,
     "Least space between the windows.",
   ),
   setting(
@@ -407,7 +424,7 @@ pub(super) static LAYOUT: &[Setting<OverviewLayout>] = &[
     Group::Layout,
     number(0.6, 1.0, 0.02, Unit::None),
     field!(max_size),
-    needs_spread,
+    needs_spreading,
     "Most of the room's width and height the windows take together.",
   ),
   setting(
@@ -416,7 +433,7 @@ pub(super) static LAYOUT: &[Setting<OverviewLayout>] = &[
     number(0.0, 0.6, 0.05, Unit::None),
     field!(grow_small_windows),
     |layout| {
-      needs_spread(layout).or_else(|| {
+      needs_spreading(layout).or_else(|| {
         (layout.arrange != OverviewExposeArrange::Cluster)
           .then_some("Only with arrange: cluster.")
       })
@@ -429,7 +446,7 @@ pub(super) static LAYOUT: &[Setting<OverviewLayout>] = &[
     number(0.0, 0.7, 0.05, Unit::None),
     field!(rows_below),
     |layout| {
-      needs_spread(layout).or_else(|| {
+      needs_spreading(layout).or_else(|| {
         (layout.arrange == OverviewExposeArrange::Rows)
           .then_some("Not with arrange: rows, which always has rows.")
       })
@@ -442,7 +459,7 @@ pub(super) static LAYOUT: &[Setting<OverviewLayout>] = &[
     Group::Layout,
     choice(&["\"hover\"", "\"always\""]),
     field!(window_titles),
-    needs_spread,
+    needs_scene,
     "Title of the picked window only, or of every window.",
   ),
   setting(
@@ -450,7 +467,7 @@ pub(super) static LAYOUT: &[Setting<OverviewLayout>] = &[
     Group::Layout,
     Kind::Toggle,
     field!(app_icons),
-    needs_spread,
+    needs_scene,
     "Each window's app icon, large in its middle.",
   ),
   setting(
@@ -458,16 +475,16 @@ pub(super) static LAYOUT: &[Setting<OverviewLayout>] = &[
     Group::Layout,
     choice(&["\"inline\"", "\"shelf\""]),
     field!(minimized_windows),
-    needs_spread,
-    "Minimized windows with the others, or in a row of small previews \
-     along the bottom.",
+    needs_scene,
+    "Minimized windows with spread windows (laid-out ones leave them \
+     out), or on a shelf of small previews along the bottom.",
   ),
   setting(
     "search_style",
     Group::Layout,
     choice(&["\"spread\"", "\"dim\"", "\"shelf\""]),
     field!(search_style),
-    needs_spread,
+    needs_scene,
     "How a search shows: the matches spread out alone, the rest dimmed, \
      or the rest on a shelf. Type a search before opening this panel.",
   ),
@@ -476,16 +493,16 @@ pub(super) static LAYOUT: &[Setting<OverviewLayout>] = &[
     Group::Layout,
     choice(&["\"workspace\"", "\"all\""]),
     field!(search_scope),
-    needs_spread,
-    "Search the selected workspace's windows, or every workspace's on \
-     the monitor.",
+    needs_scene,
+    "Search the selected workspace's windows, or gather every \
+     workspace's matches on the monitor, spread, in its room.",
   ),
   setting(
     "letter_hints",
     Group::Layout,
     choice(&["\"off\"", "\"alt\""]),
     field!(letter_hints),
-    needs_spread,
+    needs_scene,
     "alt shows a letter on each window while Alt is held; Alt and the \
      letter picks it.",
   ),
@@ -494,7 +511,7 @@ pub(super) static LAYOUT: &[Setting<OverviewLayout>] = &[
     Group::Layout,
     choice(&["\"none\"", "\"ctrl\""]),
     field!(enlarge_key),
-    needs_spread,
+    needs_scene,
     "ctrl enlarges the picked window while Ctrl is held.",
   ),
   setting(
@@ -502,7 +519,7 @@ pub(super) static LAYOUT: &[Setting<OverviewLayout>] = &[
     Group::Layout,
     Kind::Toggle,
     field!(pick_on_release),
-    needs_spread,
+    never,
     "Letting go of the modifier of the keybinding that opened the \
      overview picks the selected window, as Alt+Tab does.",
   ),

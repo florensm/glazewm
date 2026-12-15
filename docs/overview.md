@@ -79,9 +79,10 @@ The arrows go to what lies that way on screen:
 Digits go to the workspace with that name (`0` is `10`), or by card position when no workspace
 has a numeric name.
 
-A layout with spread windows can have a few keys of its own: letters on each window while `alt` is
-held, `ctrl` held to enlarge the picked window, and letting go of `alt` to pick, as Alt+Tab does.
-See [Spread windows](config/Overview.md#spread-windows).
+A layout with its workspaces on an edge or hidden can have a few keys of its own, spread windows or
+not: letters on each window while `alt` is held, `ctrl` held to enlarge the picked window, and
+letting go of `alt` to pick, as Alt+Tab does (that one in any layout). See
+[Windows on their own](config/Overview.md#windows-on-their-own).
 
 ### Your own keybindings
 
@@ -108,9 +109,10 @@ back to the window focused at open; what your keybindings did to windows stays.
 
 ## Search
 
-Type to search window titles and process names, on every monitor. A list of matches shows near
-the top, best first, and the other windows fade. In `expose`, the matches spread out alone
-instead.
+Type to search window titles and process names, on every monitor. By default the matches spread
+out alone, laid-out windows too; `search_style` can instead fade the rest where they are, with a
+list of the matches near the top, best first, or shelve them along the bottom. In a list of
+workspaces, the list of matches shows and the other windows fade.
 
 - Arrows, `tab` / `shift+tab` and `alt+h/j/k/l` step through the matches, showing each one, on
   whatever workspace or monitor it is.
@@ -171,7 +173,8 @@ workspaces, marked with a diamond. Picking it, or one of its windows, summons it
 - Focus follows cursor is paused while it's open.
 - Windows opening, closing or moving show up right away.
 - A stack passes as one window for the arrows. Search finds every tab.
-- Minimized windows show with the others in `expose`, where picking one restores it, and as icons
+- Minimized windows show with the others in `expose`, or on a shelf along the bottom with
+  `minimized_windows: "shelf"` (laid-out windows too), where picking one restores it, and as icons
   on their card elsewhere. Search finds them too.
 
 ---

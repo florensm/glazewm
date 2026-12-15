@@ -1,5 +1,5 @@
-//! Windows of the workspaces shown on their own rather than on a card, as
-//! laid out in the activities.
+//! Windows of the workspaces shown on their own rather than on a card,
+//! laid out or spread.
 //! Each has a preview and springs of its own, so it can fly between where
 //! it is on screen and where the layout puts it.
 
@@ -30,12 +30,12 @@ pub(crate) struct SceneWindow {
   /// e.g. while it matches a search.
   lift: Glide,
 
-  /// A tab of a stack other than its shown one: only the exposé shows
+  /// A tab of a stack other than its shown one: only spread windows show
   /// it.
   pub is_hidden_tab: bool,
 
-  /// Minimized: only the exposé shows it, as a placeholder where it would
-  /// be restored to.
+  /// Minimized: shown as a placeholder, among spread windows or on a
+  /// shelf.
   pub is_minimized: bool,
 
   /// Seconds it still holds still before it moves, e.g. flying out after
@@ -195,9 +195,13 @@ pub(crate) struct Scene {
   pub name: String,
   pub windows: Vec<SceneWindow>,
 
-  /// Band the exposé's shelf takes, its label included, and that label,
-  /// while it has windows on one.
+  /// Band its shelf takes, its label included, and that label, while it
+  /// has windows on one.
   pub shelf: Option<(RectF, &'static str)>,
+
+  /// Room its workspace is laid out in, while its windows show as laid
+  /// out; `None` while they are spread, by the layout or a search.
+  pub room: Option<RectF>,
 }
 
 impl Scene {
@@ -271,6 +275,7 @@ impl Scene {
         windows,
         // Laid out again as the scenes are retargeted.
         shelf: None,
+        room: old.room,
       },
       is_changed,
     )

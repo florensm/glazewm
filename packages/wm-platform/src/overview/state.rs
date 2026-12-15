@@ -326,8 +326,9 @@ pub(crate) struct SearchField {
   pub results: Vec<SearchResult>,
   pub first: usize,
 
-  /// Whether it lists its matches: not in the exposé, whose matching
-  /// windows spread out as the results themselves, so the list would
+  /// Whether it lists its matches: not where the scene shows them as the
+  /// results themselves (see
+  /// `OverviewLayoutMode::shows_matches_in_scene`), so the list would
   /// only cover them.
   pub lists: bool,
 }
@@ -538,7 +539,7 @@ pub(crate) enum Modifier {
 /// Workspace, step and window the keyboard is on.
 type Selection = (usize, Mode, Option<isize>);
 
-/// What a layout's own modifier keys do while it spreads the windows.
+/// What a layout's own modifier keys do.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ExposeKeys {
   /// Holding `Alt` shows a letter on each window to pick it by.
@@ -550,15 +551,13 @@ pub(crate) struct ExposeKeys {
 }
 
 impl ExposeKeys {
-  /// Those of `layout`; none unless it spreads the windows.
+  /// Those of `layout`: hints and peeks only on the windows of a scene.
   pub fn of(layout: OverviewLayoutMode) -> Self {
-    if !layout.spreads_windows() {
-      return Self::default();
-    }
+    let has_scene = layout.has_scene();
     let layout = layout.layout;
     Self {
-      hints: layout.letter_hints == OverviewExposeHints::Alt,
-      peek: layout.enlarge_key == OverviewPeekKey::Ctrl,
+      hints: has_scene && layout.letter_hints == OverviewExposeHints::Alt,
+      peek: has_scene && layout.enlarge_key == OverviewPeekKey::Ctrl,
       release_picks: layout.pick_on_release,
     }
   }
@@ -863,7 +862,7 @@ impl Interaction {
     &self,
     workspaces: &[OverviewWorkspace],
   ) -> Vec<(isize, char)> {
-    if !self.shows_hints || !self.layout.spreads_windows() {
+    if !self.shows_hints || !self.layout.has_scene() {
       return Vec::new();
     }
     let is_match =
@@ -880,9 +879,9 @@ impl Interaction {
       .collect()
   }
 
-  /// Window the exposé enlarges while `Ctrl` is held.
+  /// Window the scene enlarges while `Ctrl` is held.
   pub fn peeked(&self) -> Option<isize> {
-    let is_on = self.is_peeking && self.layout.spreads_windows();
+    let is_on = self.is_peeking && self.layout.has_scene();
     self
       .selected_window
       .filter(|_| is_on && self.mode == Mode::Windows)
@@ -2165,7 +2164,8 @@ impl Interaction {
     workspaces: &[OverviewWorkspace],
   ) -> SearchField {
     let current = self.match_position();
-    let lists = self.is_searching() && !self.layout.spreads_windows();
+    let lists =
+      self.is_searching() && !self.layout.shows_matches_in_scene();
     let first =
       current.map_or(0, |index| (index + 1).saturating_sub(MAX_RESULTS));
     let results = self
@@ -2740,10 +2740,11 @@ mod tests {
         OverviewSettings, OverviewSettingsAction, SettingsPart,
       },
     },
-    OverviewAction, OverviewExposeHints, OverviewInput,
-    OverviewLayoutMode, OverviewNamedLayout, OverviewOnScreen,
-    OverviewPeekKey, OverviewPick, OverviewRowSide, OverviewScreen,
-    OverviewWindow, OverviewWorkspace, OverviewWorkspaces, Point, Rect,
+    OverviewAction, OverviewExposeHints, OverviewExposeSearch,
+    OverviewInput, OverviewLayoutMode, OverviewNamedLayout,
+    OverviewOnScreen, OverviewPeekKey, OverviewPick, OverviewRowSide,
+    OverviewScreen, OverviewWindow, OverviewWindows, OverviewWorkspace,
+    OverviewWorkspaces, Point, Rect,
   };
 
   /// ID of the monitor of the screen most tests have.
@@ -3312,9 +3313,14 @@ mod tests {
     state.modifier(Modifier::Alt, true, true, &workspaces);
     assert_eq!(press(&mut state, &[Key::Alt('z')]), None);
 
-    // Only in the exposé, and only when on.
+    // On laid-out windows too, but not on a list's cards; only when on.
     let mut state = expose_with_keys();
-    state.layout = OverviewLayoutMode::activities();
+    state.layout.layout.windows = OverviewWindows::Normal;
+    state.modifier(Modifier::Alt, true, true, &workspaces);
+    assert_eq!(state.hints(&workspaces), vec![(11, 'a'), (12, 's')]);
+    let mut state = expose_with_keys();
+    state.layout.layout.workspaces = OverviewWorkspaces::Vertical;
+    state.layout.layout.windows = OverviewWindows::Normal;
     state.modifier(Modifier::Alt, true, true, &workspaces);
     assert!(state.hints(&workspaces).is_empty());
     let mut state = expose_with_keys();
@@ -3359,6 +3365,16 @@ mod tests {
       Some(focus_window(12))
     );
 
+    // In any layout, a list of workspaces too.
+    let mut state = expose_with_keys();
+    state.layout = OverviewLayoutMode::stack();
+    state.layout.layout.pick_on_release = true;
+    state.opened_holding(Some(Modifier::Alt));
+    press(&mut state, &[Key::Down]);
+    assert!(state
+      .modifier(Modifier::Alt, false, false, &workspaces)
+      .is_some());
+
     // Off, letting go only ends the hold.
     let mut state = expose_with_keys();
     state.layout.layout.pick_on_release = false;
@@ -3398,6 +3414,12 @@ mod tests {
     assert_eq!(state.peeked(), Some(11));
     state.modifier(Modifier::Ctrl, false, false, &workspaces);
     assert_eq!(state.peeked(), None);
+
+    // Laid-out windows peek too.
+    state.layout.layout.windows = OverviewWindows::Normal;
+    state.modifier(Modifier::Ctrl, true, true, &workspaces);
+    assert_eq!(state.peeked(), Some(11));
+    state.modifier(Modifier::Ctrl, false, false, &workspaces);
 
     state.layout.layout.enlarge_key = OverviewPeekKey::None;
     state.modifier(Modifier::Ctrl, true, true, &workspaces);
@@ -4932,6 +4954,27 @@ mod tests {
     assert!(!field.lists);
     assert!(field.results.is_empty());
     assert_eq!((field.hits, field.current), (3, Some(0)), "still counted");
+  }
+
+  /// Laid-out windows leave the matches to the list only while a search
+  /// dims the rest in place: spread or shelved, they show themselves.
+  #[test]
+  fn laid_out_windows_list_matches_only_while_dimming() {
+    let workspaces = workspaces();
+    let lists = |search_style| {
+      let mut layout = OverviewLayoutMode::activities();
+      layout.layout.search_style = search_style;
+      let mut state = single(&workspaces, layout);
+      press_on(&mut state, &workspaces, &[Key::Text('e')]);
+      state.search_field(&workspaces).lists
+    };
+    assert!(lists(OverviewExposeSearch::Dim));
+    assert!(!lists(OverviewExposeSearch::Spread));
+    assert!(!lists(OverviewExposeSearch::Shelf));
+
+    let mut state = single(&workspaces, OverviewLayoutMode::stack());
+    press_on(&mut state, &workspaces, &[Key::Text('e')]);
+    assert!(state.search_field(&workspaces).lists, "cards list them");
   }
 
   #[test]

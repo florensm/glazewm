@@ -1326,7 +1326,7 @@ impl Screen {
       })
       .collect::<Vec<_>>();
     let (scale_factor, notify) = (self.metrics.scale_factor, self.notify);
-    let spreads = self.focus.layout.spreads_windows();
+    let has_scene = self.focus.layout.has_scene();
 
     for (scene, titles) in self.scenes.iter_mut().zip(&titles) {
       for window in scene.windows.iter_mut().filter(|w| w.is_minimized) {
@@ -1339,7 +1339,7 @@ impl Screen {
           window.preview.forget_placeholder_drawn();
         }
         let target = window.target();
-        let shown = spreads.then_some((target.w, target.h));
+        let shown = has_scene.then_some((target.w, target.h));
         window.preview.draw_placeholder(
           title,
           scale_factor,
@@ -1608,8 +1608,9 @@ impl Screen {
       self.retarget(false);
     }
     self.hold();
-    // Spread windows head back to where they really are.
-    if self.focus.layout.spreads_windows() {
+    // Windows spread, enlarged or shelved head back to where they really
+    // are.
+    if self.focus.layout.has_scene() {
       let pace = self.switch_pace();
       self.retarget_scenes(false, &pace);
     }
@@ -2073,11 +2074,11 @@ impl Screen {
     }
   }
 
-  /// Whether spread windows show a title on every window, and an app
-  /// icon in each.
+  /// Whether a scene shows a title on every window, and an app icon in
+  /// each.
   fn badges_shown(&self) -> (bool, bool) {
     let layout = self.focus.layout;
-    if !layout.spreads_windows() {
+    if !layout.has_scene() {
       return (false, false);
     }
     (
@@ -2091,13 +2092,13 @@ impl Screen {
   /// from there.
   fn badges_per_window(&self) -> usize {
     let (has_titles, has_icons) = self.badges_shown();
-    let spread = Some(self.focus.layout)
-      .filter(|layout| layout.spreads_windows())
+    let scene = Some(self.focus.layout)
+      .filter(|layout| layout.has_scene())
       .map(|layout| layout.layout);
-    let has_hints = spread.is_some_and(|layout| {
+    let has_hints = scene.is_some_and(|layout| {
       layout.letter_hints == OverviewExposeHints::Alt
     });
-    let gathers = spread.is_some_and(|layout| {
+    let gathers = scene.is_some_and(|layout| {
       layout.search_scope == OverviewExposeSearchScope::All
     });
     usize::from(has_titles)
@@ -2343,7 +2344,22 @@ impl Screen {
 
     if hovered.is_some() || area.contains(x, y) {
       let workspace = self.workspaces().get(index);
-      let point = if self.focus.layout.spreads_windows() {
+      // The room its windows are laid out in, while no window is enlarged
+      // over them; off it, e.g. on the shelf, it goes by the window.
+      let room =
+        self.scenes.get(index).and_then(|scene| scene.room).filter(
+          |room| self.focus.peeked.is_none() && room.contains(x, y),
+        );
+      let point = if let Some(room) = room {
+        // Where the scene shows the workspace's working area, as laid
+        // out.
+        workspace.zip(self.frame.as_ref()).and_then(
+          |(workspace, frame)| {
+            let content = scene_content(workspace, frame, self.strip());
+            CardView::fitted(&content, &room).unmap(x, y)
+          },
+        )
+      } else {
         // The same spot on the window as it really is, so a drop lands
         // beside it as one there would; nowhere off the windows.
         hovered.zip(workspace).and_then(|(hovered, workspace)| {
@@ -2355,15 +2371,6 @@ impl Screen {
             y,
           )
         })
-      } else {
-        // Where the scene shows the workspace's working area, as laid
-        // out.
-        workspace.zip(self.frame.as_ref()).and_then(
-          |(workspace, frame)| {
-            let content = scene_content(workspace, frame, self.strip());
-            CardView::fitted(&content, &self.scene_area).unmap(x, y)
-          },
-        )
       };
 
       Hit {

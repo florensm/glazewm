@@ -43,6 +43,15 @@ docs](../config/Overview.md#layouts)), each made of two choices:
 - `windows`: `spread` out in the scene (the exposé) or `normal`, as laid
   out. Spreading needs a scene, so a list's windows are always `normal`.
 
+Every other window option works on a scene whichever `windows` it has:
+titles, app icons, letter hints, `Ctrl` enlarging, the minimized shelf
+and the search styles. The scene places its windows in one go
+(`place` in `native/scenes.rs`, over plain `Placed` facts, so it is
+tested off Windows): spread, while the layout or a search spreads them,
+or else laid out in the room the shelf leaves, which the slab behind
+them and the drop point follow (`Scene::room`). A list's cards take only
+`pick_on_release`.
+
 In code a layout is an `OverviewLayout`; the overview shows one as an
 `OverviewLayoutMode` (its index among the layouts, for `Tab`, and its
 settings). What used to branch on the three layouts now asks
@@ -117,7 +126,8 @@ search, restores it. Dragged onto a workspace, one moves there, still
 minimized. With `minimized_windows: shelf`, they wait instead in a row of
 small previews along the bottom of the room, under a "Minimized" label,
 the other windows arranged above; still picked, searched and dragged as
-any window.
+any window. The shelf is the only place `normal` windows show minimized
+ones: laid out, they have none, so `inline` leaves them out there.
 
 On the cards, each window shows its app's icon in its middle.
 
@@ -343,17 +353,21 @@ something is typed, a search box takes its place near the top: the
 query, which match it is on (e.g. "2 of 5"), and a list of the matches,
 best first, each with its app's icon, its title and process with what
 matched lit in `look.colors.search`, and its workspace. The list shows six at
-a time and scrolls to keep its match in view. The exposé shows the field
-alone, without the list: its matching windows are the results, and a
-list would only cover them. Windows that don't match
-fade to a quarter, workspaces with none dim as a whole, and in the
-activities' large view the matches grow a little. In the exposé, as
+a time and scrolls to keep its match in view. A scene shows the field
+alone, without the list, unless its windows stay laid out with the rest
+dimmed (`normal` with `search_style: dim`, as the activities have it):
+its matching windows are the results, and a list would only cover them.
+Windows that don't match
+fade to a quarter, workspaces with none dim as a whole, and on a scene
+the matches grow a little. On a scene, as
 `search_style` has it: the matches spread out over the room alone,
 growing as the query narrows, and the rest fade out (`spread`, the
-default); nothing moves and the rest fade to a quarter where they are
-(`dim`); or the matches gather in the room while the rest wait on the
-shelf along the bottom, under "Not matching" (`shelf`). With no match
-left, every window stays.
+default, laid-out windows too); nothing moves and the rest fade to a
+quarter where they are (`dim`); or the matches gather in the room (laid
+out, they stay as laid out, in the room left) while the rest wait on
+the shelf along the bottom, under "Not matching" (`shelf`). With no
+match left, every window stays. `search_scope: all` gathers every
+workspace's matches into the room, spread, laid-out windows too.
 
 All of that moves as a switch does unless `animation.search_easing` and
 `animation.search_ms` give it a pace of its own: any easing, e.g. a
@@ -397,9 +411,10 @@ While carrying a window, stepping through a search's matches aims the
 drop at their workspaces, and `Enter` drops it on the workspace of the
 match the list is on.
 
-#### Keys of the exposé
+#### Keys of the scene
 
-Three options, all off by default, give the exposé keys of its own:
+Three options, all off by default, give a scene's windows, spread or
+laid out, keys of their own (`pick_on_release` works on a list too):
 
 - `letter_hints: alt`: while `Alt` is held, each window shows a letter,
   in reading order with a search's matches first, from
@@ -745,9 +760,9 @@ times and compare the lines between builds.
 
 Not in this version:
 
-- Minimized windows in the activities' large view: there, only their
-  icons show on their card. The exposé shows them (see
-  [Layouts](#layouts)).
+- Minimized windows among laid-out windows but on a shelf
+  (`minimized_windows: shelf`): with `inline`, only their icons show on
+  their card. The exposé shows them (see [Layouts](#layouts)).
 
 ## Experimental effects
 

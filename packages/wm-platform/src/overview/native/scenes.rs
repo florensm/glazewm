@@ -74,10 +74,14 @@ pub(super) fn scene_content(
   }
 }
 
-/// How the exposé spreads a scene's windows.
-struct Spread {
+/// How the layout places a scene's windows over `area`: spread as `how`
+/// has them, or as laid out, the shelf along the bottom taking minimized
+/// windows and a search's misses as it has them.
+struct Placing {
   area: RectF,
   how: Arrangement,
+  /// Whether the windows spread with no search spreading them.
+  spreads: bool,
   /// The shelf windows go on, if any do.
   shelf: ShelfLook,
   /// Whether minimized windows go on the shelf.
@@ -87,20 +91,23 @@ struct Spread {
   view: RectF,
 }
 
-/// Sizes of the exposé's shelf, in physical pixels.
+/// Sizes of a scene's shelf, in physical pixels.
 #[derive(Clone, Copy)]
 struct ShelfLook {
   height: f32,
   label: f32,
 }
 
-/// Height of the previews on the exposé's shelf, in logical pixels.
+/// Height of the previews on a scene's shelf, in logical pixels.
 const SHELF_HEIGHT: f32 = 96.0;
 
-/// Labels over the exposé's shelf: of minimized windows, and of a
-/// search's misses.
+/// Labels over a scene's shelf: of minimized windows, and of a search's
+/// misses.
 pub(super) const SHELF_LABEL: &str = "Minimized";
 const MISSES_LABEL: &str = "Not matching";
+
+/// A preview's crop showing all of its window.
+const WHOLE: RectF = RectF::new(0.0, 0.0, 1.0, 1.0);
 
 /// Part of the screen's width and height a peeked window takes at most.
 const PEEK_SHARE: (f32, f32) = (0.84, 0.8);
@@ -112,37 +119,154 @@ const PEEK_DIM: f32 = 0.22;
 /// its usual strength.
 type Settled = Option<(RectF, f32)>;
 
-/// What the exposé's spread of a scene needs of the search and the
-/// keyboard: the matches, if a search has any, and the window peeked at.
+/// What placing a scene's windows needs of the search and the keyboard:
+/// the matches, if a search has any, and the window peeked at.
 struct Focused<'a> {
   matches: Option<&'a [isize]>,
   peeked: Option<isize>,
 }
 
-/// Where each window of `scene` settles, given its `tiles` as laid out:
-/// there, or spread as `spread` has it. `None` for a window not shown,
-/// e.g. a stack's other tab where it isn't spread. Crops each preview as
-/// it then shows, and notes where its shelf is. With `whole`, a window
-/// reaching past what the scene shows shows whole, e.g. landing from the
-/// exposé, which spreads them whole: cropped then, it would stretch.
-fn scene_rects(
+impl Focused<'_> {
+  /// Whether a search is on that window `hwnd` doesn't match.
+  fn misses(&self, hwnd: isize) -> bool {
+    self.matches.is_some_and(|matches| !matches.contains(&hwnd))
+  }
+}
+
+/// What placing a window goes by.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Placed {
+  hwnd: isize,
+  /// Where it is on screen, or a minimized one would be restored to.
+  screen_rect: RectF,
+  is_minimized: bool,
+  is_hidden_tab: bool,
+}
+
+impl Placed {
+  fn of(window: &SceneWindow) -> Self {
+    Self {
+      hwnd: window.preview.hwnd,
+      screen_rect: window.preview.screen_rect,
+      is_minimized: window.is_minimized,
+      is_hidden_tab: window.is_hidden_tab,
+    }
+  }
+}
+
+/// Where a scene's windows settle, by position, and the crop each preview
+/// takes there, if a new one; with the band the scene's shelf takes and
+/// the room its workspace is laid out in, while it is.
+#[derive(Debug, PartialEq)]
+struct Placement {
+  rects: Vec<Settled>,
+  crops: Vec<Option<RectF>>,
+  shelf: Option<(RectF, &'static str)>,
+  room: Option<RectF>,
+}
+
+impl Placement {
+  /// Crops `scene`'s previews and notes its shelf and room as it has
+  /// them. Returns where each window settles.
+  fn apply(self, scene: &mut Scene) -> Vec<Settled> {
+    for (window, crop) in scene.windows.iter_mut().zip(self.crops) {
+      if let Some(crop) = crop {
+        window.preview.tile.crop = crop;
+      }
+    }
+    scene.shelf = self.shelf;
+    scene.room = self.room;
+    self.rects
+  }
+}
+
+/// Whether `window` goes on the shelf, as `placing` has minimized windows
+/// and a search's misses.
+fn is_shelved(
+  window: &Placed,
+  placing: &Placing,
+  focused: &Focused,
+) -> bool {
+  let misses = placing.search == OverviewExposeSearch::Shelf
+    && focused.misses(window.hwnd);
+  misses || (placing.shelves_minimized && window.is_minimized)
+}
+
+/// Where a scene's `windows` settle while it is shown: spread as
+/// `placing` has it, while the layout or a search spreads them, or else
+/// as laid out, `content` (what of the workspace it shows, in screen
+/// coordinates) fitted in the room the shelf leaves. `None` for a window
+/// not shown, e.g. a stack's other tab where they aren't spread.
+fn place(
+  windows: &[Placed],
+  content: &RectF,
+  placing: &Placing,
+  focused: &Focused,
+) -> Placement {
+  let spreads = placing.spreads
+    || (placing.search == OverviewExposeSearch::Spread
+      && focused.matches.is_some());
+  if spreads {
+    let (rects, shelf) = spread_windows(windows, placing, focused);
+    let crops = rects.iter().map(|rect| rect.map(|_| WHOLE)).collect();
+    return Placement {
+      rects,
+      crops,
+      shelf,
+      room: None,
+    };
+  }
+
+  let mut rects = vec![None; windows.len()];
+  let shelved = windows
+    .iter()
+    .enumerate()
+    .filter(|(_, window)| {
+      !window.is_hidden_tab && is_shelved(window, placing, focused)
+    })
+    .collect::<Vec<_>>();
+  let (room, shelf) = shelve(&shelved, placing, focused, &mut rects);
+
+  let view = CardView::fitted(content, &room);
+  let mut crops = vec![None; windows.len()];
+  for ((window, settled), crop) in
+    windows.iter().zip(&mut rects).zip(&mut crops)
+  {
+    if settled.is_some() {
+      *crop = Some(WHOLE);
+      continue;
+    }
+    // Laid out, a stack shows its shown tab only, and a minimized window
+    // has no place.
+    if window.is_hidden_tab || window.is_minimized {
+      continue;
+    }
+    if let Some(tile) = view.tile(&window.screen_rect) {
+      *crop = Some(tile.crop);
+      *settled = Some((tile.rect, 1.0));
+    }
+  }
+
+  enlarge(&mut rects, windows, focused.peeked, &placing.view);
+  Placement {
+    rects,
+    crops,
+    shelf,
+    room: Some(room),
+  }
+}
+
+/// Where each window of a scene landing on close settles: as laid out,
+/// given its `tiles`, with neither shelf nor peek. With `whole`, a window
+/// reaching past what the scene shows shows whole, as when landing from
+/// spread windows: cropped then, it would stretch. `None` for a stack's
+/// other tabs and minimized windows.
+fn landing_rects(
   scene: &mut Scene,
   tiles: &[Option<Tile>],
-  spread_as: Option<&Spread>,
   whole: bool,
-  focused: &Focused,
 ) -> Vec<Settled> {
-  if let Some(how) = spread_as {
-    for window in &mut scene.windows {
-      window.preview.tile.crop = RectF::new(0.0, 0.0, 1.0, 1.0);
-    }
-    let windows = scene.windows.iter().collect::<Vec<_>>();
-    let (rects, shelf) = spread_windows(&windows, how, focused);
-    scene.shelf = shelf;
-    return rects;
-  }
   scene.shelf = None;
-
   scene
     .windows
     .iter_mut()
@@ -150,102 +274,118 @@ fn scene_rects(
     .map(|(window, tile)| {
       let tile = tile.as_ref()?;
       let (rect, crop) = if whole {
-        (tile.whole(), RectF::new(0.0, 0.0, 1.0, 1.0))
+        (tile.whole(), WHOLE)
       } else {
         (tile.rect, tile.crop)
       };
       window.preview.tile.crop = crop;
-      // Only the exposé shows a stack's other tabs and minimized windows.
       (!window.is_hidden_tab && !window.is_minimized)
         .then_some((rect, 1.0))
     })
     .collect()
 }
 
-/// Where the exposé shows each of `windows`, every tab of a stack
-/// and minimized window a window of its own. During a search, as `how`'s
+/// Where spread windows show each of `windows`, every tab of a stack and
+/// minimized window a window of its own. During a search, as `placing`'s
 /// search mode has it: the matches alone, all of them, or the misses on
 /// the shelf; `search_strength` dims the misses shown. Minimized windows
-/// go on the shelf too if `how` has them there. A peeked window shows
+/// go on the shelf too if `placing` has them there. A peeked window shows
 /// enlarged, the rest dimmed. `None` for a window left out. Also returns
 /// the band the shelf takes, and its label.
 fn spread_windows(
-  windows: &[&SceneWindow],
-  how: &Spread,
+  windows: &[Placed],
+  placing: &Placing,
   focused: &Focused,
 ) -> (Vec<Settled>, Option<(RectF, &'static str)>) {
-  let is_miss = |hwnd: isize| {
-    focused
-      .matches
-      .is_some_and(|matches| !matches.contains(&hwnd))
-  };
-  let candidates =
-    windows.iter().copied().enumerate().filter(|(_, window)| {
-      how.search != OverviewExposeSearch::Spread
-        || !is_miss(window.preview.hwnd)
-    });
-  let is_shelved = |window: &SceneWindow| {
-    let misses = how.search == OverviewExposeSearch::Shelf
-      && is_miss(window.preview.hwnd);
-    misses || (how.shelves_minimized && window.is_minimized)
-  };
-  let (shelved, shown): (Vec<_>, Vec<_>) =
-    candidates.partition(|(_, window)| is_shelved(window));
-  let screen_rects = |windows: &[(usize, &SceneWindow)]| {
-    windows
-      .iter()
-      .map(|(_, window)| window.preview.screen_rect)
-      .collect::<Vec<_>>()
-  };
+  let candidates = windows.iter().enumerate().filter(|(_, window)| {
+    placing.search != OverviewExposeSearch::Spread
+      || !focused.misses(window.hwnd)
+  });
+  let (shelved, shown): (Vec<_>, Vec<_>) = candidates
+    .partition(|(_, window)| is_shelved(window, placing, focused));
 
   let mut rects = vec![None; windows.len()];
-  let mut room = how.area;
-  let mut band = None;
-  if !shelved.is_empty() {
-    let shelf = shelf(
-      &screen_rects(&shelved),
-      &how.area,
-      how.how.gap,
-      how.shelf.height,
-      how.shelf.label,
-    );
-    for ((index, _), rect) in shelved.iter().zip(shelf.rects) {
-      rects[*index] = Some((rect, 1.0));
-    }
-    let has_misses = shelved
-      .iter()
-      .any(|(_, window)| is_miss(window.preview.hwnd));
-    let label = if has_misses {
-      MISSES_LABEL
-    } else {
-      SHELF_LABEL
-    };
-    room = shelf.room;
-    band = Some((shelf.band, label));
-  }
+  let (room, band) = shelve(&shelved, placing, focused, &mut rects);
 
-  let slots = arrange(&screen_rects(&shown), &room, &how.how);
+  let screen_rects = shown
+    .iter()
+    .map(|(_, window)| window.screen_rect)
+    .collect::<Vec<_>>();
+  let slots = arrange(&screen_rects, &room, &placing.how);
   for ((index, _), slot) in shown.iter().zip(slots) {
     rects[*index] = Some((slot, 1.0));
   }
 
-  let peeked = focused
-    .peeked
-    .and_then(|hwnd| windows.iter().position(|w| w.preview.hwnd == hwnd));
-  if let Some(peeked) = peeked {
-    for (index, settled) in rects.iter_mut().enumerate() {
-      if let Some((rect, strength)) = settled {
-        if index == peeked {
-          *rect =
-            peek_rect(&windows[index].preview.screen_rect, &how.view);
-          *strength = 1.0;
-        } else {
-          *strength *= PEEK_DIM;
-        }
+  enlarge(&mut rects, windows, focused.peeked, &placing.view);
+  (rects, band)
+}
+
+/// Puts `shelved` (windows by their position in `rects`) on the shelf
+/// along the bottom of `placing`'s area, if any, under a label saying
+/// what they are. Returns the room left above it, and the band it takes
+/// with its label.
+fn shelve(
+  shelved: &[(usize, &Placed)],
+  placing: &Placing,
+  focused: &Focused,
+  rects: &mut [Settled],
+) -> (RectF, Option<(RectF, &'static str)>) {
+  if shelved.is_empty() {
+    return (placing.area, None);
+  }
+  let screen_rects = shelved
+    .iter()
+    .map(|(_, window)| window.screen_rect)
+    .collect::<Vec<_>>();
+  let shelf = shelf(
+    &screen_rects,
+    &placing.area,
+    placing.how.gap,
+    placing.shelf.height,
+    placing.shelf.label,
+  );
+  for ((index, _), rect) in shelved.iter().zip(shelf.rects) {
+    if let Some(settled) = rects.get_mut(*index) {
+      *settled = Some((rect, 1.0));
+    }
+  }
+  let has_misses = shelved
+    .iter()
+    .any(|(_, window)| focused.misses(window.hwnd));
+  let label = if has_misses {
+    MISSES_LABEL
+  } else {
+    SHELF_LABEL
+  };
+  (shelf.room, Some((shelf.band, label)))
+}
+
+/// Enlarges window `peeked` of `windows`, if shown, to most of `view`,
+/// dimming the rest shown.
+fn enlarge(
+  rects: &mut [Settled],
+  windows: &[Placed],
+  peeked: Option<isize>,
+  view: &RectF,
+) {
+  let Some(peeked) = peeked.and_then(|hwnd| {
+    windows.iter().position(|window| window.hwnd == hwnd)
+  }) else {
+    return;
+  };
+  if rects.get(peeked).is_none_or(Option::is_none) {
+    return;
+  }
+  for (index, settled) in rects.iter_mut().enumerate() {
+    if let Some((rect, strength)) = settled {
+      if index == peeked {
+        *rect = peek_rect(&windows[index].screen_rect, view);
+        *strength = 1.0;
+      } else {
+        *strength *= PEEK_DIM;
       }
     }
   }
-  (rects, band)
 }
 
 /// Where a window at `screen_rect` shows while peeked at: as large as
@@ -525,7 +665,7 @@ impl Screen {
     };
     let scene_area = self.scene_area;
     let strip = self.strip();
-    let spread_as = self.spread_as(frame);
+    let placing = self.placing(frame);
 
     // Opening, they fly out one after another, out from the focused one,
     // each popping as its turn comes. Flying out as one, none pops: all
@@ -555,20 +695,21 @@ impl Screen {
       let tiles = scene_tiles(scene, workspace, frame, strip, &scene_area);
 
       // A scene being zoomed into lands as laid out, where the real
-      // windows are.
-      let spreading = spreads && closing != Some(index);
-      let matches = search_matches(workspace, &self.focus);
-      let focused = Focused {
-        matches: matches.as_deref(),
-        peeked: self.focus.peeked,
+      // windows are, whole if they were spread.
+      let rects = if closing == Some(index) {
+        let whole = scene.room.is_none();
+        landing_rects(scene, &tiles, whole)
+      } else {
+        let matches = search_matches(workspace, &self.focus);
+        let focused = Focused {
+          matches: matches.as_deref(),
+          peeked: self.focus.peeked,
+        };
+        let content = scene_content(workspace, frame, strip);
+        let placed =
+          scene.windows.iter().map(Placed::of).collect::<Vec<_>>();
+        place(&placed, &content, &placing, &focused).apply(scene)
       };
-      let rects = scene_rects(
-        scene,
-        &tiles,
-        spreading.then_some(&spread_as),
-        spreads,
-        &focused,
-      );
 
       for ((window, rect), tile) in
         scene.windows.iter_mut().zip(rects).zip(&tiles)
@@ -654,11 +795,11 @@ impl Screen {
   }
 
   /// The workspace whose room a search gathers the matches of every
-  /// workspace in (`expose.search_scope: all`), while it has any: the one
-  /// shown as the gathering began, which stepping through the matches
-  /// leaves in place. Notes it, or that none gathers.
+  /// workspace in (`search_scope: all`), spreading them, while it has
+  /// any: the one shown as the gathering began, which stepping through
+  /// the matches leaves in place. Notes it, or that none gathers.
   fn sync_gather_home(&mut self) -> Option<usize> {
-    let gathers = self.focus.layout.spreads_windows()
+    let gathers = self.focus.layout.has_scene()
       && self.closing_card().is_none()
       && self.focus.layout.layout.search_scope
         == OverviewExposeSearchScope::All
@@ -704,7 +845,7 @@ impl Screen {
     let Some(frame) = &self.frame else {
       return;
     };
-    let spread_as = self.spread_as(frame);
+    let placing = self.placing(frame);
     let matches = frame
       .workspaces
       .iter()
@@ -725,9 +866,11 @@ impl Screen {
     let (rects, band) = {
       let windows = members
         .iter()
-        .map(|&(scene, window)| &self.scenes[scene].windows[window])
+        .map(|&(scene, window)| {
+          Placed::of(&self.scenes[scene].windows[window])
+        })
         .collect::<Vec<_>>();
-      spread_windows(&windows, &spread_as, &focused)
+      spread_windows(&windows, &placing, &focused)
     };
 
     let mut targets = self
@@ -747,6 +890,7 @@ impl Screen {
       .enumerate()
     {
       scene.shelf = if index == home { band } else { None };
+      scene.room = None;
 
       for (window, target) in scene.windows.iter_mut().zip(targets) {
         let Some((rect, strength)) = target else {
@@ -755,7 +899,7 @@ impl Screen {
           continue;
         };
 
-        window.preview.tile.crop = RectF::new(0.0, 0.0, 1.0, 1.0);
+        window.preview.tile.crop = WHOLE;
         let is_unseen = window.alpha() <= 0.05;
         let search =
           search_strength(workspace, &self.focus, window.preview.hwnd);
@@ -798,11 +942,12 @@ impl Screen {
     }
   }
 
-  /// How the layout spreads a scene of `frame` over the scene area.
-  fn spread_as(&self, frame: &ScreenFrame) -> Spread {
+  /// How the layout places a scene of `frame` over the scene area.
+  fn placing(&self, frame: &ScreenFrame) -> Placing {
     let layout = &self.focus.layout.layout;
-    Spread {
+    Placing {
       area: self.scene_area,
+      spreads: self.focus.layout.spreads_windows(),
       how: Arrangement {
         style: layout.arrange,
         gap: self.metrics.px(layout.window_gap.max(0.0)),
@@ -829,21 +974,27 @@ impl Screen {
 
   /// Sends the shown workspace's working area at `pace` where the scene
   /// lays it out (a scrolling workspace's whole strip reaches past it),
-  /// holding still for a zoom.
+  /// in the room its shelf leaves, holding still for a zoom.
   fn retarget_workspace_rect(&mut self, snap: bool, pace: &OverviewPace) {
     let strip = self.strip();
     let Some(frame) = &self.frame else {
       return;
     };
+    let selected = self.focus.selected;
     let shown = frame
       .workspaces
-      .get(self.focus.selected)
+      .get(selected)
       .filter(|_| self.closing_card().is_none());
+    let room = self
+      .scenes
+      .get(selected)
+      .and_then(|scene| scene.room)
+      .unwrap_or(self.scene_area);
     if let (true, Some(overlays), Some(shown)) =
       (self.focus.layout.has_scene(), &mut self.overlays, shown)
     {
       let content = scene_content(shown, frame, strip);
-      let area = CardView::fitted(&content, &self.scene_area)
+      let area = CardView::fitted(&content, &room)
         .map(&RectF::from_rect(&frame.rect));
       overlays.workspace_rect.aim(&area, pace, snap);
     }
@@ -973,17 +1124,169 @@ fn slide_offset(slide: (f32, f32), order: Ordering) -> (f32, f32) {
 #[cfg(test)]
 mod tests {
   use super::{
-    gathered_windows, peek_rect, ripple_delays, scene_window_shown,
-    PEEK_SHARE,
+    gathered_windows, peek_rect, place, ripple_delays, scene_window_shown,
+    Focused, Placed, Placing, ShelfLook, MISSES_LABEL, PEEK_DIM,
+    PEEK_SHARE, SHELF_LABEL, WHOLE,
   };
   use crate::{
     overview::{
+      expose::Arrangement,
       layout::{RectF, Tile},
       scene::{Scene, SceneWindow},
       thumbnails::Preview,
     },
-    OverviewSpringPace,
+    OverviewExposeArrange, OverviewExposeSearch, OverviewSpringPace,
   };
+
+  const SCREEN: RectF = RectF::new(0.0, 0.0, 1920.0, 1080.0);
+
+  /// Two windows side by side on `SCREEN`, a minimized one and a stack's
+  /// other tab.
+  fn placed() -> [Placed; 4] {
+    let window = |hwnd, x, is_minimized, is_hidden_tab| Placed {
+      hwnd,
+      screen_rect: RectF::new(x, 0.0, 960.0, 1080.0),
+      is_minimized,
+      is_hidden_tab,
+    };
+    [
+      window(1, 0.0, false, false),
+      window(2, 960.0, false, false),
+      window(3, 0.0, true, false),
+      window(4, 960.0, false, true),
+    ]
+  }
+
+  /// Laid-out windows over a scene area inside `SCREEN`, searches shown
+  /// as `search`, minimized windows shelved if `shelves`.
+  fn laid_out(search: OverviewExposeSearch, shelves: bool) -> Placing {
+    Placing {
+      area: RectF::new(100.0, 100.0, 1720.0, 880.0),
+      how: Arrangement {
+        style: OverviewExposeArrange::Grid,
+        gap: 24.0,
+        largest: 0.94,
+        small_window_boost: 0.0,
+        readable_floor: 0.0,
+        work: SCREEN,
+      },
+      spreads: false,
+      shelf: ShelfLook {
+        height: 96.0,
+        label: 20.0,
+      },
+      shelves_minimized: shelves,
+      search,
+      view: SCREEN,
+    }
+  }
+
+  const NO_SEARCH: Focused = Focused {
+    matches: None,
+    peeked: None,
+  };
+
+  #[test]
+  fn laid_out_windows_show_as_on_screen_fitted_in_the_room() {
+    let placing = laid_out(OverviewExposeSearch::Spread, false);
+    let placement = place(&placed(), &SCREEN, &placing, &NO_SEARCH);
+
+    let [Some((left, _)), Some((right, _)), None, None] =
+      placement.rects[..]
+    else {
+      panic!("{:?}", placement.rects);
+    };
+    // Side by side, filling the area's height.
+    assert!((left.h - 880.0).abs() < 0.01, "{left:?}");
+    assert!((right.x - left.right()).abs() < 0.01);
+    assert_eq!(placement.room, Some(placing.area));
+    assert_eq!(placement.shelf, None);
+  }
+
+  #[test]
+  fn laid_out_windows_make_room_for_a_shelf_of_minimized_ones() {
+    let placing = laid_out(OverviewExposeSearch::Spread, true);
+    let placement = place(&placed(), &SCREEN, &placing, &NO_SEARCH);
+
+    let (band, label) = placement.shelf.expect("a shelf");
+    assert_eq!(label, SHELF_LABEL);
+    let room = placement.room.expect("laid out");
+    assert!(room.bottom() <= band.y, "{room:?} {band:?}");
+
+    let minimized = placement.rects[2].expect("on the shelf").0;
+    assert!((minimized.bottom() - placing.area.bottom()).abs() < 0.01);
+    assert_eq!(placement.crops[2], Some(WHOLE));
+    for (rect, _) in placement.rects[..2].iter().flatten() {
+      assert!(rect.bottom() <= room.bottom() + 0.01, "{rect:?}");
+    }
+    assert_eq!(placement.rects[3], None);
+  }
+
+  #[test]
+  fn a_search_spreads_laid_out_windows_matches_alone() {
+    let placing = laid_out(OverviewExposeSearch::Spread, false);
+    let focused = Focused {
+      matches: Some(&[2]),
+      peeked: None,
+    };
+    let placement = place(&placed(), &SCREEN, &placing, &focused);
+
+    assert_eq!(placement.room, None);
+    assert!(placement.rects[0].is_none());
+    assert!(placement.rects[1].is_some());
+    assert_eq!(placement.crops[1], Some(WHOLE));
+    // A miss fades out where it is, cropped as it was.
+    assert_eq!(placement.crops[0], None);
+  }
+
+  #[test]
+  fn a_dimming_search_leaves_laid_out_windows_in_place() {
+    let placing = laid_out(OverviewExposeSearch::Dim, false);
+    let focused = Focused {
+      matches: Some(&[2]),
+      peeked: None,
+    };
+    assert_eq!(
+      place(&placed(), &SCREEN, &placing, &focused),
+      place(&placed(), &SCREEN, &placing, &NO_SEARCH)
+    );
+  }
+
+  #[test]
+  fn a_shelving_search_shelves_the_misses_of_laid_out_windows() {
+    let placing = laid_out(OverviewExposeSearch::Shelf, false);
+    let focused = Focused {
+      matches: Some(&[2]),
+      peeked: None,
+    };
+    let placement = place(&placed(), &SCREEN, &placing, &focused);
+
+    let (band, label) = placement.shelf.expect("a shelf");
+    assert_eq!(label, MISSES_LABEL);
+    let miss = placement.rects[0].expect("on the shelf").0;
+    assert!(miss.y >= band.y, "{miss:?} {band:?}");
+    let room = placement.room.expect("laid out");
+    let matched = placement.rects[1].expect("laid out").0;
+    assert!(matched.bottom() <= room.bottom() + 0.01, "{matched:?}");
+  }
+
+  #[test]
+  fn a_peeked_laid_out_window_grows_over_the_rest_dimmed() {
+    let placing = laid_out(OverviewExposeSearch::Spread, false);
+    let focused = Focused {
+      matches: None,
+      peeked: Some(1),
+    };
+    let placement = place(&placed(), &SCREEN, &placing, &focused);
+
+    let (peeked, strength) = placement.rects[0].expect("shown");
+    assert_eq!(peeked, peek_rect(&placed()[0].screen_rect, &SCREEN));
+    assert!((strength - 1.0).abs() < f32::EPSILON);
+    let (_, other) = placement.rects[1].expect("shown");
+    assert!((other - PEEK_DIM).abs() < f32::EPSILON);
+    // Still laid out, for the slab behind them.
+    assert!(placement.room.is_some());
+  }
 
   fn scene(hwnds: &[isize]) -> Scene {
     let windows = hwnds
