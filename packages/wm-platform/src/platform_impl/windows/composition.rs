@@ -1277,13 +1277,15 @@ const RIM_WIDTH: f32 = 1.0;
 
 /// The inputs a stroked ring's geometry is derived from: the overlay's own
 /// (already-outset) size in pixels, the border width the stroke is drawn
-/// at, the ring's *outer* corner radius, and how far its glow reaches
-/// past it and the empty `margin` past that (see
+/// at and how far it also reaches under the window (see
+/// `BorderOverlayParams::overlap`), the ring's *outer* corner radius, and
+/// how far its glow reaches past it and the empty `margin` past that (see
 /// `BorderOverlayParams::margin`), which the ring is inset by.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Ring {
   size: Vector2,
   width: f32,
+  overlap: f32,
   corner_radius: f32,
   glow_reach: f32,
   margin: f32,
@@ -1293,6 +1295,12 @@ impl Ring {
   /// How far in from the overlay's edge the ring's outer edge is.
   fn inset(self) -> f32 {
     self.margin.max(0.0) + self.glow_reach.max(0.0)
+  }
+
+  /// Thickness of the stroked band: the visible width plus the part
+  /// under the window.
+  fn band(self) -> f32 {
+    self.width.max(0.0) + self.overlap.max(0.0)
   }
 }
 
@@ -1328,14 +1336,14 @@ fn set_path(
 }
 
 /// Derives a [`Ring`]'s centerline geometry, i.e. the rounded rectangle a
-/// stroke of `ring.width` must follow for the resulting band to span
-/// exactly from the overlay's outer rect inwards to the tracked window's
-/// own rect.
+/// stroke of [`Ring::band`] must follow for the resulting band to span
+/// exactly from the overlay's outer rect inwards to `ring.overlap` inside
+/// the tracked window's own rect.
 ///
 /// A composition stroke straddles its geometry, half of it on either side,
-/// so the path is inset by half the width and its radius shrunk by the
+/// so the path is inset by half the band and its radius shrunk by the
 /// same amount -- leaving the band's outer edge at `ring.corner_radius`
-/// and its inner edge at `ring.corner_radius - ring.width`, both exact
+/// and its inner edge at `ring.corner_radius - ring.band()`, both exact
 /// curves rather than the old hole punch's `CreateRoundRectRgn`
 /// approximation.
 ///
@@ -1344,13 +1352,14 @@ fn set_path(
 /// size (or its corner radius) degenerates gracefully instead of
 /// producing a negative extent, which composition rejects.
 fn ring_geometry(ring: Ring) -> (Vector2, Vector2, f32) {
-  let half = ring.width.max(0.0) / 2.0;
+  let half = ring.band() / 2.0;
 
   inset_path(ring.size, ring.inset() + half, ring.corner_radius - half)
 }
 
-/// The path and thickness of the hairline along `ring`'s inner edge: the
-/// innermost [`RIM_WIDTH`] of the ring's band.
+/// The path and thickness of the hairline along `ring`'s visible inner
+/// edge, i.e. the window's own: the innermost [`RIM_WIDTH`] of its
+/// `width`, ignoring the overlap hidden under the window.
 fn rim_geometry(ring: Ring) -> ((Vector2, Vector2, f32), f32) {
   let width = ring.width.max(0.0);
   let thickness = RIM_WIDTH.min(width);
@@ -1523,7 +1532,7 @@ impl BorderVisual {
       X: 0.0,
       Y: reach + (ring.size.Y - 2.0 * reach).max(0.0) * HIGHLIGHT_FALLOFF,
     })?;
-    self.shape.SetStrokeThickness(ring.width.max(0.0))?;
+    self.shape.SetStrokeThickness(ring.band())?;
     set_path(&self.geometry, ring_geometry(ring))?;
 
     let (rim_path, rim_thickness) = rim_geometry(ring);
@@ -1576,17 +1585,19 @@ impl BorderVisual {
     Ok(())
   }
 
-  /// Updates the border width, i.e. the stroke's thickness, how far the
-  /// glow reaches past it, and the empty `margin` past the glow.
+  /// Updates the border width, how far the band reaches under the window,
+  /// how far the glow reaches past it, and the empty `margin` past the
+  /// glow.
   ///
-  /// The overlay's `HWND` is outset by all three, so callers must resize
-  /// the window (and hence call [`set_rect`]) when their sum changes --
-  /// this only updates what is drawn inside it.
+  /// The overlay's `HWND` is outset by all but `overlap`, so callers must
+  /// resize the window (and hence call [`set_rect`]) when their sum
+  /// changes -- this only updates what is drawn inside it.
   ///
   /// [`set_rect`]: BorderVisual::set_rect
   pub(crate) fn set_widths(
     &self,
     width: f32,
+    overlap: f32,
     glow_reach: f32,
     margin: f32,
   ) -> crate::Result<()> {
@@ -1594,6 +1605,7 @@ impl BorderVisual {
 
     Ok(self.apply_ring(Ring {
       width,
+      overlap,
       glow_reach,
       margin,
       ..self.ring.get()
@@ -1724,6 +1736,7 @@ fn build_border_visual_tree(
     ring: Cell::new(Ring {
       size: Vector2 { X: 0.0, Y: 0.0 },
       width: params.width,
+      overlap: params.overlap,
       corner_radius: params.corner_radius,
       glow_reach: 0.0,
       margin: 0.0,
@@ -1738,6 +1751,7 @@ fn build_border_visual_tree(
       Y: pixels_to_dips(rect.height()),
     },
     width: params.width,
+    overlap: params.overlap,
     corner_radius: params.corner_radius,
     glow_reach: params.glow.reach,
     margin: params.margin(),
@@ -3145,6 +3159,7 @@ mod tests {
     let (offset, size, corner_radius) = ring_geometry(Ring {
       size: Vector2 { X: 800.0, Y: 600.0 },
       width: 4.0,
+      overlap: 0.0,
       corner_radius: 10.0,
       glow_reach: 0.0,
       margin: 0.0,
@@ -3162,6 +3177,7 @@ mod tests {
     let (offset, size, corner_radius) = ring_geometry(Ring {
       size: Vector2 { X: 800.0, Y: 600.0 },
       width: 0.0,
+      overlap: 0.0,
       corner_radius: 10.0,
       glow_reach: 0.0,
       margin: 0.0,
@@ -3180,6 +3196,7 @@ mod tests {
     let (_, size, corner_radius) = ring_geometry(Ring {
       size: Vector2 { X: 20.0, Y: 10.0 },
       width: 40.0,
+      overlap: 0.0,
       corner_radius: 2.0,
       glow_reach: 0.0,
       margin: 0.0,
@@ -3196,6 +3213,7 @@ mod tests {
     let (offset, size, _) = ring_geometry(Ring {
       size: Vector2 { X: 100.0, Y: 50.0 },
       width: -8.0,
+      overlap: 0.0,
       corner_radius: 4.0,
       glow_reach: 0.0,
       margin: 0.0,
@@ -3205,10 +3223,42 @@ mod tests {
     assert_eq!(size, Vector2 { X: 100.0, Y: 50.0 });
   }
 
+  /// The overlap widens the band inwards only: its outer edge stays on
+  /// the overlay's rect, and its inner edge lands the overlap inside the
+  /// window, concentric with the window's corners.
+  #[test]
+  fn overlap_widens_the_band_inwards() {
+    let (offset, size, corner_radius) = ring_geometry(Ring {
+      size: Vector2 { X: 800.0, Y: 600.0 },
+      width: 2.0,
+      overlap: 1.0,
+      corner_radius: 10.0,
+      glow_reach: 0.0,
+      margin: 0.0,
+    });
+
+    assert_eq!(offset, Vector2 { X: 1.5, Y: 1.5 });
+    assert_eq!(size, Vector2 { X: 797.0, Y: 597.0 });
+    assert!((corner_radius - 8.5).abs() < f32::EPSILON);
+  }
+
+  /// The rim stays on the window's edge, not on the band's hidden one.
+  #[test]
+  fn rim_ignores_the_overlap() {
+    let flush = ring(4.0, 10.0, 6.0);
+    let overlapping = Ring {
+      overlap: 2.0,
+      ..flush
+    };
+
+    assert_eq!(rim_geometry(overlapping), rim_geometry(flush));
+  }
+
   fn ring(width: f32, corner_radius: f32, glow_reach: f32) -> Ring {
     Ring {
       size: Vector2 { X: 800.0, Y: 600.0 },
       width,
+      overlap: 0.0,
       corner_radius,
       glow_reach,
       margin: 0.0,

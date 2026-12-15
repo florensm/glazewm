@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::Context;
 pub(crate) use overlays::{
-  border_hidden_for_fullscreen, border_overlay_params_for,
+  border_hidden_for_fullscreen, border_overlay_params_for, corner_scale,
   defer_window_frame, follow_window_frame, overlay_entry,
   overlay_params_for, overlay_z_anchor, resync_overlays_and_tab_bars,
   resync_settling_overlays, surrogate_effects_for, track_overlays,
@@ -510,21 +510,24 @@ pub(crate) fn focus_blend<O: SyncableOverlay>(
   set: EffectSet,
   config: &UserConfig,
 ) -> Option<StyleBlend<O::Params>> {
+  let scale = state.corner_scale(window_id);
+
   match state.animation_manager.focus_mix(&window_id, set, config) {
     Some(mix) => {
-      let from = O::params_for(mix.from, config);
+      let from = O::params_for(mix.from, scale, config);
       if from.is_none() && O::shows_at_once(mix.from, mix.to, config) {
-        return O::params_for(mix.to, config).map(StyleBlend::settled);
+        return O::params_for(mix.to, scale, config)
+          .map(StyleBlend::settled);
       }
 
       StyleBlend::between(
         from,
-        O::params_for(mix.to, config),
+        O::params_for(mix.to, scale, config),
         mix.t,
         O::transparent,
       )
     }
-    None => O::params_for(set, config).map(StyleBlend::settled),
+    None => O::params_for(set, scale, config).map(StyleBlend::settled),
   }
 }
 
@@ -1139,10 +1142,14 @@ fn redraw_containers(
             .prev_effects_window
             .as_ref()
             .is_some_and(|w| w.id() == id);
-          let (opacity, _, from) =
-            surrogate_effects_for(window.effect_set(was_focused), config);
+          let (opacity, _, from) = surrogate_effects_for(
+            window.effect_set(was_focused),
+            corner_scale(window),
+            config,
+          );
           let (_, _, to) = surrogate_effects_for(
             window.effect_set(id == focused_container.id()),
+            corner_scale(window),
             config,
           );
 
@@ -2448,7 +2455,8 @@ fn cover_unanimated_uncloaks(
     };
     let hiding = hiding.get_or_insert_with(|| hidden_by_pass(windows));
     let set = window.effect_set(window.id() == focused_container.id());
-    let (_, corner_style, _) = surrogate_effects_for(set, config);
+    let (_, corner_style, _) =
+      surrogate_effects_for(set, corner_scale(window), config);
 
     if let Some(cover) =
       CompanionCover::new(&window.native(), &rect, &corner_style, hiding)
@@ -2504,7 +2512,8 @@ fn cover_unanimated_move(
   }
 
   let set = window.effect_set(id == focused_container.id());
-  let (_, corner_style, _) = surrogate_effects_for(set, config);
+  let (_, corner_style, _) =
+    surrogate_effects_for(set, corner_scale(window), config);
 
   if let Some(cover) =
     CompanionCover::new(&window.native(), rect, &corner_style, &[])
@@ -2920,10 +2929,16 @@ fn park_switch_borders(
       continue;
     }
 
-    let (_, _, from) =
-      surrogate_effects_for(window.effect_set(entry.was_focused), config);
-    let (_, _, to) =
-      surrogate_effects_for(window.effect_set(*id == focused_id), config);
+    let (_, _, from) = surrogate_effects_for(
+      window.effect_set(entry.was_focused),
+      corner_scale(&window),
+      config,
+    );
+    let (_, _, to) = surrogate_effects_for(
+      window.effect_set(*id == focused_id),
+      corner_scale(&window),
+      config,
+    );
     let Some(blend) = StyleBlend::between(
       from.border,
       to.border,

@@ -5,6 +5,7 @@ use tracing::debug;
 use wm_common::{EffectSet, WindowEffectConfig};
 use wm_platform::OpacityValue;
 
+use super::corner_scale;
 use crate::{
   models::WindowContainer,
   traits::{CommonGetters, WindowGetters},
@@ -74,9 +75,9 @@ fn apply_corner_effect(
   window: &WindowContainer,
   effect_config: &WindowEffectConfig,
 ) {
-  _ = window
-    .native()
-    .set_corner_style(&effect_config.resolved_corner_style());
+  _ = window.native().set_corner_style(
+    &effect_config.resolved_corner_style(corner_scale(window)),
+  );
 }
 
 fn apply_transparency_effect(

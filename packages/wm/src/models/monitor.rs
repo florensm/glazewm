@@ -59,6 +59,12 @@ impl Monitor {
     self.0.borrow().native_properties.clone()
   }
 
+  /// The monitor's DPI scale, e.g. `1.5` at 150%, without cloning its
+  /// other properties.
+  pub fn scale_factor(&self) -> f32 {
+    self.0.borrow().native_properties.scale_factor
+  }
+
   pub fn set_native_properties(
     &self,
     native_properties: NativeMonitorProperties,
