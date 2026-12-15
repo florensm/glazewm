@@ -88,8 +88,8 @@ use crate::{
     },
     scene::Scene,
     state::{
-      all_workspaces, ExposeKeys, Hit, Interaction, Key, Modifier,
-      Orientation, ScreenFocus, SearchField, ShortcutGroup, WmFocus,
+      all_workspaces, Hit, Interaction, Key, Modifier, ScreenFocus,
+      SearchField, ShortcutGroup, WmFocus,
     },
     tab_bars::CardTabBar,
     thumbnails::{Picture, Preview},
@@ -109,8 +109,8 @@ const WM_OPEN_OVERVIEW: u32 = WM_APP + 1;
 /// overview shows.
 const WM_UPDATE_OVERVIEW: u32 = WM_APP + 2;
 
-/// Posted with the requested layout's index in
-/// `OverviewLayoutMode::ALL` in `WPARAM`.
+/// Posted with the requested layout's index in the style's layouts in
+/// `WPARAM`.
 const WM_TOGGLE_OVERVIEW: u32 = WM_APP + 3;
 
 /// Posted to close the overview.
@@ -220,11 +220,7 @@ impl NativeOverview {
   /// Switches the open overview to `layout`, or cancels it if it already
   /// shows that.
   pub fn toggle(&self, layout: OverviewLayoutMode) {
-    let index = OverviewLayoutMode::ALL
-      .iter()
-      .position(|other| *other == layout)
-      .unwrap_or(0);
-    self.post(WM_TOGGLE_OVERVIEW, index);
+    self.post(WM_TOGGLE_OVERVIEW, layout.index);
   }
 
   /// Hands the open overview `input`, which it acts on as on a key of
@@ -1060,8 +1056,7 @@ impl Overview {
       .interaction
       .digit_workspaces
       .clone_from(&frame.digit_workspaces);
-    self.interaction.orientation = Orientation::of(&frame.style);
-    self.interaction.expose_keys = ExposeKeys::of(&frame.style);
+    self.interaction.layouts.clone_from(&frame.style.layouts);
     self.interaction.opened_on(WmFocus::of(&frame));
     // E.g. the `Alt` of an `Alt` + `W` that opened it.
     self.interaction.opened_holding(held_modifier());
@@ -1172,8 +1167,9 @@ impl Overview {
       .interaction
       .digit_workspaces
       .clone_from(&frame.digit_workspaces);
-    self.interaction.orientation = Orientation::of(&frame.style);
-    self.interaction.expose_keys = ExposeKeys::of(&frame.style);
+    self.interaction.layouts.clone_from(&frame.style.layouts);
+    self.interaction.layout =
+      self.interaction.layout.refreshed(&frame.style.layouts);
     self.interaction.wm_focus = WmFocus::of(&frame);
 
     let mut old_screens = std::mem::take(&mut self.screens);
@@ -1821,8 +1817,14 @@ impl Overview {
     self.after_input(action);
   }
 
-  fn on_toggle(&mut self, layout: OverviewLayoutMode) {
-    if self.interaction.layout == layout {
+  /// Switches to layout `index` of the style's, or cancels if it shows
+  /// that already.
+  fn on_toggle(&mut self, index: usize) {
+    let Some(named) = self.interaction.layouts.get(index) else {
+      return;
+    };
+    let layout = OverviewLayoutMode::new(index, named.layout);
+    if self.interaction.layout.index == index {
       let cancel = self.interaction.cancel(&self.workspaces);
       self.after_input(Some(cancel));
     } else {
@@ -2103,12 +2105,7 @@ impl Overview {
           unsafe { Box::from_raw(wparam.0 as *mut OverviewFrame) };
         self.update(*frame);
       }
-      WM_TOGGLE_OVERVIEW if is_open => self.on_toggle(
-        OverviewLayoutMode::ALL
-          .get(wparam.0)
-          .copied()
-          .unwrap_or_default(),
-      ),
+      WM_TOGGLE_OVERVIEW if is_open => self.on_toggle(wparam.0),
       WM_OVERVIEW_INPUT => {
         // SAFETY: Posted by `NativeOverview::input` with an owned input.
         let input =

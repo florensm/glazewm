@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use wm_common::HotCorner;
 use wm_platform::{MouseButton, MouseEvent, Point, Rect};
 
-use super::{to_layout_mode, toggle_overview};
+use super::{layout_mode, toggle_overview};
 use crate::{user_config::UserConfig, wm_state::WmState};
 
 /// Where the cursor is with respect to the hot corner.
@@ -78,7 +78,7 @@ pub fn process_hot_corner(
     return Ok(());
   }
 
-  let layout = to_layout_mode(config.value.overview.layout);
+  let layout = layout_mode(config, None)?;
   toggle_overview(state, config, layout)
 }
 

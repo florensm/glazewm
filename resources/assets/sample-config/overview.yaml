@@ -3,23 +3,46 @@
 # in the middle, and a slim strip of the other workspaces sits along the top.
 # Every option, colors and timings included, is in docs/config/Overview.md.
 overview:
-  # 'expose' (the shown workspace's windows gathered in the middle, every
-  # stack tab and minimized window included), 'activities' (them as laid
-  # out) or 'stack' (every workspace stacked top to bottom). Tab switches
-  # while open.
+  # Layout it opens on, one of `layouts` below. Tab goes through them
+  # while open; `toggle-overview --layout <name>` opens a given one.
   layout: "expose"
 
-  # The other workspaces over the large view: 'compact' (a slim strip, as
-  # macOS and Windows show their desktops), 'shown' (larger) or 'hidden'
-  # (arrows, the wheel and alt+digits still go through them).
-  workspace_row: "compact"
+  # Your layouts, by name. Each says where the workspaces go and how the
+  # selected one's windows show; everything else is optional. Add as many
+  # as you like. Every setting is in docs/config/Overview.md, and the
+  # config builder (docs/config-builder/overview.html) previews them.
+  layouts:
+    # The selected workspace as laid out, under a row of every workspace.
+    activities:
+      # 'top', 'bottom', 'left' or 'right': small previews along that
+      # edge. 'hidden': none. 'vertical' or 'horizontal': every
+      # workspace the same size, scrolled through.
+      workspaces: "top"
+      # 'normal' (as on screen) or 'spread' (side by side, to find one).
+      windows: "normal"
+      margin: 48
 
-  expose:
-    # Most of the room the windows take together (up to 1), the space
-    # kept free along the screen's edges, and between windows, in pixels.
-    largest: 0.94
-    margin: 32
-    gap: 24
+    # Every workspace the same size, top to bottom.
+    stack:
+      workspaces: "vertical"
+      windows: "normal"
+      # Size of the selected workspace, as a part of the screen's width.
+      zoom: 0.5
+      margin: 48
+
+    # The windows gathered in the middle, every stack tab and minimized
+    # window included, under a slim strip of every workspace.
+    expose:
+      workspaces: "top"
+      windows: "spread"
+      # 'small' or 'large' previews.
+      workspace_size: "small"
+      # Most of the room the windows take together (up to 1), the space
+      # kept free along the screen's edges, and between windows, in
+      # pixels.
+      max_size: 0.94
+      margin: 32
+      window_gap: 24
 
   # Opening the overview by resting the cursor in a corner: 'top_left',
   # 'top_right', 'bottom_left' or 'bottom_right', after `delay_ms`.

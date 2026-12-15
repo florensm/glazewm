@@ -2079,11 +2079,7 @@ mod tests {
       .into(),
       effects: crate::OverviewEffects::default(),
       window_highlight: crate::OverviewWindowHighlight::default(),
-      strip_view: crate::OverviewStripView::default(),
-      expose: crate::OverviewExpose::default(),
-      activities: crate::OverviewActivities::default(),
-      stack: crate::OverviewStack::default(),
-      workspace_row: crate::OverviewWorkspaceRow::default(),
+      layouts: crate::OverviewNamedLayout::defaults(),
       search_hint: true,
       particles: crate::ParticleLook::default(),
     };

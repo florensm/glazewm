@@ -6,7 +6,7 @@ use tracing::Level;
 use uuid::Uuid;
 use wm_platform::{Delta, Direction, LengthValue, OpacityValue};
 
-use crate::{ColumnDisplay, Layout, OverviewLayout, TilingDirection};
+use crate::{ColumnDisplay, Layout, TilingDirection};
 
 const VERSION: &str = env!("VERSION_NUMBER");
 
@@ -250,10 +250,11 @@ pub enum InvokeCommand {
   /// Opens the overview of every monitor's workspaces, or closes it if
   /// open.
   ToggleOverview {
-    /// Layout to open on, rather than `overview.layout`; while open,
-    /// switches to it instead of closing.
-    #[clap(long, value_enum)]
-    layout: Option<OverviewLayout>,
+    /// Name of the layout to open on (one of `overview.layouts`), rather
+    /// than `overview.layout`; while open, switches to it instead of
+    /// closing.
+    #[clap(long)]
+    layout: Option<String>,
   },
   ToggleTiling,
   /// Toggle the focused tiling window into or out of a stack container.
@@ -656,7 +657,7 @@ mod tests {
     assert_eq!(
       parse(&["toggle-overview", "--layout", "activities"]).unwrap(),
       InvokeCommand::ToggleOverview {
-        layout: Some(OverviewLayout::Activities),
+        layout: Some("activities".to_string()),
       }
     );
     assert_eq!(

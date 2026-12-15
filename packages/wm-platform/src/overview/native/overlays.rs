@@ -23,7 +23,7 @@ use crate::{
     state::{Mode, Toward},
     thumbnails::Picture,
   },
-  OverviewLayoutMode, OverviewStack, OverviewStackDirection,
+  OverviewLayout, OverviewLayoutMode, OverviewStackDirection,
   OverviewStackNames, OverviewStyle, OverviewWindowHighlightStyle,
 };
 
@@ -292,12 +292,11 @@ impl Screen {
     let scale_factor = metrics.scale_factor;
     let notify = self.notify;
 
-    let labels =
-      if layout.has_scene() || layout == OverviewLayoutMode::Stack {
-        self.label_pictures()
-      } else {
-        Vec::new()
-      };
+    let labels = if layout.has_scene() || layout.is_list() {
+      self.label_pictures()
+    } else {
+      Vec::new()
+    };
     let tag = self.tag_picture();
     let note = self.note_text();
     let shelf_text =
@@ -716,10 +715,7 @@ impl Screen {
     let layout = self.focus.layout;
     let gap = self.metrics.px(LABEL_GAP);
     let view = context.view;
-    let stack_names =
-      self.style().map_or(OverviewStackNames::Beside, |style| {
-        stack_name_place(&style.stack)
-      });
+    let stack_names = stack_name_place(&layout.layout);
     let Some(overlays) = &self.overlays else {
       return Vec::new();
     };
@@ -730,7 +726,7 @@ impl Screen {
       .zip(&overlays.labels)
       .enumerate()
       .map(|(index, (card, label))| {
-        let is_stack = layout == OverviewLayoutMode::Stack;
+        let is_stack = layout.is_list();
         // No names without their row.
         if !is_stack
           && (!layout.has_scene() || !self.scene_chrome().has_row())
@@ -777,10 +773,10 @@ impl Screen {
   }
 }
 
-/// Where the stack shows its names: `beside` a card is above it in a
-/// horizontal stack, where its neighbour is beside it.
-fn stack_name_place(stack: &OverviewStack) -> OverviewStackNames {
-  match (stack.names, stack.direction) {
+/// Where a list shows its names: `beside` a card is above it in a
+/// horizontal list, where its neighbour is beside it.
+fn stack_name_place(layout: &OverviewLayout) -> OverviewStackNames {
+  match (layout.workspace_names, layout.workspaces.direction()) {
     (OverviewStackNames::Beside, OverviewStackDirection::Horizontal) => {
       OverviewStackNames::Above
     }

@@ -62,12 +62,13 @@ pub(super) fn scene_window_shown(
 }
 
 /// What of `workspace` a scene shows, in screen coordinates: its whole
-/// strip, or what its monitor shows, as `frame`'s style has it.
+/// strip, or what its monitor shows, as `strip` has it.
 pub(super) fn scene_content(
   workspace: &OverviewWorkspace,
   frame: &ScreenFrame,
+  strip: OverviewStripView,
 ) -> RectF {
-  match frame.style.strip_view {
+  match strip {
     OverviewStripView::Visible => RectF::from_rect(&frame.rect),
     OverviewStripView::Whole => RectF::from_rect(&workspace.content_rect),
   }
@@ -298,14 +299,16 @@ fn search_strength(
 }
 
 /// Where each of `scene`'s windows shows with its workspace laid out
-/// over `area`, as `frame` shows the workspace.
+/// over `area`, as `frame` shows the workspace and `strip` has it.
 fn scene_tiles(
   scene: &Scene,
   workspace: &OverviewWorkspace,
   frame: &ScreenFrame,
+  strip: OverviewStripView,
   area: &RectF,
 ) -> Vec<Option<Tile>> {
-  let view = CardView::fitted(&scene_content(workspace, frame), area);
+  let view =
+    CardView::fitted(&scene_content(workspace, frame, strip), area);
   scene
     .windows
     .iter()
@@ -521,6 +524,7 @@ impl Screen {
       return;
     };
     let scene_area = self.scene_area;
+    let strip = self.strip();
     let spread_as = self.spread_as(frame);
 
     // Opening, they fly out one after another, out from the focused one,
@@ -548,7 +552,7 @@ impl Screen {
       let offset = slide_offset(slide, index.cmp(&selected));
       let alpha = if index == selected { 1.0 } else { 0.0 };
 
-      let tiles = scene_tiles(scene, workspace, frame, &scene_area);
+      let tiles = scene_tiles(scene, workspace, frame, strip, &scene_area);
 
       // A scene being zoomed into lands as laid out, where the real
       // windows are.
@@ -656,9 +660,8 @@ impl Screen {
   fn sync_gather_home(&mut self) -> Option<usize> {
     let gathers = self.focus.layout.spreads_windows()
       && self.closing_card().is_none()
-      && self.style().is_some_and(|style| {
-        style.expose.search_scope == OverviewExposeSearchScope::All
-      })
+      && self.focus.layout.layout.search_scope
+        == OverviewExposeSearchScope::All
       && self
         .workspaces()
         .iter()
@@ -795,17 +798,17 @@ impl Screen {
     }
   }
 
-  /// How the exposé spreads a scene of `frame` over the scene area.
+  /// How the layout spreads a scene of `frame` over the scene area.
   fn spread_as(&self, frame: &ScreenFrame) -> Spread {
-    let expose = &frame.style.expose;
+    let layout = &self.focus.layout.layout;
     Spread {
       area: self.scene_area,
       how: Arrangement {
-        style: expose.arrange,
-        gap: self.metrics.px(expose.gap.max(0.0)),
-        largest: expose.clamped_largest(),
-        small_window_boost: expose.clamped_small_window_boost(),
-        readable_floor: expose.clamped_readable_floor(),
+        style: layout.arrange,
+        gap: self.metrics.px(layout.window_gap.max(0.0)),
+        largest: layout.clamped_max_size(),
+        small_window_boost: layout.clamped_grow_small_windows(),
+        readable_floor: layout.clamped_rows_below(),
         work: RectF::from_rect(&frame.rect),
       },
       shelf: ShelfLook {
@@ -817,9 +820,9 @@ impl Screen {
         ))
         .1,
       },
-      shelves_minimized: expose.minimized
+      shelves_minimized: layout.minimized_windows
         == OverviewExposeMinimized::Shelf,
-      search: expose.search_mode,
+      search: layout.search_style,
       view: RectF::new(0.0, 0.0, self.metrics.view.0, self.metrics.view.1),
     }
   }
@@ -828,6 +831,7 @@ impl Screen {
   /// lays it out (a scrolling workspace's whole strip reaches past it),
   /// holding still for a zoom.
   fn retarget_workspace_rect(&mut self, snap: bool, pace: &OverviewPace) {
+    let strip = self.strip();
     let Some(frame) = &self.frame else {
       return;
     };
@@ -838,7 +842,7 @@ impl Screen {
     if let (true, Some(overlays), Some(shown)) =
       (self.focus.layout.has_scene(), &mut self.overlays, shown)
     {
-      let content = scene_content(shown, frame);
+      let content = scene_content(shown, frame, strip);
       let area = CardView::fitted(&content, &self.scene_area)
         .map(&RectF::from_rect(&frame.rect));
       overlays.workspace_rect.aim(&area, pace, snap);

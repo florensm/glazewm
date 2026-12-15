@@ -10,59 +10,184 @@ overview:
 
 Lengths here are plain numbers of logical pixels, e.g. `gap: 24`, not `"24px"`.
 
-## Layout
+## Layouts
+
+The overview has no fixed layouts: you name your own under `overview.layouts`, as many as you
+like, and `Tab` goes through them in the order written. Each layout is two choices plus optional
+settings:
+
+- [`workspaces`](#workspaces): where the workspaces go.
+- [`windows`](#windows): how the selected workspace's windows show.
+
+```yaml
+overview:
+  layout: "mine"        # the one `toggle-overview` opens on
+  layouts:
+    mine:
+      workspaces: "bottom"
+      windows: "spread"
+    scroll:
+      workspaces: "horizontal"
+      windows: "normal"
+      zoom: 0.7
+```
+
+Without `layouts`, the overview has `activities`, `stack` and `expose`, as in the
+[sample config](../../resources/assets/sample-config/overview.yaml). Writing `layouts` replaces
+them, so keep the ones you still want. A layout written as just its name (`grid:`) takes every
+default: a spread exposé under a slim top row.
+
+A setting a layout doesn't use is ignored, e.g. `zoom` with the workspaces on an edge. Two
+combinations aren't possible yet, and the config won't load with them: `windows: "spread"` in a
+`vertical` or `horizontal` list, and `open_style: "cascade"` without one.
 
 ### Layout
 
-The layout `toggle-overview` opens on. `Tab` goes through them while it is open.
-
-- `expose`: the shown workspace's windows gathered in the middle, every stack tab and minimized
-  window included. Default.
-- `activities`: the shown workspace large, as laid out.
-- `stack`: every workspace at the same size, top to bottom.
+Name of the layout `toggle-overview` opens on. Default: `"expose"`.
 
 ```yaml
 overview:
   layout: "activities"
 ```
 
-`toggle-overview --layout <layout>` opens on another layout.
+`toggle-overview --layout <name>` opens on another one, or switches to it while open.
 
-### Workspace row
+### Workspaces
 
-The row of the other workspaces in `expose` and `activities`.
+Where a layout puts the workspaces.
 
-- `compact`: a slim strip, as macOS and Windows show their desktops. Default.
-- `shown`: larger miniatures.
-- `hidden`: left out. Arrows, the wheel and `alt+<digit>` still go through workspaces.
+- `top` (default), `bottom`, `left`, `right`: small previews along that edge (a column on the
+  left or right), the selected workspace large in the rest of the screen.
+- `hidden`: only the selected workspace. Arrows, the wheel and `alt+<digit>` still go through
+  the others.
+- `vertical`, `horizontal`: every workspace the same size, top to bottom or side by side, the
+  selected one in the middle. The wheel scrolls through them.
+
+### Windows
+
+How a layout shows the selected workspace's windows.
+
+- `spread` (default): side by side at one scale, every stack tab and minimized window included,
+  to find one. Only with the workspaces on an edge or `hidden`.
+- `normal`: as laid out on screen, so a window dropped there lands where it will.
+
+### General settings
+
+- `margin`: space kept free along the screen's edges, `8` to `120`. Default: `32`.
+- `open_style`: the layout's own open and close: `inherit` takes
+  [`animation.style`](#open-and-close) (default); or `zoom`, `fade`, `none`, or `cascade` (lists
+  only), a zoom that brings the workspaces in one after another, outward from the selected one.
+
+### Workspaces on an edge
+
+- `workspace_size`: `small` (default), a slim strip as macOS and Windows show their desktops, or
+  `large`.
+- `scrolling_strip`: how much of a [scrolling](Workspaces.md#scrolling-layout) workspace shows
+  large with `windows: "normal"`: `visible`, the columns on screen (default), or `whole`, the
+  whole strip scaled to fit.
 
 ```yaml
 overview:
-  workspace_row: "shown"
+  layouts:
+    side:
+      workspaces: "left"
+      windows: "normal"
+      workspace_size: "large"
+      scrolling_strip: "whole"
 ```
 
-`expose.workspace_row` gives `expose` a row of its own (see [Exposé](#exposé)).
+### Workspaces in a list
+
+- `zoom`: how large the selected workspace shows, as a part of the screen's width, `0.2` to
+  `0.9`. Default: `0.5`.
+- `workspace_gap`: space between workspaces, `0` to `200`. Default: `28`.
+- `workspace_names`: where each workspace's name goes: `beside` (default; above it in a
+  `horizontal` list), `above`, `below` or `hidden`.
+- `unselected_opacity`: opacity of the workspaces but the selected one, `0.2` to `1`. Default:
+  `1`.
+- `unselected_scale`: their size against the selected one, `0.7` to `1`. Default: `1`.
+
+```yaml
+overview:
+  layouts:
+    stack:
+      workspaces: "vertical"
+      windows: "normal"
+      zoom: 0.8
+      workspace_gap: 80
+      workspace_names: "above"
+      unselected_opacity: 0.8
+      unselected_scale: 0.9
+      open_style: "cascade"
+```
+
+### Spread windows
+
+With `windows: "spread"`.
+
+- `arrange`: `cluster`, one group in the middle, each window about where it sits on screen
+  (default); `grid`, even cells in reading order, so sizes stay most alike; or `rows`, as GNOME's
+  overview has them, small windows grown against tall ones.
+- `window_gap`: least space between windows. Default: `24`.
+- `max_size`: most of the room's width and height the windows take together, `0.6` to `1`.
+  Default: `0.94`.
+- `grow_small_windows`: how much `cluster` grows small windows against large ones, `0` (off) to
+  `0.6`. Default: `0`.
+- `rows_below`: window scale under which a crowded workspace switches to `rows`, `0` (never) to
+  `0.7`. Default: `0`.
+- `window_titles`: `hover` shows the title of the picked window only (default); `always` of
+  every window.
+- `app_icons`: each window's app icon, large in its middle. Default: `false`.
+- `minimized_windows`: `inline`, with the other windows, as large as where they restore to
+  (default); or `shelf`, in a row of small previews along the bottom.
+- `search_style`: `spread` spreads the matches out alone (default), `dim` fades the rest where
+  they are, and `shelf` gathers the matches and puts the rest on a shelf along the bottom.
+- `search_scope`: `workspace` shows the selected workspace's matches (default); `all` those of
+  every workspace on the monitor, each tagged with its workspace.
+- `letter_hints`: `alt` shows a letter on each window while `alt` is held; `alt` + the letter
+  picks it. Default: `off`.
+- `enlarge_key`: `ctrl` enlarges the picked window while `ctrl` is held. Default: `none`.
+- `pick_on_release`: letting go of the modifier of the keybinding that opened the overview (e.g.
+  `alt` of `alt+w`) picks the selected window, as Alt+Tab does, once the selection moved.
+  Default: `false`.
+
+```yaml
+overview:
+  layouts:
+    expose:
+      workspaces: "bottom"
+      windows: "spread"
+      workspace_size: "large"
+      arrange: "cluster"
+      search_style: "shelf"
+      search_scope: "all"
+```
+
+### Moving from the old settings
+
+`overview.workspace_row`, `strip_view`, `expose`, `activities` and `stack` are gone; the WM
+names any left in the config as unknown on load. Each now belongs to a layout:
+
+| Old | New, in a layout |
+| --- | --- |
+| `workspace_row: compact` / `shown` / `hidden` | `workspace_size: small` / `large`, or `workspaces: hidden` |
+| `expose.workspace_row_position`, `activities.workspace_row_position` | `workspaces: top` / `bottom` / `left` / `right` |
+| `strip_view` | `scrolling_strip` |
+| `expose.gap`, `largest`, `small_window_boost`, `readable_floor` | `window_gap`, `max_size`, `grow_small_windows`, `rows_below` |
+| `expose.titles`, `minimized`, `search_mode` | `window_titles`, `minimized_windows`, `search_style` |
+| `expose.hints`, `peek_key`, `release_picks` | `letter_hints`, `enlarge_key`, `pick_on_release` |
+| `stack.direction` | `workspaces: vertical` / `horizontal` |
+| `stack.gap`, `names`, `neighbour_opacity`, `neighbour_scale` | `workspace_gap`, `workspace_names`, `unselected_opacity`, `unselected_scale` |
+| `expose.margin`, `activities.margin`, `arrange`, `app_icons`, `search_scope`, `stack.zoom`, `open_style` | Same name |
 
 ### Search hint
 
-Show the "Type to search" field along the bottom. Typing searches either way, and `F1` shows the
-shortcuts. Default: `false`.
+Show the "Type to search" field along the bottom, in every layout. Typing searches either way,
+and `F1` shows the shortcuts. Default: `false`.
 
 ```yaml
 overview:
   search_hint: true
-```
-
-### Strip view
-
-How much of a [scrolling](Workspaces.md#scrolling-layout) workspace `activities` shows large.
-
-- `visible`: the columns on screen. Default.
-- `whole`: the whole strip, scaled to fit.
-
-```yaml
-overview:
-  strip_view: "whole"
 ```
 
 ### Hot corner
@@ -78,165 +203,6 @@ overview:
   hot_corner:
     corner: "top_left"
     delay_ms: 300
-```
-
-## Exposé
-
-How `expose` lays out the windows, under `overview.expose`.
-
-### Size and spacing
-
-- `largest`: most of the room's width and height the windows take together, `0.6` to `1`.
-  Default: `0.94`.
-- `margin`: space kept free along the screen's edges, `8` to `120`. Default: `32`.
-- `gap`: least space between windows. Default: `24`.
-
-```yaml
-overview:
-  expose:
-    largest: 0.94
-    margin: 32
-    gap: 24
-```
-
-### Arrange
-
-- `cluster`: one group in the middle, each window about where it sits on screen, all scaled
-  alike. Default.
-- `grid`: even cells in reading order, so sizes stay most alike.
-- `rows`: rows, as GNOME's overview has them, small windows grown against tall ones.
-
-```yaml
-overview:
-  expose:
-    arrange: "grid"
-```
-
-### Small windows
-
-- `small_window_boost`: how much `cluster` grows small windows against large ones, `0` (off) to
-  `0.6`. Default: `0`.
-- `readable_floor`: smallest window scale before a crowded workspace switches to `rows`, `0`
-  (off) to `0.7`. Default: `0`.
-
-```yaml
-overview:
-  expose:
-    small_window_boost: 0.3
-    readable_floor: 0.2
-```
-
-### Titles and icons
-
-- `titles`: `hover` shows the title of the picked window only (default); `always` of every
-  window.
-- `app_icons`: each window's app icon, large in its middle. Default: `false`.
-
-```yaml
-overview:
-  expose:
-    titles: "always"
-    app_icons: true
-```
-
-### Minimized windows
-
-- `inline`: with the other windows, as large as where they restore to. Default.
-- `shelf`: in a row of small previews along the bottom.
-
-```yaml
-overview:
-  expose:
-    minimized: "shelf"
-```
-
-### Search
-
-- `search_mode`: how a search shows. `spread` spreads the matches out alone (default), `dim`
-  fades the rest where they are, and `shelf` gathers the matches and puts the rest on a shelf
-  along the bottom.
-- `search_scope`: `workspace` shows the shown workspace's matches (default); `all` those of every
-  workspace on the monitor, each tagged with its workspace.
-
-```yaml
-overview:
-  expose:
-    search_mode: "shelf"
-    search_scope: "all"
-```
-
-### Keys
-
-All off by default.
-
-- `hints`: `alt` shows a letter on each window while `alt` is held; `alt` + the letter picks it.
-  Default: `off`.
-- `peek_key`: `ctrl` enlarges the picked window while `ctrl` is held. Default: `none`.
-- `release_picks`: letting go of the modifier of the keybinding that opened the overview (e.g.
-  `alt` of `alt+w`) picks the selected window, as Alt+Tab does, once the selection moved.
-  Default: `false`.
-
-```yaml
-overview:
-  expose:
-    hints: "alt"
-    peek_key: "ctrl"
-    release_picks: true
-```
-
-### Exposé row
-
-- `workspace_row`: `inherit` takes [`workspace_row`](#workspace-row) (default); or `compact`,
-  `shown` or `hidden`.
-- `workspace_row_position`: the edge it sits along: `top` (default), `bottom`, `left` or `right`.
-
-```yaml
-overview:
-  expose:
-    workspace_row: "hidden"
-    workspace_row_position: "bottom"
-```
-
-## Activities
-
-How `activities` frames the large workspace, under `overview.activities`.
-
-- `margin`: space kept free around the large view, `8` to `120`. Default: `48`.
-- `workspace_row_position`: the edge the row sits along: `top` (default), `bottom`, `left` or
-  `right`.
-
-```yaml
-overview:
-  activities:
-    margin: 48
-    workspace_row_position: "left"
-```
-
-## Stack
-
-How `stack` shows the workspaces, under `overview.stack`.
-
-- `zoom`: how large a workspace shows, as a part of the screen's width, `0.2` to `0.9`. Default:
-  `0.5`.
-- `direction`: `vertical` stacks them top to bottom (default); `horizontal` side by side, each as
-  wide as its strip.
-- `gap`: space between workspaces, `0` to `200`. Default: `28`.
-- `names`: where each workspace's name goes: `beside` (default), `above`, `below` or `hidden`.
-- `neighbour_opacity`: opacity of the workspaces but the selected one, `0.2` to `1`. Default: `1`.
-- `neighbour_scale`: their size against the selected one, `0.7` to `1`. Default: `1`.
-- `open_style`: the stack's own open and close: `inherit` takes
-  [`animation.style`](#open-and-close) (default); or `zoom`, `fade`, `none`, or `cascade`, a zoom
-  that brings the workspaces in one after another, outward from the selected one.
-
-```yaml
-overview:
-  stack:
-    zoom: 0.5
-    direction: "horizontal"
-    names: "above"
-    neighbour_opacity: 0.6
-    neighbour_scale: 0.9
-    open_style: "cascade"
 ```
 
 ## Look
@@ -375,7 +341,7 @@ overview:
 
 ### Switch
 
-- `switch`: how `activities` changes the workspace it shows large. `slide` slides the new one in
+- `switch`: how a layout with its workspaces on an edge changes the workspace it shows large. `slide` slides the new one in
   from the side its miniature is on (default), `fade` fades one into the other, and `miniature`
   flies the new one's windows out of its miniature.
 - `switch_ms`: about how long cards and windows take to move to a new selection or layout. `0`

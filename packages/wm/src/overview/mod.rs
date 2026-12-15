@@ -20,7 +20,7 @@ use frame::overview_frame;
 use hot_corner::CornerVisit;
 pub use hot_corner::{check_hot_corner, process_hot_corner};
 use tokio::sync::mpsc;
-use wm_common::{InvokeCommand, OverviewLayout};
+use wm_common::InvokeCommand;
 use wm_platform::{
   Color, NativeOverview, OverviewAction, OverviewInput,
   OverviewLayoutMode, OverviewPick,
@@ -311,13 +311,19 @@ pub fn toggle_overview(
   Ok(())
 }
 
-/// The native overview's layout for the config's `layout`.
-pub fn to_layout_mode(layout: OverviewLayout) -> OverviewLayoutMode {
-  match layout {
-    OverviewLayout::Activities => OverviewLayoutMode::Activities,
-    OverviewLayout::Stack => OverviewLayoutMode::Stack,
-    OverviewLayout::Expose => OverviewLayoutMode::Expose,
-  }
+/// The layout of `overview.layouts` named `name`, or `overview.layout`
+/// without one.
+pub fn layout_mode(
+  config: &UserConfig,
+  name: Option<&str>,
+) -> anyhow::Result<OverviewLayoutMode> {
+  let overview = &config.value.overview;
+  overview.layout_mode(name).with_context(|| {
+    format!(
+      "No overview layout named '{}' in `overview.layouts`.",
+      name.unwrap_or(&overview.layout)
+    )
+  })
 }
 
 /// Brings the native overview in line with the WM's state: hides it once

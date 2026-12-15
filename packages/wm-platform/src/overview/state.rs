@@ -23,9 +23,9 @@ use std::{borrow::Cow, ops::Range};
 
 use crate::{
   overview::layout::RectF, OverviewAction, OverviewExposeHints,
-  OverviewFrame, OverviewInput, OverviewLayoutMode, OverviewOnScreen,
-  OverviewPeekKey, OverviewPick, OverviewRowSide, OverviewScreen,
-  OverviewStackDirection, OverviewStyle, OverviewWindow,
+  OverviewFrame, OverviewInput, OverviewLayoutMode, OverviewNamedLayout,
+  OverviewOnScreen, OverviewPeekKey, OverviewPick, OverviewRowSide,
+  OverviewScreen, OverviewStackDirection, OverviewWindow,
   OverviewWorkspace, Point, Rect,
 };
 
@@ -445,12 +445,8 @@ pub(crate) struct Interaction {
   /// them where they are on screen.
   pub nav: Vec<(isize, RectF)>,
 
-  /// Edge each layout with a scene has its row of miniatures along,
-  /// which the arrows follow.
-  pub orientation: Orientation,
-
-  /// What the exposé's own modifier keys do.
-  pub expose_keys: ExposeKeys,
+  /// Every layout, which `Tab` goes through.
+  pub layouts: Vec<OverviewNamedLayout>,
 
   /// The modifier of the keybinding that opened it, while still held,
   /// and the selection then: letting go of it picks once that moved.
@@ -506,7 +502,7 @@ pub(crate) enum Modifier {
 /// Workspace, step and window the keyboard is on.
 type Selection = (usize, Mode, Option<isize>);
 
-/// What the exposé's own modifier keys do, as the style has them.
+/// What a layout's own modifier keys do while it spreads the windows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ExposeKeys {
   /// Holding `Alt` shows a letter on each window to pick it by.
@@ -518,12 +514,16 @@ pub(crate) struct ExposeKeys {
 }
 
 impl ExposeKeys {
-  pub fn of(style: &OverviewStyle) -> Self {
-    let expose = &style.expose;
+  /// Those of `layout`; none unless it spreads the windows.
+  pub fn of(layout: OverviewLayoutMode) -> Self {
+    if !layout.spreads_windows() {
+      return Self::default();
+    }
+    let layout = layout.layout;
     Self {
-      hints: expose.hints == OverviewExposeHints::Alt,
-      peek: expose.peek_key == OverviewPeekKey::Ctrl,
-      release_picks: expose.release_picks,
+      hints: layout.letter_hints == OverviewExposeHints::Alt,
+      peek: layout.enlarge_key == OverviewPeekKey::Ctrl,
+      release_picks: layout.pick_on_release,
     }
   }
 }
@@ -531,25 +531,6 @@ impl ExposeKeys {
 /// Letters the exposé's hints take, in order: no `h` `j` `k` `l`, which
 /// the sample config's `Alt` keybindings take.
 const HINT_LETTERS: &str = "asdfgqwertyuiopzxcvbnm";
-
-/// Which way each layout's workspaces run: the edge the exposé's and the
-/// activities' rows of miniatures sit along, and the stack's direction.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Orientation {
-  pub expose: OverviewRowSide,
-  pub activities: OverviewRowSide,
-  pub stack: OverviewStackDirection,
-}
-
-impl Orientation {
-  pub fn of(style: &OverviewStyle) -> Self {
-    Self {
-      expose: style.row(OverviewLayoutMode::Expose).1,
-      activities: style.row(OverviewLayoutMode::Activities).1,
-      stack: style.stack.direction,
-    }
-  }
-}
 
 impl Interaction {
   /// Starts out on the focused screen, and each screen on its displayed
@@ -582,8 +563,7 @@ impl Interaction {
       drag_threshold,
       digit_workspaces: Vec::new(),
       nav: Vec::new(),
-      orientation: Orientation::default(),
-      expose_keys: ExposeKeys::default(),
+      layouts: Vec::new(),
       opener: None,
       shows_hints: false,
       is_peeking: false,
@@ -821,20 +801,15 @@ impl Interaction {
         return None;
       }
       self.opener = None;
-      let picks = self.expose_keys.release_picks
-        && self.layout == OverviewLayoutMode::Expose
+      let picks = ExposeKeys::of(self.layout).release_picks
         && at != self.selection();
       return if picks { self.enter(workspaces) } else { None };
     }
 
-    let is_expose = self.layout == OverviewLayoutMode::Expose;
+    let keys = ExposeKeys::of(self.layout);
     match modifier {
-      Modifier::Alt => {
-        self.shows_hints = is_down && is_expose && self.expose_keys.hints;
-      }
-      Modifier::Ctrl => {
-        self.is_peeking = is_down && is_expose && self.expose_keys.peek;
-      }
+      Modifier::Alt => self.shows_hints = is_down && keys.hints,
+      Modifier::Ctrl => self.is_peeking = is_down && keys.peek,
       Modifier::Shift | Modifier::Win => {}
     }
     None
@@ -846,7 +821,7 @@ impl Interaction {
     &self,
     workspaces: &[OverviewWorkspace],
   ) -> Vec<(isize, char)> {
-    if !self.shows_hints || self.layout != OverviewLayoutMode::Expose {
+    if !self.shows_hints || !self.layout.spreads_windows() {
       return Vec::new();
     }
     let is_match =
@@ -865,8 +840,7 @@ impl Interaction {
 
   /// Window the exposé enlarges while `Ctrl` is held.
   pub fn peeked(&self) -> Option<isize> {
-    let is_on =
-      self.is_peeking && self.layout == OverviewLayoutMode::Expose;
+    let is_on = self.is_peeking && self.layout.spreads_windows();
     self
       .selected_window
       .filter(|_| is_on && self.mode == Mode::Windows)
@@ -1046,8 +1020,12 @@ impl Interaction {
           return Some(OverviewAction::CloseWindow(hwnd));
         }
       }
-      Command::Next => self.layout = self.layout.next(),
-      Command::Previous => self.layout = self.layout.previous(),
+      Command::Next => {
+        self.layout = self.layout.step(&self.layouts, false);
+      }
+      Command::Previous => {
+        self.layout = self.layout.step(&self.layouts, true);
+      }
       Command::Space => return self.space(workspaces),
       Command::ClearSearch => {}
       Command::Back => match self.mode {
@@ -1511,7 +1489,7 @@ impl Interaction {
   }
 
   fn geometry(&self) -> Geometry {
-    geometry(self.layout, self.orientation)
+    geometry(self.layout)
   }
 
   /// Moves the cursor to what lies `toward` on screen: a window, a
@@ -2005,6 +1983,15 @@ impl Interaction {
     }
   }
 
+  /// What `Tab` goes on to, for the shortcut sheet.
+  fn next_layout_label(&self) -> String {
+    let next = self.layout.step(&self.layouts, false);
+    self.layouts.get(next.index).map_or_else(
+      || "next layout".to_string(),
+      |named| format!("{} layout", named.name),
+    )
+  }
+
   /// The search every screen shows: the query, and a page of the
   /// matches holding the one the list is on.
   pub fn search_field(
@@ -2012,8 +1999,7 @@ impl Interaction {
     workspaces: &[OverviewWorkspace],
   ) -> SearchField {
     let current = self.match_position();
-    let lists =
-      self.is_searching() && self.layout != OverviewLayoutMode::Expose;
+    let lists = self.is_searching() && !self.layout.spreads_windows();
     let first =
       current.map_or(0, |index| (index + 1).saturating_sub(MAX_RESULTS));
     let results = self
@@ -2096,10 +2082,7 @@ impl Interaction {
           Shortcut::new(&Command::Workspace(1).label(), "go to one"),
           Shortcut::new(&Command::Special.label(), "special"),
           Shortcut::new(&Command::Enter.label(), "go there"),
-          Shortcut::new(
-            &Command::Next.label(),
-            &format!("{} layout", self.layout.next().name()),
-          ),
+          Shortcut::new(&Command::Next.label(), &self.next_layout_label()),
           Shortcut::new(&Command::Cancel.label(), "close"),
         ],
       },
@@ -2360,23 +2343,21 @@ impl Geometry {
   }
 }
 
-/// How the arrows go in `layout`, its row of miniatures along `side`
-/// where it has one: along the row, and from it into the windows.
-fn geometry(layout: OverviewLayoutMode, sides: Orientation) -> Geometry {
-  let side = match layout {
-    OverviewLayoutMode::Expose => sides.expose,
-    OverviewLayoutMode::Activities => sides.activities,
-    OverviewLayoutMode::Stack => {
-      let forward = match sides.stack {
-        OverviewStackDirection::Vertical => Toward::Down,
-        OverviewStackDirection::Horizontal => Toward::Right,
-      };
-      return Geometry {
-        forward,
-        windows: Windows::OnCard,
-      };
-    }
-  };
+/// How the arrows go in `layout`: along its row of previews or its list,
+/// and from the row into the windows.
+fn geometry(layout: OverviewLayoutMode) -> Geometry {
+  let workspaces = layout.layout.workspaces;
+  if workspaces.is_list() {
+    let forward = match workspaces.direction() {
+      OverviewStackDirection::Vertical => Toward::Down,
+      OverviewStackDirection::Horizontal => Toward::Right,
+    };
+    return Geometry {
+      forward,
+      windows: Windows::OnCard,
+    };
+  }
+  let side = workspaces.side();
   let (forward, windows) = match side {
     OverviewRowSide::Top => (Toward::Right, Toward::Down),
     OverviewRowSide::Bottom => (Toward::Right, Toward::Up),
@@ -2575,15 +2556,16 @@ fn is_special(workspaces: &[OverviewWorkspace], index: usize) -> bool {
 #[cfg(test)]
 mod tests {
   use super::{
-    all_workspaces, find_matches, text_score, Control, ExposeKeys, Hit,
-    Interaction, Key, Mode, Modifier, Orientation, SearchField, Toward,
-    WmFocus, BINDINGS, LOOSE_MATCH, MAX_RESULTS,
+    all_workspaces, find_matches, text_score, Control, Hit, Interaction,
+    Key, Mode, Modifier, SearchField, Toward, WmFocus, BINDINGS,
+    LOOSE_MATCH, MAX_RESULTS,
   };
   use crate::{
-    overview::layout::RectF, OverviewAction, OverviewInput,
-    OverviewLayoutMode, OverviewOnScreen, OverviewPick, OverviewRowSide,
-    OverviewScreen, OverviewStackDirection, OverviewWindow,
-    OverviewWorkspace, Point, Rect,
+    overview::layout::RectF, OverviewAction, OverviewExposeHints,
+    OverviewInput, OverviewLayoutMode, OverviewNamedLayout,
+    OverviewOnScreen, OverviewPeekKey, OverviewPick, OverviewRowSide,
+    OverviewScreen, OverviewWindow, OverviewWorkspace, OverviewWorkspaces,
+    Point, Rect,
   };
 
   /// ID of the monitor of the screen most tests have.
@@ -2606,7 +2588,13 @@ mod tests {
     workspaces: &[OverviewWorkspace],
     layout: OverviewLayoutMode,
   ) -> Interaction {
-    Interaction::new(&[screen(MONITOR, workspaces.to_vec())], layout, 6.0)
+    let mut state = Interaction::new(
+      &[screen(MONITOR, workspaces.to_vec())],
+      layout,
+      6.0,
+    );
+    state.layouts = OverviewNamedLayout::defaults();
+    state
   }
 
   fn focus_workspace(name: &str) -> OverviewAction {
@@ -2674,7 +2662,7 @@ mod tests {
   }
 
   fn interaction() -> Interaction {
-    single(&workspaces(), OverviewLayoutMode::Activities)
+    single(&workspaces(), OverviewLayoutMode::activities())
   }
 
   fn press(
@@ -2822,7 +2810,7 @@ mod tests {
   fn digits_go_by_name_when_workspaces_are_numbered() {
     let mut workspaces = workspaces();
     workspaces.remove(1);
-    let mut state = single(&workspaces, OverviewLayoutMode::Activities);
+    let mut state = single(&workspaces, OverviewLayoutMode::activities());
 
     assert_eq!(
       state.key(Key::Alt('3'), &workspaces),
@@ -2839,7 +2827,7 @@ mod tests {
     {
       workspace.name = name.to_string();
     }
-    let mut state = single(&workspaces, OverviewLayoutMode::Activities);
+    let mut state = single(&workspaces, OverviewLayoutMode::activities());
 
     assert_eq!(
       state.key(Key::Alt('1'), &workspaces),
@@ -2952,7 +2940,7 @@ mod tests {
       is_new: true,
       ..card("4")
     });
-    let mut state = single(&workspaces, OverviewLayoutMode::Activities);
+    let mut state = single(&workspaces, OverviewLayoutMode::activities());
 
     let mut press = |keys: &[Key]| {
       keys
@@ -2978,7 +2966,7 @@ mod tests {
       is_hidden_tab: true,
       ..window(13, "Docs", Rect::from_xy(0, 0, 960, 1000))
     });
-    let mut state = single(&workspaces, OverviewLayoutMode::Activities);
+    let mut state = single(&workspaces, OverviewLayoutMode::activities());
     let press = |state: &mut Interaction, keys: &[Key]| {
       keys
         .iter()
@@ -3039,18 +3027,18 @@ mod tests {
     assert_eq!(
       seen,
       vec![
-        OverviewLayoutMode::Activities,
-        OverviewLayoutMode::Stack,
-        OverviewLayoutMode::Expose,
-        OverviewLayoutMode::Activities,
-        OverviewLayoutMode::Expose,
+        OverviewLayoutMode::activities(),
+        OverviewLayoutMode::stack(),
+        OverviewLayoutMode::expose(),
+        OverviewLayoutMode::activities(),
+        OverviewLayoutMode::expose(),
       ]
     );
   }
 
   #[test]
   fn looking_inside_keeps_the_layout() {
-    for layout in OverviewLayoutMode::ALL {
+    for layout in OverviewLayoutMode::all() {
       let mut state = single(&workspaces(), layout);
       assert_eq!(state.mode, Mode::Spaces);
       press(&mut state, &[Key::Space]);
@@ -3061,7 +3049,8 @@ mod tests {
 
   #[test]
   fn arrows_go_to_the_nearest_window_where_windows_show() {
-    let mut state = single(&workspaces(), OverviewLayoutMode::Activities);
+    let mut state =
+      single(&workspaces(), OverviewLayoutMode::activities());
     state.mode = Mode::Windows;
 
     // Laid out as two rows: 1 2 3 over 4 5.
@@ -3090,7 +3079,8 @@ mod tests {
 
   #[test]
   fn the_activities_go_down_into_windows_and_back_up() {
-    let mut state = single(&workspaces(), OverviewLayoutMode::Activities);
+    let mut state =
+      single(&workspaces(), OverviewLayoutMode::activities());
 
     // Down into the shown workspace's windows, up to the workspaces, along
     // them, and down again.
@@ -3112,12 +3102,10 @@ mod tests {
   /// An exposé with every key option on, on the first workspace, whose
   /// windows are 11 (left) and 12 (right).
   fn expose_with_keys() -> Interaction {
-    let mut state = single(&workspaces(), OverviewLayoutMode::Expose);
-    state.expose_keys = ExposeKeys {
-      hints: true,
-      peek: true,
-      release_picks: true,
-    };
+    let mut state = single(&workspaces(), OverviewLayoutMode::expose());
+    state.layout.layout.letter_hints = OverviewExposeHints::Alt;
+    state.layout.layout.enlarge_key = OverviewPeekKey::Ctrl;
+    state.layout.layout.pick_on_release = true;
     press(&mut state, &[Key::Left]);
     state
   }
@@ -3147,11 +3135,11 @@ mod tests {
 
     // Only in the exposé, and only when on.
     let mut state = expose_with_keys();
-    state.layout = OverviewLayoutMode::Activities;
+    state.layout = OverviewLayoutMode::activities();
     state.modifier(Modifier::Alt, true, true, &workspaces);
     assert!(state.hints(&workspaces).is_empty());
     let mut state = expose_with_keys();
-    state.expose_keys.hints = false;
+    state.layout.layout.letter_hints = OverviewExposeHints::Off;
     state.modifier(Modifier::Alt, true, true, &workspaces);
     assert!(state.hints(&workspaces).is_empty());
   }
@@ -3194,7 +3182,7 @@ mod tests {
 
     // Off, letting go only ends the hold.
     let mut state = expose_with_keys();
-    state.expose_keys.release_picks = false;
+    state.layout.layout.pick_on_release = false;
     state.opened_holding(Some(Modifier::Alt));
     press(&mut state, &[Key::Down]);
     assert_eq!(
@@ -3232,7 +3220,7 @@ mod tests {
     state.modifier(Modifier::Ctrl, false, false, &workspaces);
     assert_eq!(state.peeked(), None);
 
-    state.expose_keys.peek = false;
+    state.layout.layout.enlarge_key = OverviewPeekKey::None;
     state.modifier(Modifier::Ctrl, true, true, &workspaces);
     assert_eq!(state.peeked(), None);
   }
@@ -3255,14 +3243,16 @@ mod tests {
       (OverviewRowSide::Right, Toward::Down, Toward::Left),
     ];
     for (side, forward, into) in cases {
-      for layout in
-        [OverviewLayoutMode::Activities, OverviewLayoutMode::Expose]
-      {
+      for layout in [
+        OverviewLayoutMode::activities(),
+        OverviewLayoutMode::expose(),
+      ] {
         let mut state = single(&workspaces(), layout);
-        state.orientation = Orientation {
-          expose: side,
-          activities: side,
-          ..Orientation::default()
+        state.layout.layout.workspaces = match side {
+          OverviewRowSide::Top => OverviewWorkspaces::Top,
+          OverviewRowSide::Bottom => OverviewWorkspaces::Bottom,
+          OverviewRowSide::Left => OverviewWorkspaces::Left,
+          OverviewRowSide::Right => OverviewWorkspaces::Right,
         };
         let case = format!("{side:?} in {layout:?}");
 
@@ -3288,8 +3278,8 @@ mod tests {
   /// among the selected workspace's windows.
   #[test]
   fn a_horizontal_stack_goes_along_with_left_and_right() {
-    let mut state = single(&workspaces(), OverviewLayoutMode::Stack);
-    state.orientation.stack = OverviewStackDirection::Horizontal;
+    let mut state = single(&workspaces(), OverviewLayoutMode::stack());
+    state.layout.layout.workspaces = OverviewWorkspaces::Horizontal;
     press(&mut state, &[Key::Right]);
     assert_eq!(state.selected(), 2);
     press(&mut state, &[Key::Left, Key::Left]);
@@ -3307,7 +3297,7 @@ mod tests {
   #[test]
   fn arrows_across_the_stack_go_in_among_the_windows() {
     let mut workspaces = workspaces();
-    let mut state = single(&workspaces, OverviewLayoutMode::Stack);
+    let mut state = single(&workspaces, OverviewLayoutMode::stack());
     let press = |state: &mut Interaction, keys: &[Key]| {
       for key in keys {
         state.key(*key, &workspaces);
@@ -3334,7 +3324,7 @@ mod tests {
     // A strip's first column, cut off at the screen's edge, is passed
     // over.
     workspaces[0].windows[1].on_screen = OverviewOnScreen::Cut;
-    let mut state = single(&workspaces, OverviewLayoutMode::Stack);
+    let mut state = single(&workspaces, OverviewLayoutMode::stack());
     for key in [Key::Up, Key::Left] {
       state.key(key, &workspaces);
     }
@@ -3352,7 +3342,7 @@ mod tests {
   #[test]
   fn the_stack_steps_down_its_column_and_sideways_goes_inside() {
     let workspaces = workspaces();
-    let mut state = single(&workspaces, OverviewLayoutMode::Stack);
+    let mut state = single(&workspaces, OverviewLayoutMode::stack());
     let mut press = |keys: &[Key]| {
       for key in keys {
         state.key(*key, &workspaces);
@@ -3383,7 +3373,7 @@ mod tests {
   #[test]
   fn the_stack_leaves_a_workspace_windows_up_and_down() {
     let workspaces = workspaces();
-    let mut state = single(&workspaces, OverviewLayoutMode::Stack);
+    let mut state = single(&workspaces, OverviewLayoutMode::stack());
     let mut press = |keys: &[Key]| {
       for key in keys {
         state.key(*key, &workspaces);
@@ -3404,21 +3394,18 @@ mod tests {
 
   #[test]
   fn arrows_bump_alike_both_ways_in_every_layout() {
-    for layout in OverviewLayoutMode::ALL {
+    for layout in OverviewLayoutMode::all() {
       let workspaces = workspaces();
       let mut state = single(&workspaces, layout);
       // In the stack, across it first goes in among the windows.
-      let (across, mode) = match layout {
-        OverviewLayoutMode::Activities | OverviewLayoutMode::Expose => {
-          ([(Key::Up, Toward::Up), (Key::Up, Toward::Up)], Mode::Spaces)
-        }
-        OverviewLayoutMode::Stack => {
-          state.key(Key::Left, &workspaces);
-          (
-            [(Key::Left, Toward::Left), (Key::Right, Toward::Right)],
-            Mode::Windows,
-          )
-        }
+      let (across, mode) = if layout.is_list() {
+        state.key(Key::Left, &workspaces);
+        (
+          [(Key::Left, Toward::Left), (Key::Right, Toward::Right)],
+          Mode::Windows,
+        )
+      } else {
+        ([(Key::Up, Toward::Up), (Key::Up, Toward::Up)], Mode::Spaces)
       };
 
       for (key, toward) in across {
@@ -3437,7 +3424,7 @@ mod tests {
   fn clicking_another_workspace_goes_to_it_in_every_layout() {
     let workspaces = workspaces();
 
-    for layout in OverviewLayoutMode::ALL {
+    for layout in OverviewLayoutMode::all() {
       let mut state = single(&workspaces, layout);
       state.mouse_down(
         (0.0, 0.0),
@@ -3463,9 +3450,10 @@ mod tests {
   fn clicking_a_window_of_another_workspace_goes_to_it() {
     let workspaces = workspaces();
 
-    for layout in
-      [OverviewLayoutMode::Activities, OverviewLayoutMode::Stack]
-    {
+    for layout in [
+      OverviewLayoutMode::activities(),
+      OverviewLayoutMode::stack(),
+    ] {
       let mut state = single(&workspaces, layout);
       state.mouse_down(
         (0.0, 0.0),
@@ -3490,7 +3478,7 @@ mod tests {
     let mut workspaces = workspaces();
     workspaces[0].is_displayed = true;
     workspaces[1].is_displayed = false;
-    let mut state = single(&workspaces, OverviewLayoutMode::Stack);
+    let mut state = single(&workspaces, OverviewLayoutMode::stack());
     let keeps = |state: &Interaction| {
       state.focus(0, &workspaces).keeps_window_in_view
     };
@@ -3517,7 +3505,7 @@ mod tests {
   #[test]
   fn pointing_at_a_shown_window_picks_it() {
     let workspaces = workspaces();
-    let mut state = single(&workspaces, OverviewLayoutMode::Stack);
+    let mut state = single(&workspaces, OverviewLayoutMode::stack());
 
     let changed = state.mouse_move(
       (10.0, 10.0),
@@ -3688,7 +3676,7 @@ mod tests {
       is_new: true,
       ..card("4")
     });
-    let mut state = single(&workspaces, OverviewLayoutMode::Activities);
+    let mut state = single(&workspaces, OverviewLayoutMode::activities());
 
     assert_eq!(
       state.pick(&workspaces),
@@ -3711,7 +3699,7 @@ mod tests {
     state.key(Key::Space, &workspaces);
     assert_eq!(state.pick(&workspaces), None, "carrying it");
 
-    let mut state = single(&workspaces, OverviewLayoutMode::Activities);
+    let mut state = single(&workspaces, OverviewLayoutMode::activities());
     state.key(Key::End, &workspaces);
     assert_eq!(
       state.pick(&workspaces),
@@ -3793,7 +3781,7 @@ mod tests {
   #[test]
   fn the_wm_keybindings_reach_the_special_workspace() {
     let workspaces = with_special();
-    let mut state = single(&workspaces, OverviewLayoutMode::Activities);
+    let mut state = single(&workspaces, OverviewLayoutMode::activities());
 
     assert_eq!(
       state.input(&OverviewInput::MoveToSpecialWorkspace, &workspaces),
@@ -3846,7 +3834,7 @@ mod tests {
     assert_eq!(found("vsc"), [3], "loose, with nothing exact");
 
     // What the screens show matches what the search counts.
-    let mut state = single(&workspaces, OverviewLayoutMode::Expose);
+    let mut state = single(&workspaces, OverviewLayoutMode::expose());
     press_on(&mut state, &workspaces, &typed("tea"));
     let focus = state.focus(0, &workspaces);
     let shown = workspaces[0]
@@ -3894,7 +3882,7 @@ mod tests {
       assert_eq!(press(&mut state, &[Key::Text(text)]), None);
       assert_eq!(state.query, text.to_string());
       assert!(!state.shows_shortcuts);
-      assert_eq!(state.layout, OverviewLayoutMode::Activities);
+      assert_eq!(state.layout, OverviewLayoutMode::activities());
     }
   }
 
@@ -4306,8 +4294,8 @@ mod tests {
     let special = workspaces.len() - 1;
 
     for (layout, back, forward) in [
-      (OverviewLayoutMode::Activities, Key::Left, Key::Right),
-      (OverviewLayoutMode::Stack, Key::Up, Key::Down),
+      (OverviewLayoutMode::activities(), Key::Left, Key::Right),
+      (OverviewLayoutMode::stack(), Key::Up, Key::Down),
     ] {
       let mut state = single(&workspaces, layout);
       let mut press = |keys: &[Key]| {
@@ -4327,7 +4315,7 @@ mod tests {
   #[test]
   fn minus_goes_to_the_special_workspace_like_a_digit() {
     let workspaces = with_special();
-    let mut state = single(&workspaces, OverviewLayoutMode::Activities);
+    let mut state = single(&workspaces, OverviewLayoutMode::activities());
     let press = |state: &mut Interaction, keys: &[Key]| {
       keys
         .iter()
@@ -4348,7 +4336,7 @@ mod tests {
       "sends the picked window"
     );
 
-    let mut state = single(&workspaces, OverviewLayoutMode::Activities);
+    let mut state = single(&workspaces, OverviewLayoutMode::activities());
     assert_eq!(
       press(&mut state, &[Key::Space, Key::Space, Key::Alt('-')]),
       Some(OverviewAction::MoveWindow {
@@ -4383,7 +4371,7 @@ mod tests {
       workspace.name = name.to_string();
     }
     workspaces.swap(0, 3);
-    let mut state = single(&workspaces, OverviewLayoutMode::Activities);
+    let mut state = single(&workspaces, OverviewLayoutMode::activities());
 
     assert_eq!(
       state.key(Key::Alt('1'), &workspaces),
@@ -4462,7 +4450,7 @@ mod tests {
   fn each_screen_starts_on_its_displayed_workspace() {
     let state = Interaction::new(
       &two_screens(),
-      OverviewLayoutMode::Activities,
+      OverviewLayoutMode::activities(),
       6.0,
     );
 
@@ -4477,7 +4465,7 @@ mod tests {
     let screens = two_screens();
     let workspaces = all_workspaces(&screens);
     let mut state =
-      Interaction::new(&screens, OverviewLayoutMode::Activities, 6.0);
+      Interaction::new(&screens, OverviewLayoutMode::activities(), 6.0);
 
     press_on(&mut state, &workspaces, &[Key::Right, Key::Right]);
     assert_eq!((state.active, state.selected()), (0, 2), "its special");
@@ -4504,7 +4492,7 @@ mod tests {
     let screens = two_screens();
     let workspaces = all_workspaces(&screens);
     let mut state =
-      Interaction::new(&screens, OverviewLayoutMode::Activities, 6.0);
+      Interaction::new(&screens, OverviewLayoutMode::activities(), 6.0);
 
     press_on(&mut state, &workspaces, &[Key::Left, Key::Up]);
     assert_eq!((state.active, state.selected()), (0, 0));
@@ -4518,7 +4506,7 @@ mod tests {
     let screens = two_screens_at(Rect::from_xy(1920, 1040, 1920, 1040));
     let workspaces = all_workspaces(&screens);
     let mut state =
-      Interaction::new(&screens, OverviewLayoutMode::Activities, 6.0);
+      Interaction::new(&screens, OverviewLayoutMode::activities(), 6.0);
 
     press_on(&mut state, &workspaces, &[Key::End, Key::Right]);
     assert_eq!((state.active, state.selected()), (0, 2));
@@ -4529,7 +4517,7 @@ mod tests {
     let screens = two_screens_at(Rect::from_xy(0, 1040, 1920, 1040));
     let workspaces = all_workspaces(&screens);
     let mut state =
-      Interaction::new(&screens, OverviewLayoutMode::Activities, 6.0);
+      Interaction::new(&screens, OverviewLayoutMode::activities(), 6.0);
 
     press_on(&mut state, &workspaces, &[Key::End, Key::Right]);
     assert_eq!((state.active, state.selected()), (0, 2), "nothing right");
@@ -4551,7 +4539,7 @@ mod tests {
     let screens = two_screens();
     let workspaces = all_workspaces(&screens);
     let mut state =
-      Interaction::new(&screens, OverviewLayoutMode::Stack, 6.0);
+      Interaction::new(&screens, OverviewLayoutMode::stack(), 6.0);
 
     // Sideways goes in among the windows, then off their edge onto the
     // next screen.
@@ -4578,7 +4566,7 @@ mod tests {
     let screens = two_screens_at(Rect::from_xy(0, 1040, 1920, 1040));
     let workspaces = all_workspaces(&screens);
     let mut state =
-      Interaction::new(&screens, OverviewLayoutMode::Stack, 6.0);
+      Interaction::new(&screens, OverviewLayoutMode::stack(), 6.0);
 
     // Off the windows of the last workspace with any, down its stack and
     // past its end onto the start of the one below.
@@ -4596,7 +4584,7 @@ mod tests {
     let screens = two_screens();
     let workspaces = all_workspaces(&screens);
     let mut state =
-      Interaction::new(&screens, OverviewLayoutMode::Activities, 6.0);
+      Interaction::new(&screens, OverviewLayoutMode::activities(), 6.0);
 
     assert!(state.focus(0, &workspaces).marks_keyboard);
     assert!(!state.focus(1, &workspaces).marks_keyboard);
@@ -4605,7 +4593,7 @@ mod tests {
     assert!(!state.focus(0, &workspaces).marks_keyboard);
     assert!(state.focus(1, &workspaces).marks_keyboard);
 
-    let alone = single(&workspaces[..3], OverviewLayoutMode::Activities);
+    let alone = single(&workspaces[..3], OverviewLayoutMode::activities());
     assert!(!alone.focus(0, &workspaces).marks_keyboard, "one screen");
   }
 
@@ -4614,7 +4602,7 @@ mod tests {
     let screens = two_screens();
     let workspaces = all_workspaces(&screens);
     let mut state =
-      Interaction::new(&screens, OverviewLayoutMode::Activities, 6.0);
+      Interaction::new(&screens, OverviewLayoutMode::activities(), 6.0);
 
     for _ in 0..4 {
       state.wheel(true, &workspaces);
@@ -4627,7 +4615,7 @@ mod tests {
     let screens = two_screens();
     let workspaces = all_workspaces(&screens);
     let mut state =
-      Interaction::new(&screens, OverviewLayoutMode::Activities, 6.0);
+      Interaction::new(&screens, OverviewLayoutMode::activities(), 6.0);
 
     assert_eq!(
       press_on(
@@ -4655,7 +4643,7 @@ mod tests {
     let screens = two_screens();
     let workspaces = all_workspaces(&screens);
     let mut state =
-      Interaction::new(&screens, OverviewLayoutMode::Activities, 6.0);
+      Interaction::new(&screens, OverviewLayoutMode::activities(), 6.0);
 
     press_on(&mut state, &workspaces, &typed("brow"));
 
@@ -4689,7 +4677,7 @@ mod tests {
     screens[1].workspaces[2].is_displayed = true;
     let workspaces = all_workspaces(&screens);
     let mut state =
-      Interaction::new(&screens, OverviewLayoutMode::Activities, 6.0);
+      Interaction::new(&screens, OverviewLayoutMode::activities(), 6.0);
     press_on(&mut state, &workspaces, &typed("notes"));
     assert_eq!(state.search_field(&workspaces).hits, 1);
 
@@ -4758,7 +4746,7 @@ mod tests {
   #[test]
   fn the_expose_searches_without_a_list() {
     let workspaces = workspaces();
-    let mut state = single(&workspaces, OverviewLayoutMode::Expose);
+    let mut state = single(&workspaces, OverviewLayoutMode::expose());
     press_on(&mut state, &workspaces, &[Key::Text('e')]);
 
     let field = state.search_field(&workspaces);
@@ -4795,7 +4783,7 @@ mod tests {
       windows: titles,
       ..card("1")
     }];
-    let mut state = single(&workspaces, OverviewLayoutMode::Activities);
+    let mut state = single(&workspaces, OverviewLayoutMode::activities());
     press_on(&mut state, &workspaces, &typed("doc"));
 
     let field = state.search_field(&workspaces);
@@ -4894,7 +4882,7 @@ mod tests {
     let screens = two_screens();
     let workspaces = all_workspaces(&screens);
     let mut state =
-      Interaction::new(&screens, OverviewLayoutMode::Activities, 6.0);
+      Interaction::new(&screens, OverviewLayoutMode::activities(), 6.0);
     let focus = |name: &str, monitor| OverviewAction::FocusWorkspace {
       name: name.to_string(),
       monitor,
@@ -4937,7 +4925,7 @@ mod tests {
     }
     let workspaces = all_workspaces(&screens);
     let mut state =
-      Interaction::new(&screens, OverviewLayoutMode::Activities, 6.0);
+      Interaction::new(&screens, OverviewLayoutMode::activities(), 6.0);
 
     state.activate(1);
     assert_eq!(
@@ -4954,7 +4942,7 @@ mod tests {
     let screens = two_screens();
     let workspaces = all_workspaces(&screens);
     let mut state =
-      Interaction::new(&screens, OverviewLayoutMode::Activities, 6.0);
+      Interaction::new(&screens, OverviewLayoutMode::activities(), 6.0);
     let grab = Hit {
       workspace: Some(0),
       window: Some(11),
@@ -4994,7 +4982,7 @@ mod tests {
     }
     let workspaces = all_workspaces(&screens);
     let mut state =
-      Interaction::new(&screens, OverviewLayoutMode::Activities, 6.0);
+      Interaction::new(&screens, OverviewLayoutMode::activities(), 6.0);
 
     state.mouse_down(
       (100.0, 100.0),
@@ -5023,7 +5011,7 @@ mod tests {
     let screens = two_screens();
     let workspaces = all_workspaces(&screens);
     let mut state =
-      Interaction::new(&screens, OverviewLayoutMode::Activities, 6.0);
+      Interaction::new(&screens, OverviewLayoutMode::activities(), 6.0);
 
     press_on(&mut state, &workspaces, &[Key::Down]);
     assert_eq!(state.mode, Mode::Windows);
@@ -5040,7 +5028,7 @@ mod tests {
     let screens = two_screens();
     let workspaces = all_workspaces(&screens);
     let mut state =
-      Interaction::new(&screens, OverviewLayoutMode::Activities, 6.0);
+      Interaction::new(&screens, OverviewLayoutMode::activities(), 6.0);
 
     press_on(
       &mut state,
@@ -5069,8 +5057,11 @@ mod tests {
   fn sync_keeps_each_screen_on_its_workspace() {
     let old_screens = two_screens();
     let old = all_workspaces(&old_screens);
-    let mut state =
-      Interaction::new(&old_screens, OverviewLayoutMode::Activities, 6.0);
+    let mut state = Interaction::new(
+      &old_screens,
+      OverviewLayoutMode::activities(),
+      6.0,
+    );
     press_on(
       &mut state,
       &old,

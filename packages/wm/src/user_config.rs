@@ -137,6 +137,10 @@ impl UserConfig {
       );
     }
 
+    if let Some(problem) = config_value.overview.problem() {
+      bail!("{problem}");
+    }
+
     Ok(())
   }
 

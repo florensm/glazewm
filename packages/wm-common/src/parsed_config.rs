@@ -4,10 +4,10 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use wm_platform::{
   BackdropOverlayParams, BorderGlow, BorderOverlayParams, Color,
   CornerStyle, GrabModifier, Key, Keybinding, LengthUnit, LengthValue,
-  OpacityValue, OverviewActivities, OverviewEffects, OverviewExpose,
-  OverviewStack, OverviewStripView, OverviewSwitchStyle,
-  OverviewWallpaperStyle, OverviewWindowHighlight, OverviewWorkspaceRow,
-  OverviewZoomStyle, ParticleEffects, ParticleLook, RectDelta,
+  OpacityValue, OverviewEffects, OverviewLayout, OverviewLayoutMode,
+  OverviewNamedLayout, OverviewSwitchStyle, OverviewWallpaperStyle,
+  OverviewWindowHighlight, OverviewZoomStyle, ParticleEffects,
+  ParticleLook, RectDelta,
 };
 
 use crate::{app_command::InvokeCommand, Layout};
@@ -670,33 +670,21 @@ pub struct KeybindingConfig {
 }
 
 /// The window overview opened by `toggle-overview`.
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default, rename_all(serialize = "camelCase"))]
 pub struct OverviewConfig {
-  /// Layout `toggle-overview` opens on, unless it names one.
-  pub layout: OverviewLayout,
+  /// Name of the layout `toggle-overview` opens on, unless it names one.
+  pub layout: String,
 
-  /// Whether the activities and the exposé show their row of miniatures.
-  pub workspace_row: OverviewWorkspaceRow,
+  /// The layouts, by name, in the order `Tab` goes through them.
+  pub layouts: OverviewLayouts,
 
   /// Whether the search field shows along the bottom; without it, typing
   /// still searches, and `F1` still shows the shortcuts.
   pub search_hint: bool,
 
-  /// How much of a scrolling workspace's strip the activities show.
-  pub strip_view: OverviewStripView,
-
   /// Opening the overview by resting the cursor in a corner.
   pub hot_corner: OverviewHotCornerConfig,
-
-  /// How the exposé spreads the windows.
-  pub expose: OverviewExpose,
-
-  /// How the activities frame the workspace they show large.
-  pub activities: OverviewActivities,
-
-  /// How the stack shows the workspaces.
-  pub stack: OverviewStack,
 
   /// Corners, font, colors and the window highlight.
   pub look: OverviewLookConfig,
@@ -710,6 +698,139 @@ pub struct OverviewConfig {
   /// Flourishes, all off by default but the picked window growing a
   /// little. The sample config sets only the lift, dim and stagger.
   pub effects: OverviewEffects,
+}
+
+impl Default for OverviewConfig {
+  fn default() -> Self {
+    Self {
+      layout: "expose".to_string(),
+      layouts: OverviewLayouts::default(),
+      search_hint: false,
+      hot_corner: OverviewHotCornerConfig::default(),
+      look: OverviewLookConfig::default(),
+      wallpaper: OverviewWallpaperConfig::default(),
+      animation: OverviewAnimationConfig::default(),
+      effects: OverviewEffects::default(),
+    }
+  }
+}
+
+impl OverviewConfig {
+  /// The layout named `name`, or `layout` without one.
+  #[must_use]
+  pub fn layout_mode(
+    &self,
+    name: Option<&str>,
+  ) -> Option<OverviewLayoutMode> {
+    let name = name.unwrap_or(&self.layout);
+    self
+      .layouts
+      .0
+      .iter()
+      .position(|named| named.name == name)
+      .map(|index| {
+        OverviewLayoutMode::new(index, self.layouts.0[index].layout)
+      })
+  }
+
+  /// Why the overview's settings can't be used, if they can't: a layout
+  /// that can't be shown, or `layout` naming none.
+  #[must_use]
+  pub fn problem(&self) -> Option<String> {
+    if self.layouts.0.is_empty() {
+      return Some("`overview.layouts` has no layouts.".to_string());
+    }
+    for named in &self.layouts.0 {
+      if let Some(problem) = named.layout.problem() {
+        return Some(format!(
+          "Overview layout '{}': {problem}.",
+          named.name
+        ));
+      }
+    }
+    if self.layout_mode(None).is_none() {
+      let names = self
+        .layouts
+        .0
+        .iter()
+        .map(|named| named.name.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+      return Some(format!(
+        "`overview.layout` is '{}', but `overview.layouts` only has: {names}.",
+        self.layout
+      ));
+    }
+    None
+  }
+}
+
+/// The overview's layouts, written as a map from name to settings, kept
+/// in the order written.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OverviewLayouts(pub Vec<OverviewNamedLayout>);
+
+impl Default for OverviewLayouts {
+  fn default() -> Self {
+    Self(OverviewNamedLayout::defaults())
+  }
+}
+
+impl<'de> Deserialize<'de> for OverviewLayouts {
+  fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+  where
+    D: Deserializer<'de>,
+  {
+    struct LayoutsVisitor;
+
+    impl<'de> serde::de::Visitor<'de> for LayoutsVisitor {
+      type Value = OverviewLayouts;
+
+      fn expecting(
+        &self,
+        formatter: &mut std::fmt::Formatter,
+      ) -> std::fmt::Result {
+        formatter.write_str("a map of layout names to their settings")
+      }
+
+      fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+      where
+        A: serde::de::MapAccess<'de>,
+      {
+        let mut layouts = Vec::<OverviewNamedLayout>::new();
+        while let Some(name) = map.next_key::<String>()? {
+          // `null` for a layout of only defaults, e.g. `grid:`.
+          let layout = map
+            .next_value::<Option<OverviewLayout>>()?
+            .unwrap_or_default();
+          if layouts.iter().any(|named| named.name == name) {
+            return Err(serde::de::Error::custom(format!(
+              "overview layout '{name}' is given twice"
+            )));
+          }
+          layouts.push(OverviewNamedLayout { name, layout });
+        }
+        Ok(OverviewLayouts(layouts))
+      }
+    }
+
+    deserializer.deserialize_map(LayoutsVisitor)
+  }
+}
+
+impl Serialize for OverviewLayouts {
+  fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+  where
+    S: Serializer,
+  {
+    use serde::ser::SerializeMap;
+
+    let mut map = serializer.serialize_map(Some(self.0.len()))?;
+    for named in &self.0 {
+      map.serialize_entry(&named.name, &named.layout)?;
+    }
+    map.end()
+  }
 }
 
 /// Opening the overview by resting the cursor in a corner of a monitor.
@@ -950,32 +1071,6 @@ impl Default for OverviewAnimationConfig {
 const fn rgba(hex: u32) -> Color {
   let [r, g, b, a] = hex.to_be_bytes();
   Color { r, g, b, a }
-}
-
-/// How the overview lays out the workspaces.
-#[derive(
-  Clone,
-  Copy,
-  Debug,
-  Default,
-  Deserialize,
-  PartialEq,
-  Eq,
-  Serialize,
-  clap::ValueEnum,
-)]
-#[serde(rename_all = "snake_case")]
-pub enum OverviewLayout {
-  /// The shown workspace large and as laid out, under a row of every
-  /// workspace in miniature.
-  Activities,
-  /// Every workspace at the same zoom, stacked top to bottom, each
-  /// strip at its full length.
-  Stack,
-  /// As the activities, but the shown workspace's windows, each tab of
-  /// its stacks included, spread out side by side.
-  #[default]
-  Expose,
 }
 
 /// Corner of a monitor that opens the overview.
@@ -2912,7 +3007,10 @@ where
 mod tests {
   use std::str::FromStr;
 
-  use wm_platform::{OverviewWindowHighlightStyle, ParticleStyle};
+  use wm_platform::{
+    OverviewWindowHighlightStyle, OverviewWorkspaceSize,
+    OverviewWorkspaces, ParticleStyle,
+  };
 
   use super::{
     rgba, BackdropEffectConfig, BorderEffectConfig, BorderGlow,
@@ -3140,21 +3238,82 @@ mod tests {
   }
 
   #[test]
-  fn overview_layouts_read_their_names() {
-    let layout = |name: &str| {
-      serde_json::from_value::<OverviewConfig>(
-        serde_json::json!({ "layout": name }),
-      )
-      .map(|config| config.layout)
-      .ok()
+  fn overview_layouts_default_to_the_three_built_in_ones() {
+    let config = OverviewConfig::default();
+    let names = config
+      .layouts
+      .0
+      .iter()
+      .map(|named| named.name.as_str())
+      .collect::<Vec<_>>();
+
+    assert_eq!(names, ["activities", "stack", "expose"]);
+    assert_eq!(config.layout_mode(None).map(|mode| mode.index), Some(2));
+    assert_eq!(
+      config.layout_mode(Some("stack")).map(|mode| mode.index),
+      Some(1)
+    );
+    assert!(config.layout_mode(Some("nope")).is_none());
+    assert_eq!(config.problem(), None);
+  }
+
+  #[test]
+  fn overview_layouts_keep_their_written_order_and_settings() {
+    let config =
+      serde_json::from_value::<OverviewConfig>(serde_json::json!({
+        "layout": "mine",
+        "layouts": {
+          "zz": null,
+          "mine": {
+            "workspaces": "left",
+            "windows": "normal",
+            "workspace_size": "large",
+          },
+          "list": { "workspaces": "horizontal", "windows": "normal" },
+        },
+      }))
+      .expect("parses");
+    let names = config
+      .layouts
+      .0
+      .iter()
+      .map(|named| named.name.as_str())
+      .collect::<Vec<_>>();
+
+    assert_eq!(names, ["zz", "mine", "list"]);
+    assert_eq!(config.layouts.0[0].layout, OverviewLayout::default());
+    let mine = config.layout_mode(None).expect("named layout");
+    assert_eq!(mine.index, 1);
+    assert_eq!(mine.layout.workspaces, OverviewWorkspaces::Left);
+    assert_eq!(mine.layout.workspace_size, OverviewWorkspaceSize::Large);
+    assert!(config.layouts.0[2].layout.workspaces.is_list());
+    assert_eq!(config.problem(), None);
+  }
+
+  #[test]
+  fn overview_layouts_that_cant_be_shown_are_problems() {
+    let problem = |layouts: serde_json::Value, layout: &str| {
+      serde_json::from_value::<OverviewConfig>(serde_json::json!({
+        "layout": layout,
+        "layouts": layouts,
+      }))
+      .expect("parses")
+      .problem()
     };
 
-    assert_eq!(layout("activities"), Some(OverviewLayout::Activities));
-    assert_eq!(layout("stack"), Some(OverviewLayout::Stack));
-    assert_eq!(layout("expose"), Some(OverviewLayout::Expose));
-    assert_eq!(layout("grid"), None);
-    assert_eq!(layout("nope"), None);
-    assert_eq!(OverviewConfig::default().layout, OverviewLayout::Expose);
+    assert!(problem(
+      serde_json::json!({ "a": { "workspaces": "vertical" } }),
+      "a"
+    )
+    .is_some_and(|problem| problem.contains("spread")));
+    assert!(problem(
+      serde_json::json!({ "a": { "open_style": "cascade" } }),
+      "a"
+    )
+    .is_some_and(|problem| problem.contains("cascade")));
+    assert!(problem(serde_json::json!({ "a": null }), "b")
+      .is_some_and(|problem| problem.contains("'b'")));
+    assert!(problem(serde_json::json!({}), "a").is_some());
   }
 
   #[test]
@@ -3222,8 +3381,6 @@ mod tests {
       serde_json::from_value::<OverviewConfig>(value)
     };
     let config = parse(serde_json::json!({
-      "expose": { "largest": 0.94, "margin": 32 },
-      "activities": { "margin": 24 },
       "animation": {
         "chrome_from": 0.6,
         "open_easing": "spring(0.85, 520, 0.0001)",
@@ -3231,10 +3388,6 @@ mod tests {
     }))
     .expect("parses");
 
-    assert!((config.expose.clamped_largest() - 0.94).abs() < 1e-6);
-    assert!((config.expose.clamped_margin() - 32.0).abs() < 1e-6);
-    assert!((config.expose.gap - 24.0).abs() < 1e-6, "keeps the gap");
-    assert!((config.activities.clamped_margin() - 24.0).abs() < 1e-6);
     assert!((config.animation.clamped_chrome_from() - 0.6).abs() < 1e-6);
     assert!(matches!(
       config.animation.open_easing(),
@@ -3248,23 +3401,12 @@ mod tests {
 
     // Out of range is held to the range.
     let wild = parse(serde_json::json!({
-      "expose": { "largest": 3, "margin": 0 },
-      "activities": { "margin": 500 },
       "animation": { "chrome_from": 2 },
     }))
     .expect("parses");
-    assert!((wild.expose.clamped_largest() - 1.0).abs() < 1e-6);
-    assert!((wild.expose.clamped_margin() - 8.0).abs() < 1e-6);
-    assert!((wild.activities.clamped_margin() - 120.0).abs() < 1e-6);
     assert!((wild.animation.clamped_chrome_from() - 0.95).abs() < 1e-6);
 
     // Not a value of their kind at all is an error.
-    assert!(parse(serde_json::json!({ "expose": { "largest": "big" } }))
-      .is_err());
-    assert!(parse(
-      serde_json::json!({ "activities": { "margin": "wide" } })
-    )
-    .is_err());
     assert!(parse(
       serde_json::json!({ "animation": { "chrome_from": [] } })
     )
@@ -3275,10 +3417,6 @@ mod tests {
     .is_err());
 
     let defaults = OverviewConfig::default();
-    assert!((defaults.expose.clamped_largest() - 0.94).abs() < 1e-6);
-    assert!((defaults.expose.clamped_margin() - 32.0).abs() < 1e-6);
-    assert!((defaults.expose.gap - 24.0).abs() < 1e-6);
-    assert!((defaults.activities.clamped_margin() - 48.0).abs() < 1e-6);
     assert!((defaults.wallpaper.padding - 16.0).abs() < 1e-6);
     assert!((defaults.animation.clamped_chrome_from() - 0.3).abs() < 1e-6);
     assert_eq!(
@@ -3346,240 +3484,212 @@ mod tests {
     .is_err());
   }
 
+  /// A layout of `overview.layouts`, as written.
+  fn parse_layout(
+    value: serde_json::Value,
+  ) -> Result<OverviewLayout, serde_json::Error> {
+    serde_json::from_value(value)
+  }
+
   #[test]
-  fn overview_workspace_row_reads_its_size_and_edge_per_layout() {
+  fn overview_layout_placement_reads_and_defaults_to_a_slim_top_row() {
     use wm_platform::{
-      OverviewExposeRow, OverviewRowSide, OverviewWorkspaceRow,
+      OverviewRowSide, OverviewWindows, OverviewWorkspaceRow,
     };
 
-    let parse = |value: serde_json::Value| {
-      serde_json::from_value::<OverviewConfig>(value)
-    };
-    let config = parse(serde_json::json!({
-      "workspace_row": "shown",
-      "expose": {
-        "workspace_row": "hidden",
-        "workspace_row_position": "left",
-      },
-      "activities": { "workspace_row_position": "bottom" },
-    }))
-    .expect("parses");
-    assert_eq!(config.expose.workspace_row, OverviewExposeRow::Hidden);
-    assert_eq!(
-      config.expose.workspace_row_position,
-      OverviewRowSide::Left
-    );
-    assert_eq!(
-      config.activities.workspace_row_position,
-      OverviewRowSide::Bottom
-    );
-    assert_eq!(
-      config.expose.workspace_row.or(config.workspace_row),
-      OverviewWorkspaceRow::Hidden
-    );
-
-    // `inherit` takes the shared row, which can't itself inherit.
-    let inherit = parse(serde_json::json!({
-      "workspace_row": "shown",
-      "expose": { "workspace_row": "inherit" },
+    let left = parse_layout(serde_json::json!({
+      "workspaces": "left",
+      "windows": "normal",
+      "workspace_size": "large",
+      "margin": 24,
     }))
     .expect("parses");
     assert_eq!(
-      inherit.expose.workspace_row.or(inherit.workspace_row),
-      OverviewWorkspaceRow::Shown
+      left.row(),
+      (OverviewWorkspaceRow::Shown, OverviewRowSide::Left)
     );
-    assert!(
-      parse(serde_json::json!({ "workspace_row": "inherit" })).is_err()
-    );
+    assert_eq!(left.windows, OverviewWindows::Normal);
+    assert!((left.clamped_margin() - 24.0).abs() < 1e-6);
+
+    let hidden =
+      parse_layout(serde_json::json!({ "workspaces": "hidden" }))
+        .expect("parses");
+    assert_eq!(hidden.row().0, OverviewWorkspaceRow::Hidden);
+
+    let wild =
+      parse_layout(serde_json::json!({ "margin": 500 })).expect("parses");
+    assert!((wild.clamped_margin() - 120.0).abs() < 1e-6);
 
     for bad in [
-      serde_json::json!({ "expose": { "workspace_row": "large" } }),
-      serde_json::json!({ "expose": { "workspace_row_position": "middle" } }),
-      serde_json::json!({ "activities": { "workspace_row_position": 3 } }),
+      serde_json::json!({ "workspaces": "middle" }),
+      serde_json::json!({ "windows": "stacked" }),
+      serde_json::json!({ "workspace_size": "compact" }),
+      serde_json::json!({ "margin": "wide" }),
     ] {
-      assert!(parse(bad.clone()).is_err(), "{bad}");
+      assert!(parse_layout(bad.clone()).is_err(), "{bad}");
     }
 
-    let defaults = OverviewConfig::default();
-    assert_eq!(defaults.expose.workspace_row, OverviewExposeRow::Inherit);
+    let defaults = OverviewLayout::default();
     assert_eq!(
-      defaults.expose.workspace_row_position,
-      OverviewRowSide::Top
+      defaults.row(),
+      (OverviewWorkspaceRow::Compact, OverviewRowSide::Top)
     );
-    assert_eq!(
-      defaults.activities.workspace_row_position,
-      OverviewRowSide::Top
+    assert_eq!(defaults.windows, OverviewWindows::Spread);
+    assert!((defaults.clamped_margin() - 32.0).abs() < 1e-6);
+    assert!(
+      (OverviewLayout::activities().clamped_margin() - 48.0).abs() < 1e-6
     );
   }
 
   #[test]
-  fn overview_expose_arrangement_and_looks_read_and_keep_todays_defaults()
-  {
+  fn overview_spread_windows_read_and_keep_todays_defaults() {
     use wm_platform::{
-      OverviewExposeArrange, OverviewExposeMinimized, OverviewExposeTitles,
+      OverviewExposeArrange, OverviewExposeHints, OverviewExposeMinimized,
+      OverviewExposeSearch, OverviewExposeSearchScope,
+      OverviewExposeTitles, OverviewPeekKey,
     };
 
-    let parse = |value: serde_json::Value| {
-      serde_json::from_value::<OverviewConfig>(value)
-    };
-    let config = parse(serde_json::json!({
-      "expose": {
-        "arrange": "rows",
-        "small_window_boost": 0.35,
-        "readable_floor": 0.5,
-        "titles": "always",
-        "app_icons": true,
-        "minimized": "shelf",
-      },
+    let layout = parse_layout(serde_json::json!({
+      "arrange": "rows",
+      "window_gap": 30,
+      "max_size": 0.8,
+      "grow_small_windows": 0.35,
+      "rows_below": 0.5,
+      "window_titles": "always",
+      "app_icons": true,
+      "minimized_windows": "shelf",
+      "search_style": "shelf",
+      "search_scope": "all",
+      "letter_hints": "alt",
+      "enlarge_key": "ctrl",
+      "pick_on_release": true,
     }))
     .expect("parses");
-    let expose = config.expose;
-    assert_eq!(expose.arrange, OverviewExposeArrange::Rows);
-    assert!((expose.clamped_small_window_boost() - 0.35).abs() < 1e-6);
-    assert!((expose.clamped_readable_floor() - 0.5).abs() < 1e-6);
-    assert_eq!(expose.titles, OverviewExposeTitles::Always);
-    assert!(expose.app_icons);
-    assert_eq!(expose.minimized, OverviewExposeMinimized::Shelf);
-    let grid =
-      parse(serde_json::json!({ "expose": { "arrange": "grid" } }))
-        .expect("parses");
-    assert_eq!(grid.expose.arrange, OverviewExposeArrange::Grid);
+    assert_eq!(layout.arrange, OverviewExposeArrange::Rows);
+    assert!((layout.window_gap - 30.0).abs() < 1e-6);
+    assert!((layout.clamped_max_size() - 0.8).abs() < 1e-6);
+    assert!((layout.clamped_grow_small_windows() - 0.35).abs() < 1e-6);
+    assert!((layout.clamped_rows_below() - 0.5).abs() < 1e-6);
+    assert_eq!(layout.window_titles, OverviewExposeTitles::Always);
+    assert!(layout.app_icons);
+    assert_eq!(layout.minimized_windows, OverviewExposeMinimized::Shelf);
+    assert_eq!(layout.search_style, OverviewExposeSearch::Shelf);
+    assert_eq!(layout.search_scope, OverviewExposeSearchScope::All);
+    assert_eq!(layout.letter_hints, OverviewExposeHints::Alt);
+    assert_eq!(layout.enlarge_key, OverviewPeekKey::Ctrl);
+    assert!(layout.pick_on_release);
 
     // Out of range is held to the range.
-    let wild = parse(serde_json::json!({
-      "expose": { "small_window_boost": 2, "readable_floor": -1 },
+    let wild = parse_layout(serde_json::json!({
+      "max_size": 3,
+      "grow_small_windows": 2,
+      "rows_below": 3,
     }))
-    .expect("parses")
-    .expose;
-    assert!((wild.clamped_small_window_boost() - 0.6).abs() < 1e-6);
-    assert!(wild.clamped_readable_floor().abs() < 1e-6);
+    .expect("parses");
+    assert!((wild.clamped_max_size() - 1.0).abs() < 1e-6);
+    assert!((wild.clamped_grow_small_windows() - 0.6).abs() < 1e-6);
+    assert!((wild.clamped_rows_below() - 0.7).abs() < 1e-6);
 
     for bad in [
-      serde_json::json!({ "expose": { "arrange": "spiral" } }),
-      serde_json::json!({ "expose": { "titles": "never" } }),
-      serde_json::json!({ "expose": { "app_icons": "yes" } }),
-      serde_json::json!({ "expose": { "minimized": "hidden" } }),
-      serde_json::json!({ "expose": { "readable_floor": "half" } }),
+      serde_json::json!({ "arrange": "spiral" }),
+      serde_json::json!({ "window_titles": "never" }),
+      serde_json::json!({ "app_icons": "yes" }),
+      serde_json::json!({ "minimized_windows": "hidden" }),
+      serde_json::json!({ "search_style": "hide" }),
+      serde_json::json!({ "letter_hints": "ctrl" }),
+      serde_json::json!({ "enlarge_key": "space" }),
+      serde_json::json!({ "rows_below": "half" }),
     ] {
-      assert!(parse(bad.clone()).is_err(), "{bad}");
+      assert!(parse_layout(bad.clone()).is_err(), "{bad}");
     }
 
-    let defaults = OverviewConfig::default().expose;
+    let defaults = OverviewLayout::default();
     assert_eq!(defaults.arrange, OverviewExposeArrange::Cluster);
-    assert!(defaults.clamped_small_window_boost().abs() < 1e-6);
-    assert!(defaults.clamped_readable_floor().abs() < 1e-6);
-    assert_eq!(defaults.titles, OverviewExposeTitles::Hover);
+    assert!((defaults.window_gap - 24.0).abs() < 1e-6);
+    assert!((defaults.clamped_max_size() - 0.94).abs() < 1e-6);
+    assert!(defaults.clamped_grow_small_windows().abs() < 1e-6);
+    assert!(defaults.clamped_rows_below().abs() < 1e-6);
+    assert_eq!(defaults.window_titles, OverviewExposeTitles::Hover);
     assert!(!defaults.app_icons);
-    assert_eq!(defaults.minimized, OverviewExposeMinimized::Inline);
-  }
-
-  #[test]
-  fn overview_expose_search_and_keys_read_and_keep_todays_defaults() {
-    use wm_platform::{
-      OverviewExposeHints, OverviewExposeSearch,
-      OverviewExposeSearchScope, OverviewPeekKey,
-    };
-
-    let parse = |value: serde_json::Value| {
-      serde_json::from_value::<OverviewConfig>(value)
-    };
-    let expose = parse(serde_json::json!({
-      "expose": {
-        "search_mode": "shelf",
-        "search_scope": "all",
-        "hints": "alt",
-        "peek_key": "ctrl",
-        "release_picks": true,
-      },
-    }))
-    .expect("parses")
-    .expose;
-    assert_eq!(expose.search_mode, OverviewExposeSearch::Shelf);
-    assert_eq!(expose.search_scope, OverviewExposeSearchScope::All);
-    assert_eq!(expose.hints, OverviewExposeHints::Alt);
-    assert_eq!(expose.peek_key, OverviewPeekKey::Ctrl);
-    assert!(expose.release_picks);
-    let dim =
-      parse(serde_json::json!({ "expose": { "search_mode": "dim" } }))
-        .expect("parses");
-    assert_eq!(dim.expose.search_mode, OverviewExposeSearch::Dim);
-
-    for bad in [
-      serde_json::json!({ "expose": { "search_mode": "hide" } }),
-      serde_json::json!({ "expose": { "search_scope": "monitor" } }),
-      serde_json::json!({ "expose": { "hints": "ctrl" } }),
-      serde_json::json!({ "expose": { "peek_key": "space" } }),
-      serde_json::json!({ "expose": { "release_picks": 1 } }),
-    ] {
-      assert!(parse(bad.clone()).is_err(), "{bad}");
-    }
-
-    let defaults = OverviewConfig::default().expose;
-    assert_eq!(defaults.search_mode, OverviewExposeSearch::Spread);
+    assert_eq!(
+      defaults.minimized_windows,
+      OverviewExposeMinimized::Inline
+    );
+    assert_eq!(defaults.search_style, OverviewExposeSearch::Spread);
     assert_eq!(
       defaults.search_scope,
       OverviewExposeSearchScope::Workspace
     );
-    assert_eq!(defaults.hints, OverviewExposeHints::Off);
-    assert_eq!(defaults.peek_key, OverviewPeekKey::None);
-    assert!(!defaults.release_picks);
+    assert_eq!(defaults.letter_hints, OverviewExposeHints::Off);
+    assert_eq!(defaults.enlarge_key, OverviewPeekKey::None);
+    assert!(!defaults.pick_on_release);
   }
 
   #[test]
-  fn overview_stack_options_read_and_keep_todays_defaults() {
+  fn overview_workspace_lists_read_and_keep_todays_defaults() {
     use wm_platform::{
-      OverviewStackDirection, OverviewStackNames, OverviewStackOpen,
+      OverviewOpenStyle, OverviewStackDirection, OverviewStackNames,
     };
 
-    let parse = |value: serde_json::Value| {
-      serde_json::from_value::<OverviewConfig>(value)
-    };
-    let stack = parse(serde_json::json!({
-      "stack": {
-        "direction": "horizontal",
-        "gap": 40,
-        "names": "below",
-        "neighbour_opacity": 0.6,
-        "neighbour_scale": 0.94,
-        "open_style": "cascade",
-      },
+    let list = parse_layout(serde_json::json!({
+      "workspaces": "horizontal",
+      "windows": "normal",
+      "zoom": 0.8,
+      "workspace_gap": 40,
+      "workspace_names": "below",
+      "unselected_opacity": 0.6,
+      "unselected_scale": 0.94,
+      "open_style": "cascade",
     }))
-    .expect("parses")
-    .stack;
-    assert_eq!(stack.direction, OverviewStackDirection::Horizontal);
-    assert!((stack.clamped_gap() - 40.0).abs() < 1e-6);
-    assert_eq!(stack.names, OverviewStackNames::Below);
-    assert!((stack.clamped_neighbour_opacity() - 0.6).abs() < 1e-6);
-    assert!((stack.clamped_neighbour_scale() - 0.94).abs() < 1e-6);
-    assert_eq!(stack.open_style, OverviewStackOpen::Cascade);
-    assert!((stack.clamped_zoom() - 0.5).abs() < 1e-6, "keeps its zoom");
+    .expect("parses");
+    assert_eq!(
+      list.workspaces.direction(),
+      OverviewStackDirection::Horizontal
+    );
+    assert!((list.clamped_zoom() - 0.8).abs() < 1e-6);
+    assert!((list.clamped_workspace_gap() - 40.0).abs() < 1e-6);
+    assert_eq!(list.workspace_names, OverviewStackNames::Below);
+    assert!((list.clamped_unselected_opacity() - 0.6).abs() < 1e-6);
+    assert!((list.clamped_unselected_scale() - 0.94).abs() < 1e-6);
+    assert_eq!(list.open_style, OverviewOpenStyle::Cascade);
+    assert_eq!(
+      list.zoom_style(OverviewZoomStyle::Fade),
+      (OverviewZoomStyle::Zoom, true)
+    );
+    assert_eq!(list.problem(), None);
 
     // Out of range is held to the range.
-    let wild = parse(serde_json::json!({
-      "stack": { "gap": 999, "neighbour_opacity": 0, "neighbour_scale": 2 },
+    let wild = parse_layout(serde_json::json!({
+      "zoom": 5,
+      "workspace_gap": 999,
+      "unselected_opacity": 0,
+      "unselected_scale": 2,
     }))
-    .expect("parses")
-    .stack;
-    assert!((wild.clamped_gap() - 200.0).abs() < 1e-6);
-    assert!((wild.clamped_neighbour_opacity() - 0.2).abs() < 1e-6);
-    assert!((wild.clamped_neighbour_scale() - 1.0).abs() < 1e-6);
+    .expect("parses");
+    assert!((wild.clamped_zoom() - 0.9).abs() < 1e-6);
+    assert!((wild.clamped_workspace_gap() - 200.0).abs() < 1e-6);
+    assert!((wild.clamped_unselected_opacity() - 0.2).abs() < 1e-6);
+    assert!((wild.clamped_unselected_scale() - 1.0).abs() < 1e-6);
 
     for bad in [
-      serde_json::json!({ "stack": { "direction": "diagonal" } }),
-      serde_json::json!({ "stack": { "names": "inside" } }),
-      serde_json::json!({ "stack": { "open_style": "spin" } }),
-      serde_json::json!({ "stack": { "gap": "wide" } }),
+      serde_json::json!({ "workspace_names": "inside" }),
+      serde_json::json!({ "open_style": "spin" }),
+      serde_json::json!({ "workspace_gap": "wide" }),
     ] {
-      assert!(parse(bad.clone()).is_err(), "{bad}");
+      assert!(parse_layout(bad.clone()).is_err(), "{bad}");
     }
 
-    let defaults = OverviewConfig::default().stack;
-    assert_eq!(defaults.direction, OverviewStackDirection::Vertical);
-    assert!((defaults.clamped_gap() - 28.0).abs() < 1e-6);
-    assert_eq!(defaults.names, OverviewStackNames::Beside);
-    assert!((defaults.clamped_neighbour_opacity() - 1.0).abs() < 1e-6);
-    assert!((defaults.clamped_neighbour_scale() - 1.0).abs() < 1e-6);
-    assert_eq!(defaults.open_style, OverviewStackOpen::Inherit);
+    let defaults = OverviewLayout::stack();
+    assert_eq!(
+      defaults.workspaces.direction(),
+      OverviewStackDirection::Vertical
+    );
+    assert!((defaults.clamped_zoom() - 0.5).abs() < 1e-6);
+    assert!((defaults.clamped_workspace_gap() - 28.0).abs() < 1e-6);
+    assert_eq!(defaults.workspace_names, OverviewStackNames::Beside);
+    assert!((defaults.clamped_unselected_opacity() - 1.0).abs() < 1e-6);
+    assert!((defaults.clamped_unselected_scale() - 1.0).abs() < 1e-6);
+    assert_eq!(defaults.open_style, OverviewOpenStyle::Inherit);
   }
 
   #[test]

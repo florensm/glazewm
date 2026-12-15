@@ -265,19 +265,8 @@ pub struct OverviewStyle {
   /// How the selected or hovered window is marked.
   pub window_highlight: OverviewWindowHighlight,
 
-  /// How much of a scrolling workspace's strip the activities show.
-  pub strip_view: OverviewStripView,
-
-  /// How the exposé spreads the windows.
-  pub expose: OverviewExpose,
-
-  pub activities: OverviewActivities,
-
-  /// How the stack shows the workspaces.
-  pub stack: OverviewStack,
-
-  /// Whether the activities and the exposé show their row of miniatures.
-  pub workspace_row: OverviewWorkspaceRow,
+  /// The layouts, in the order `Tab` goes through them; never empty.
+  pub layouts: Vec<OverviewNamedLayout>,
 
   /// Whether the search field shows along the bottom; without it, typing
   /// still searches, and `F1` still shows the shortcuts.
@@ -298,43 +287,13 @@ impl OverviewStyle {
     }
   }
 
-  /// The row of miniatures `layout` shows, and the edge it sits along.
-  #[must_use]
-  pub fn row(
-    &self,
-    layout: OverviewLayoutMode,
-  ) -> (OverviewWorkspaceRow, OverviewRowSide) {
-    match layout {
-      OverviewLayoutMode::Expose => (
-        self.expose.workspace_row.or(self.workspace_row),
-        self.expose.workspace_row_position,
-      ),
-      OverviewLayoutMode::Activities => {
-        (self.workspace_row, self.activities.workspace_row_position)
-      }
-      OverviewLayoutMode::Stack => {
-        (self.workspace_row, OverviewRowSide::default())
-      }
-    }
-  }
-
-  /// How `layout` opens and closes, and whether it cascades: the stack's
-  /// own `open_style`, unless that inherits `animation.style`.
+  /// How `layout` opens and closes, and whether it cascades.
   #[must_use]
   pub fn zoom_style_of(
     &self,
     layout: OverviewLayoutMode,
   ) -> (OverviewZoomStyle, bool) {
-    if layout != OverviewLayoutMode::Stack {
-      return (self.zoom_style, false);
-    }
-    match self.stack.open_style {
-      OverviewStackOpen::Inherit => (self.zoom_style, false),
-      OverviewStackOpen::Zoom => (OverviewZoomStyle::Zoom, false),
-      OverviewStackOpen::Fade => (OverviewZoomStyle::Fade, false),
-      OverviewStackOpen::None => (OverviewZoomStyle::None, false),
-      OverviewStackOpen::Cascade => (OverviewZoomStyle::Zoom, true),
-    }
+    layout.layout.zoom_style(self.zoom_style)
   }
 
   /// Pace of the close if `is_closing`, else of the open.
@@ -348,7 +307,93 @@ impl OverviewStyle {
   }
 }
 
-/// How much of a scrolling workspace's strip the activities show large.
+/// Where a layout puts the workspaces.
+#[derive(
+  Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum OverviewWorkspaces {
+  /// Small previews along that edge (a column on the left or right), the
+  /// selected workspace large in the rest of the screen.
+  #[default]
+  Top,
+  Bottom,
+  Left,
+  Right,
+
+  /// Only the selected workspace, large; the others are still gone
+  /// through with the keyboard and the wheel.
+  Hidden,
+
+  /// Every workspace at the same size, top to bottom, scrolled through
+  /// with the selected one in the middle.
+  Vertical,
+
+  /// The same, side by side.
+  Horizontal,
+}
+
+impl OverviewWorkspaces {
+  /// Whether the workspaces scroll past as a list, rather than wait in a
+  /// row of previews beside the selected one.
+  #[must_use]
+  pub fn is_list(self) -> bool {
+    matches!(self, Self::Vertical | Self::Horizontal)
+  }
+
+  /// Edge its row of previews sits along; the top for a list, or with
+  /// the row hidden.
+  #[must_use]
+  pub fn side(self) -> OverviewRowSide {
+    match self {
+      Self::Bottom => OverviewRowSide::Bottom,
+      Self::Left => OverviewRowSide::Left,
+      Self::Right => OverviewRowSide::Right,
+      Self::Top | Self::Hidden | Self::Vertical | Self::Horizontal => {
+        OverviewRowSide::Top
+      }
+    }
+  }
+
+  /// Way a list runs; vertical for a row of previews.
+  #[must_use]
+  pub fn direction(self) -> OverviewStackDirection {
+    if self == Self::Horizontal {
+      OverviewStackDirection::Horizontal
+    } else {
+      OverviewStackDirection::Vertical
+    }
+  }
+}
+
+/// How a layout shows the selected workspace's windows.
+#[derive(
+  Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum OverviewWindows {
+  /// Spread out side by side at one scale, each tab of its stacks too.
+  #[default]
+  Spread,
+
+  /// As they are laid out on screen.
+  Normal,
+}
+
+/// How large a layout's row of previews is.
+#[derive(
+  Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum OverviewWorkspaceSize {
+  /// A slim strip, as macOS's Spaces bar and Windows' Task View show
+  /// their desktops.
+  #[default]
+  Small,
+  Large,
+}
+
+/// How much of a scrolling workspace's strip shows large.
 #[derive(
   Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize,
 )]
@@ -362,57 +407,18 @@ pub enum OverviewStripView {
   Whole,
 }
 
-/// Whether the activities' and the exposé's row of miniatures stays.
-#[derive(
-  Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize,
-)]
-#[serde(rename_all = "snake_case")]
+/// How large a row of previews is, or whether there is one.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum OverviewWorkspaceRow {
-  /// Over the scene, which starts below it.
   Shown,
-
-  /// A slim strip of small miniatures over the scene, as macOS's Spaces
-  /// bar and Windows' Task View show their desktops, leaving the scene
-  /// most of the room.
   #[default]
   Compact,
-
-  /// Left out, the scene taking its room. Workspaces are still gone
-  /// through with the keyboard and the wheel.
+  /// Left out, the scene taking its room.
   Hidden,
 }
 
-/// The exposé's own row of miniatures, or the one `workspace_row` sets.
-#[derive(
-  Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize,
-)]
-#[serde(rename_all = "snake_case")]
-pub enum OverviewExposeRow {
-  #[default]
-  Inherit,
-  Compact,
-  Shown,
-  Hidden,
-}
-
-impl OverviewExposeRow {
-  /// The row it shows, given the one `workspace_row` sets.
-  #[must_use]
-  pub fn or(self, shared: OverviewWorkspaceRow) -> OverviewWorkspaceRow {
-    match self {
-      Self::Inherit => shared,
-      Self::Compact => OverviewWorkspaceRow::Compact,
-      Self::Shown => OverviewWorkspaceRow::Shown,
-      Self::Hidden => OverviewWorkspaceRow::Hidden,
-    }
-  }
-}
-
-/// Edge of the screen the row of miniatures sits along.
-#[derive(
-  Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize,
-)]
-#[serde(rename_all = "snake_case")]
+/// Edge of the screen the row of previews sits along.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum OverviewRowSide {
   #[default]
   Top,
@@ -423,7 +429,7 @@ pub enum OverviewRowSide {
   Right,
 }
 
-/// How the exposé arranges the shown workspace's windows.
+/// How spread windows are arranged.
 #[derive(
   Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize,
 )]
@@ -438,7 +444,7 @@ pub enum OverviewExposeArrange {
   Rows,
 }
 
-/// Which of the exposé's windows show their titles.
+/// Which spread windows show their titles.
 #[derive(
   Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize,
 )]
@@ -450,7 +456,7 @@ pub enum OverviewExposeTitles {
   Always,
 }
 
-/// How the exposé shows a search.
+/// How a search shows among spread windows.
 #[derive(
   Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize,
 )]
@@ -465,20 +471,20 @@ pub enum OverviewExposeSearch {
   Shelf,
 }
 
-/// Which windows the exposé's search gathers in its room.
+/// Which windows a search among spread windows gathers.
 #[derive(
   Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize,
 )]
 #[serde(rename_all = "snake_case")]
 pub enum OverviewExposeSearchScope {
-  /// The shown workspace's.
+  /// The selected workspace's.
   #[default]
   Workspace,
   /// Every workspace's on the monitor.
   All,
 }
 
-/// Whether holding `Alt` in the exposé shows a letter on each window.
+/// Whether holding `Alt` shows a letter on each spread window.
 #[derive(
   Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize,
 )]
@@ -489,7 +495,7 @@ pub enum OverviewExposeHints {
   Alt,
 }
 
-/// Key held in the exposé to enlarge the picked window.
+/// Key held to enlarge the picked spread window.
 #[derive(
   Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize,
 )]
@@ -500,7 +506,7 @@ pub enum OverviewPeekKey {
   Ctrl,
 }
 
-/// Where the exposé shows minimized windows.
+/// Where spread windows show minimized windows.
 #[derive(
   Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize,
 )]
@@ -513,167 +519,22 @@ pub enum OverviewExposeMinimized {
   Shelf,
 }
 
-/// How the exposé spreads the shown workspace's windows.
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
-#[serde(default, rename_all(serialize = "camelCase"))]
-pub struct OverviewExpose {
-  /// Space between windows, in logical pixels.
-  pub gap: f32,
-
-  /// Most of the room's width and height the windows take, from 0.6 to
-  /// 1.
-  pub largest: f32,
-
-  /// Space kept free along the screen's edges, in logical pixels, from 8
-  /// to 120.
-  pub margin: f32,
-
-  /// Its row of miniatures.
-  pub workspace_row: OverviewExposeRow,
-
-  /// Edge its row of miniatures sits along.
-  pub workspace_row_position: OverviewRowSide,
-
-  pub arrange: OverviewExposeArrange,
-
-  /// How much the cluster grows small windows relative to large ones,
-  /// from 0 to 0.6.
-  pub small_window_boost: f32,
-
-  /// Smallest window scale, from 0 (off) to 0.7, under which the windows
-  /// are arranged in rows instead.
-  pub readable_floor: f32,
-
-  pub titles: OverviewExposeTitles,
-
-  /// Whether each window shows its app's icon large in its middle.
-  pub app_icons: bool,
-
-  pub minimized: OverviewExposeMinimized,
-
-  pub search_mode: OverviewExposeSearch,
-
-  pub search_scope: OverviewExposeSearchScope,
-
-  pub hints: OverviewExposeHints,
-
-  pub peek_key: OverviewPeekKey,
-
-  /// Whether letting go of the modifier of the keybinding that opened it
-  /// picks the selected window, once the selection moved.
-  pub release_picks: bool,
-}
-
-impl OverviewExpose {
-  /// `small_window_boost`, within 0 to 0.6.
-  #[must_use]
-  pub fn clamped_small_window_boost(&self) -> f32 {
-    clamped(self.small_window_boost, (0.0, 0.6), 0.0)
-  }
-
-  /// `readable_floor`, within 0 to 0.7.
-  #[must_use]
-  pub fn clamped_readable_floor(&self) -> f32 {
-    clamped(self.readable_floor, (0.0, 0.7), 0.0)
-  }
-
-  /// `largest`, within 0.6 to 1.
-  #[must_use]
-  pub fn clamped_largest(&self) -> f32 {
-    clamped(self.largest, (0.6, 1.0), Self::default().largest)
-  }
-
-  /// `margin`, within 8 to 120 px.
-  #[must_use]
-  pub fn clamped_margin(&self) -> f32 {
-    clamped(self.margin, MARGIN_RANGE, Self::default().margin)
-  }
-}
-
-impl Default for OverviewExpose {
-  fn default() -> Self {
-    Self {
-      gap: 24.0,
-      largest: 0.94,
-      margin: 32.0,
-      workspace_row: OverviewExposeRow::default(),
-      workspace_row_position: OverviewRowSide::default(),
-      arrange: OverviewExposeArrange::default(),
-      small_window_boost: 0.0,
-      readable_floor: 0.0,
-      titles: OverviewExposeTitles::default(),
-      app_icons: false,
-      minimized: OverviewExposeMinimized::default(),
-      search_mode: OverviewExposeSearch::default(),
-      search_scope: OverviewExposeSearchScope::default(),
-      hints: OverviewExposeHints::default(),
-      peek_key: OverviewPeekKey::default(),
-      release_picks: false,
-    }
-  }
-}
-
-/// How the activities frame the workspace they show large.
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
-#[serde(default, rename_all(serialize = "camelCase"))]
-pub struct OverviewActivities {
-  /// Space kept free along the screen's edges, in logical pixels, from 8
-  /// to 120.
-  pub margin: f32,
-
-  /// Edge its row of miniatures sits along.
-  pub workspace_row_position: OverviewRowSide,
-}
-
-impl OverviewActivities {
-  /// `margin`, within 8 to 120 px.
-  #[must_use]
-  pub fn clamped_margin(&self) -> f32 {
-    clamped(self.margin, MARGIN_RANGE, Self::default().margin)
-  }
-}
-
-impl Default for OverviewActivities {
-  fn default() -> Self {
-    Self {
-      margin: 48.0,
-      workspace_row_position: OverviewRowSide::default(),
-    }
-  }
-}
-
-/// Smallest and largest margin honored, in logical pixels.
-const MARGIN_RANGE: (f32, f32) = (8.0, 120.0);
-
-/// `value` within `range`, or `default` if it isn't a number.
-fn clamped(value: f32, range: (f32, f32), default: f32) -> f32 {
-  if value.is_finite() {
-    value.clamp(range.0, range.1)
-  } else {
-    default
-  }
-}
-
-/// Way the stack's workspaces run.
-#[derive(
-  Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize,
-)]
-#[serde(rename_all = "snake_case")]
+/// Way a list of workspaces runs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum OverviewStackDirection {
-  /// Top to bottom.
   #[default]
   Vertical,
   /// Side by side, each as wide as its strip.
   Horizontal,
 }
 
-/// Where the stack shows each workspace's name.
+/// Where a list shows each workspace's name.
 #[derive(
   Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize,
 )]
 #[serde(rename_all = "snake_case")]
 pub enum OverviewStackNames {
-  /// Left of it; above it in a horizontal stack, where its neighbour is
+  /// Left of it; above it in a horizontal list, where its neighbour is
   /// beside it.
   #[default]
   Beside,
@@ -682,12 +543,12 @@ pub enum OverviewStackNames {
   Hidden,
 }
 
-/// How the stack opens and closes, apart from the other layouts.
+/// How a layout opens and closes.
 #[derive(
   Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize,
 )]
 #[serde(rename_all = "snake_case")]
-pub enum OverviewStackOpen {
+pub enum OverviewOpenStyle {
   /// As `animation.style` has it.
   #[default]
   Inherit,
@@ -695,73 +556,282 @@ pub enum OverviewStackOpen {
   Fade,
   None,
   /// A zoom, each workspace starting a step after the one nearer the
-  /// selected.
+  /// selected. Lists only.
   Cascade,
 }
 
-/// How the stack shows the workspaces.
+/// One of the overview's layouts: where the workspaces go, how the
+/// selected one's windows show, and the settings of each.
+///
+/// Settings of what a layout doesn't show are kept but do nothing, e.g.
+/// `zoom` with the workspaces on an edge.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(default, rename_all(serialize = "camelCase"))]
-pub struct OverviewStack {
-  /// How large a workspace shows, as a part of the screen's width.
+pub struct OverviewLayout {
+  pub workspaces: OverviewWorkspaces,
+  pub windows: OverviewWindows,
+
+  /// Space kept free along the screen's edges, in logical pixels, from 8
+  /// to 120.
+  pub margin: f32,
+
+  pub open_style: OverviewOpenStyle,
+
+  /// Size of the row of previews, with the workspaces on an edge.
+  pub workspace_size: OverviewWorkspaceSize,
+
+  /// How much of a scrolling workspace's strip shows large, with normal
+  /// windows.
+  pub scrolling_strip: OverviewStripView,
+
+  /// How large the selected workspace shows in a list, as a part of the
+  /// screen's width, from 0.2 to 0.9.
   pub zoom: f32,
 
-  pub direction: OverviewStackDirection,
+  /// Space between workspaces in a list, in logical pixels, from 0 to
+  /// 200.
+  pub workspace_gap: f32,
 
-  /// Space between workspaces, in logical pixels, from 0 to 200.
-  pub gap: f32,
+  /// Where a list shows each workspace's name.
+  pub workspace_names: OverviewStackNames,
 
-  pub names: OverviewStackNames,
-
-  /// Opacity of the workspaces but the selected one, from 0.2 to 1.
-  pub neighbour_opacity: f32,
+  /// Opacity of a list's workspaces but the selected one, from 0.2 to 1.
+  pub unselected_opacity: f32,
 
   /// Their scale against the selected one, from 0.7 to 1.
-  pub neighbour_scale: f32,
+  pub unselected_scale: f32,
 
-  pub open_style: OverviewStackOpen,
+  pub arrange: OverviewExposeArrange,
+
+  /// Space between spread windows, in logical pixels.
+  pub window_gap: f32,
+
+  /// Most of the room's width and height spread windows take, from 0.6
+  /// to 1.
+  pub max_size: f32,
+
+  /// How much a cluster grows small windows relative to large ones, from
+  /// 0 to 0.6.
+  pub grow_small_windows: f32,
+
+  /// Window scale, from 0 (never) to 0.7, under which spread windows are
+  /// arranged in rows instead.
+  pub rows_below: f32,
+
+  pub window_titles: OverviewExposeTitles,
+
+  /// Whether each spread window shows its app's icon large in its
+  /// middle.
+  pub app_icons: bool,
+
+  pub minimized_windows: OverviewExposeMinimized,
+
+  pub search_style: OverviewExposeSearch,
+
+  pub search_scope: OverviewExposeSearchScope,
+
+  pub letter_hints: OverviewExposeHints,
+
+  pub enlarge_key: OverviewPeekKey,
+
+  /// Whether letting go of the modifier of the keybinding that opened it
+  /// picks the selected window, once the selection moved.
+  pub pick_on_release: bool,
 }
 
-impl OverviewStack {
-  /// Smallest and largest `zoom` honored.
-  const ZOOM_RANGE: (f32, f32) = (0.2, 0.9);
+impl OverviewLayout {
+  /// Spread windows under a slim row of every workspace, as macOS's
+  /// Mission Control.
+  #[must_use]
+  pub fn expose() -> Self {
+    Self::default()
+  }
 
-  /// `zoom`, within what the stack can lay out.
+  /// The selected workspace as laid out, under a row of every workspace.
+  #[must_use]
+  pub fn activities() -> Self {
+    Self {
+      windows: OverviewWindows::Normal,
+      margin: 48.0,
+      ..Self::default()
+    }
+  }
+
+  /// Every workspace at the same size, top to bottom.
+  #[must_use]
+  pub fn stack() -> Self {
+    Self {
+      workspaces: OverviewWorkspaces::Vertical,
+      windows: OverviewWindows::Normal,
+      margin: 48.0,
+      ..Self::default()
+    }
+  }
+
+  /// Why this layout can't be shown, if it can't.
+  #[must_use]
+  pub fn problem(&self) -> Option<&'static str> {
+    let is_list = self.workspaces.is_list();
+    if is_list && self.windows == OverviewWindows::Spread {
+      return Some(
+        "`windows: spread` needs the workspaces on an edge or hidden, \
+         not in a `vertical` or `horizontal` list",
+      );
+    }
+    if !is_list && self.open_style == OverviewOpenStyle::Cascade {
+      return Some(
+        "`open_style: cascade` needs the workspaces in a `vertical` or \
+         `horizontal` list",
+      );
+    }
+    None
+  }
+
+  /// The row of previews it shows, and the edge it sits along.
+  #[must_use]
+  pub fn row(&self) -> (OverviewWorkspaceRow, OverviewRowSide) {
+    let row = match (self.workspaces, self.workspace_size) {
+      (OverviewWorkspaces::Hidden, _) => OverviewWorkspaceRow::Hidden,
+      (_, OverviewWorkspaceSize::Small) => OverviewWorkspaceRow::Compact,
+      (_, OverviewWorkspaceSize::Large) => OverviewWorkspaceRow::Shown,
+    };
+    (row, self.workspaces.side())
+  }
+
+  /// How it opens and closes, given `animation.style`, and whether it
+  /// cascades.
+  #[must_use]
+  pub fn zoom_style(
+    &self,
+    inherited: OverviewZoomStyle,
+  ) -> (OverviewZoomStyle, bool) {
+    match self.open_style {
+      OverviewOpenStyle::Inherit => (inherited, false),
+      OverviewOpenStyle::Zoom => (OverviewZoomStyle::Zoom, false),
+      OverviewOpenStyle::Fade => (OverviewZoomStyle::Fade, false),
+      OverviewOpenStyle::None => (OverviewZoomStyle::None, false),
+      OverviewOpenStyle::Cascade => {
+        (OverviewZoomStyle::Zoom, self.workspaces.is_list())
+      }
+    }
+  }
+
+  /// `margin`, within 8 to 120 px.
+  #[must_use]
+  pub fn clamped_margin(&self) -> f32 {
+    clamped(self.margin, (8.0, 120.0), Self::default().margin)
+  }
+
+  /// `zoom`, within what a list can lay out.
   #[must_use]
   pub fn clamped_zoom(&self) -> f32 {
-    clamped(self.zoom, Self::ZOOM_RANGE, Self::default().zoom)
+    clamped(self.zoom, (0.2, 0.9), Self::default().zoom)
   }
 
-  /// `gap`, within 0 to 200 px.
+  /// `workspace_gap`, within 0 to 200 px.
   #[must_use]
-  pub fn clamped_gap(&self) -> f32 {
-    clamped(self.gap, (0.0, 200.0), Self::default().gap)
+  pub fn clamped_workspace_gap(&self) -> f32 {
+    clamped(
+      self.workspace_gap,
+      (0.0, 200.0),
+      Self::default().workspace_gap,
+    )
   }
 
-  /// `neighbour_opacity`, within 0.2 to 1.
+  /// `unselected_opacity`, within 0.2 to 1.
   #[must_use]
-  pub fn clamped_neighbour_opacity(&self) -> f32 {
-    clamped(self.neighbour_opacity, (0.2, 1.0), 1.0)
+  pub fn clamped_unselected_opacity(&self) -> f32 {
+    clamped(self.unselected_opacity, (0.2, 1.0), 1.0)
   }
 
-  /// `neighbour_scale`, within 0.7 to 1.
+  /// `unselected_scale`, within 0.7 to 1.
   #[must_use]
-  pub fn clamped_neighbour_scale(&self) -> f32 {
-    clamped(self.neighbour_scale, (0.7, 1.0), 1.0)
+  pub fn clamped_unselected_scale(&self) -> f32 {
+    clamped(self.unselected_scale, (0.7, 1.0), 1.0)
+  }
+
+  /// `max_size`, within 0.6 to 1.
+  #[must_use]
+  pub fn clamped_max_size(&self) -> f32 {
+    clamped(self.max_size, (0.6, 1.0), Self::default().max_size)
+  }
+
+  /// `grow_small_windows`, within 0 to 0.6.
+  #[must_use]
+  pub fn clamped_grow_small_windows(&self) -> f32 {
+    clamped(self.grow_small_windows, (0.0, 0.6), 0.0)
+  }
+
+  /// `rows_below`, within 0 to 0.7.
+  #[must_use]
+  pub fn clamped_rows_below(&self) -> f32 {
+    clamped(self.rows_below, (0.0, 0.7), 0.0)
   }
 }
 
-impl Default for OverviewStack {
+impl Default for OverviewLayout {
   fn default() -> Self {
     Self {
+      workspaces: OverviewWorkspaces::default(),
+      windows: OverviewWindows::default(),
+      margin: 32.0,
+      open_style: OverviewOpenStyle::default(),
+      workspace_size: OverviewWorkspaceSize::default(),
+      scrolling_strip: OverviewStripView::default(),
       zoom: 0.5,
-      direction: OverviewStackDirection::default(),
-      gap: 28.0,
-      names: OverviewStackNames::default(),
-      neighbour_opacity: 1.0,
-      neighbour_scale: 1.0,
-      open_style: OverviewStackOpen::default(),
+      workspace_gap: 28.0,
+      workspace_names: OverviewStackNames::default(),
+      unselected_opacity: 1.0,
+      unselected_scale: 1.0,
+      arrange: OverviewExposeArrange::default(),
+      window_gap: 24.0,
+      max_size: 0.94,
+      grow_small_windows: 0.0,
+      rows_below: 0.0,
+      window_titles: OverviewExposeTitles::default(),
+      app_icons: false,
+      minimized_windows: OverviewExposeMinimized::default(),
+      search_style: OverviewExposeSearch::default(),
+      search_scope: OverviewExposeSearchScope::default(),
+      letter_hints: OverviewExposeHints::default(),
+      enlarge_key: OverviewPeekKey::default(),
+      pick_on_release: false,
     }
+  }
+}
+
+/// A layout and the name the config gives it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OverviewNamedLayout {
+  pub name: String,
+  pub layout: OverviewLayout,
+}
+
+impl OverviewNamedLayout {
+  /// The layouts without any in the config: the activities, the stack and
+  /// the exposé, in that order.
+  #[must_use]
+  pub fn defaults() -> Vec<Self> {
+    [
+      ("activities", OverviewLayout::activities()),
+      ("stack", OverviewLayout::stack()),
+      ("expose", OverviewLayout::expose()),
+    ]
+    .into_iter()
+    .map(|(name, layout)| Self {
+      name: name.to_string(),
+      layout,
+    })
+    .collect()
+  }
+}
+
+/// `value` within `range`, or `default` if it isn't a number.
+fn clamped(value: f32, range: (f32, f32), default: f32) -> f32 {
+  if value.is_finite() {
+    value.clamp(range.0, range.1)
+  } else {
+    default
   }
 }
 
@@ -1137,64 +1207,97 @@ impl Default for OverviewEffects {
   }
 }
 
-/// How the overview lays out the workspaces.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum OverviewLayoutMode {
-  /// The shown workspace large and as laid out, under a row of every
-  /// workspace in miniature.
-  #[default]
-  Activities,
+/// The layout the overview shows: one of `OverviewStyle::layouts`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct OverviewLayoutMode {
+  /// Its place among the style's layouts, which `Tab` goes through.
+  pub index: usize,
 
-  /// Every workspace at the same zoom, stacked top to bottom, each strip
-  /// at its full length and panned to keep what is picked in view.
-  Stack,
-
-  /// As the activities, but the shown workspace's windows, each tab of
-  /// its stacks included, spread out side by side at one scale.
-  Expose,
+  pub layout: OverviewLayout,
 }
 
 impl OverviewLayoutMode {
-  /// Every layout, in the order `Tab` goes through them.
-  pub const ALL: [Self; 3] = [Self::Activities, Self::Stack, Self::Expose];
-
-  /// The layout `Tab` goes on to.
   #[must_use]
-  pub fn next(self) -> Self {
-    let index = Self::ALL.iter().position(|layout| *layout == self);
-    Self::ALL[index.map_or(0, |index| (index + 1) % Self::ALL.len())]
+  pub fn new(index: usize, layout: OverviewLayout) -> Self {
+    Self { index, layout }
   }
 
-  /// The layout `Shift` + `Tab` goes back to.
+  /// The layout `Tab` goes on to among `layouts`, or `Shift` + `Tab`
+  /// back to for `is_back`.
   #[must_use]
-  pub fn previous(self) -> Self {
-    let count = Self::ALL.len();
-    let index = Self::ALL.iter().position(|layout| *layout == self);
-    Self::ALL[index.map_or(0, |index| (index + count - 1) % count)]
+  pub fn step(
+    self,
+    layouts: &[OverviewNamedLayout],
+    is_back: bool,
+  ) -> Self {
+    let count = layouts.len();
+    if count == 0 {
+      return self;
+    }
+    let index = if is_back {
+      (self.index + count - 1) % count
+    } else {
+      (self.index + 1) % count
+    };
+    Self::new(index, layouts[index].layout)
+  }
+
+  /// This layout as `layouts` have it now, e.g. after a config reload;
+  /// the first one if it is gone.
+  #[must_use]
+  pub fn refreshed(self, layouts: &[OverviewNamedLayout]) -> Self {
+    layouts.get(self.index).map_or_else(
+      || {
+        layouts
+          .first()
+          .map_or(self, |first| Self::new(0, first.layout))
+      },
+      |named| Self::new(self.index, named.layout),
+    )
+  }
+
+  /// The default activities, as `OverviewNamedLayout::defaults` has it.
+  #[cfg(test)]
+  pub(crate) fn activities() -> Self {
+    Self::new(0, OverviewLayout::activities())
+  }
+
+  /// The default stack.
+  #[cfg(test)]
+  pub(crate) fn stack() -> Self {
+    Self::new(1, OverviewLayout::stack())
+  }
+
+  /// The default exposé.
+  #[cfg(test)]
+  pub(crate) fn expose() -> Self {
+    Self::new(2, OverviewLayout::expose())
+  }
+
+  /// Every default layout, in the order `Tab` goes through them.
+  #[cfg(test)]
+  pub(crate) fn all() -> [Self; 3] {
+    [Self::activities(), Self::stack(), Self::expose()]
   }
 
   /// Whether the selected workspace's windows are laid out on their own
   /// rather than on its card.
   #[must_use]
   pub fn has_scene(self) -> bool {
-    matches!(self, Self::Activities | Self::Expose)
+    !self.is_list()
+  }
+
+  /// Whether the workspaces scroll past as a list.
+  #[must_use]
+  pub fn is_list(self) -> bool {
+    self.layout.workspaces.is_list()
   }
 
   /// Whether its scene spreads the windows out rather than showing them
   /// as laid out.
   #[must_use]
   pub fn spreads_windows(self) -> bool {
-    self == Self::Expose
-  }
-
-  /// Name of the layout, as in the config.
-  #[must_use]
-  pub fn name(self) -> &'static str {
-    match self {
-      Self::Activities => "activities",
-      Self::Stack => "stack",
-      Self::Expose => "expose",
-    }
+    self.has_scene() && self.layout.windows == OverviewWindows::Spread
   }
 }
 

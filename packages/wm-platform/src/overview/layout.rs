@@ -9,7 +9,7 @@
 use std::time::Instant;
 
 use crate::{
-  OverviewCurve, OverviewLayoutMode, OverviewRowSide, OverviewStack,
+  OverviewCurve, OverviewLayout, OverviewLayoutMode, OverviewRowSide,
   OverviewStackDirection, OverviewWorkspaceRow,
 };
 
@@ -184,16 +184,19 @@ const STACK_MAX_WIDTHS: f32 = 4.0;
 ///
 /// Cards are drawn at the size the layout mostly shows them at, since
 /// DWM only scales the drawing: shown much larger, its text would blur.
-fn drawn_size(layout: OverviewLayoutMode, stack_zoom: f32) -> DrawnSize {
-  let (part, chrome, max_widths, min_width, look) = match layout {
-    OverviewLayoutMode::Activities | OverviewLayoutMode::Expose => {
-      (0.12, 0.8, MINIATURE_WIDTHS, 120.0, CardLook::Clean)
-    }
-    // Just the windows, as the workspace looks on screen; its name shows
-    // beside it.
-    OverviewLayoutMode::Stack => {
-      (stack_zoom, 1.1, STACK_MAX_WIDTHS, 380.0, CardLook::Clean)
-    }
+fn drawn_size(layout: OverviewLayoutMode) -> DrawnSize {
+  // A list's cards show just the windows, as the workspace looks on
+  // screen; its name shows beside it.
+  let (part, chrome, max_widths, min_width, look) = if layout.is_list() {
+    (
+      layout.layout.clamped_zoom(),
+      1.1,
+      STACK_MAX_WIDTHS,
+      380.0,
+      CardLook::Clean,
+    )
+  } else {
+    (0.12, 0.8, MINIATURE_WIDTHS, 120.0, CardLook::Clean)
   };
 
   DrawnSize {
@@ -207,14 +210,13 @@ fn drawn_size(layout: OverviewLayoutMode, stack_zoom: f32) -> DrawnSize {
 
 impl CardMetrics {
   /// Cards for an overview of `width` x `height` covering a monitor with
-  /// that same area, opened as `layout`, in a sensible range of sizes; the
-  /// stack's a monitor's width of a workspace `stack_zoom` of `width`.
+  /// that same area, opened as `layout`, in a sensible range of sizes; a
+  /// list's a monitor's width of a workspace its `zoom` of `width`.
   pub fn new(
     width: f32,
     height: f32,
     scale_factor: f32,
     layout: OverviewLayoutMode,
-    stack_zoom: f32,
   ) -> Self {
     let width = width.max(1.0);
     let height = height.max(1.0);
@@ -231,7 +233,7 @@ impl CardMetrics {
       max_widths,
       min_width,
       look,
-    } = drawn_size(layout, stack_zoom);
+    } = drawn_size(layout);
     let max_width = px(900.0) * part / REFERENCE_CARD_WIDTH;
     let card_width =
       (width * part).min(max_width).max(px(min_width)).min(width);
@@ -631,10 +633,6 @@ pub(crate) fn activities(
   )
 }
 
-/// Space kept free beside a panned strip's picked window, in logical
-/// pixels.
-const STACK_MARGIN: f32 = 48.0;
-
 /// Every card in a column (or a row, as `look` has it), the `selected`
 /// one at scale 1 in the middle of the room above the search line, the
 /// others at `look`'s neighbour scale and opacity, `look`'s gap apart. In
@@ -658,14 +656,14 @@ pub(crate) fn stack(
   slots: &[CardSlot],
   selected: usize,
   pan: f32,
-  look: &OverviewStack,
+  look: &OverviewLayout,
 ) -> (Targets, f32) {
   let view_width = metrics.view.0;
-  let margin = metrics.px(STACK_MARGIN);
-  let gap = metrics.px(look.clamped_gap());
+  let margin = metrics.px(look.clamped_margin());
+  let gap = metrics.px(look.clamped_workspace_gap());
   let (scale, opacity) = (
-    look.clamped_neighbour_scale(),
-    look.clamped_neighbour_opacity(),
+    look.clamped_unselected_scale(),
+    look.clamped_unselected_opacity(),
   );
   let search_y = metrics.bottom_search_y();
   let middle = (view_width / 2.0, (search_y - metrics.px(16.0)) / 2.0);
@@ -702,7 +700,7 @@ pub(crate) fn stack(
       Placement::new(selected_left + slot.width / 2.0, middle.1, 1.0);
   }
 
-  match look.direction {
+  match look.workspaces.direction() {
     OverviewStackDirection::Vertical => {
       // From the selected card's edge to a neighbour's middle, and on to
       // the next neighbour's.
@@ -759,9 +757,10 @@ pub(crate) fn stack_shift(
   targets: &Targets,
   selected: usize,
   scroll: f32,
-  look: &OverviewStack,
+  look: &OverviewLayout,
 ) -> f32 {
-  let is_horizontal = look.direction == OverviewStackDirection::Horizontal;
+  let is_horizontal =
+    look.workspaces.direction() == OverviewStackDirection::Horizontal;
   let along =
     |card: &Placement| if is_horizontal { card.cx } else { card.cy };
   let neighbour = if scroll < 0.0 {
@@ -779,7 +778,7 @@ pub(crate) fn stack_shift(
         } else {
           metrics.height
         };
-        size + metrics.px(look.clamped_gap())
+        size + metrics.px(look.clamped_workspace_gap())
       },
       |(next, selected)| (along(next) - along(selected)).abs(),
     );
@@ -1486,23 +1485,17 @@ mod tests {
     STACK_MAX_WIDTHS,
   };
   use crate::{
-    OverviewCurve, OverviewLayoutMode, OverviewRowSide, OverviewStack,
-    OverviewStackDirection, OverviewWorkspaceRow,
+    OverviewCurve, OverviewLayout, OverviewLayoutMode, OverviewRowSide,
+    OverviewWorkspaceRow, OverviewWorkspaces,
   };
 
   /// Cards drawn for the stack.
   fn metrics() -> CardMetrics {
-    metrics_for(OverviewLayoutMode::Stack)
+    metrics_for(OverviewLayoutMode::stack())
   }
 
   fn metrics_for(layout: OverviewLayoutMode) -> CardMetrics {
-    CardMetrics::new(
-      1920.0,
-      1040.0,
-      1.0,
-      layout,
-      OverviewStack::default().clamped_zoom(),
-    )
+    CardMetrics::new(1920.0, 1040.0, 1.0, layout)
   }
 
   /// `count` normal cards.
@@ -1550,7 +1543,7 @@ mod tests {
 
     assert_close(
       metrics.width,
-      1920.0 * OverviewStack::default().clamped_zoom(),
+      1920.0 * OverviewLayout::stack().clamped_zoom(),
     );
     assert_close(tiles.w / tiles.h, 1920.0 / 1040.0);
     assert_close(metrics.height, tiles.bottom() + metrics.padding);
@@ -2085,7 +2078,7 @@ mod tests {
 
   #[test]
   fn cards_widen_with_their_strip_up_to_twice() {
-    let metrics = metrics_for(OverviewLayoutMode::Activities);
+    let metrics = metrics_for(OverviewLayoutMode::activities());
     let area = RectF::new(0.0, 0.0, 1920.0, 1040.0);
     let strip =
       |widths: f32| RectF::new(0.0, 0.0, 1920.0 * widths, 1040.0);
@@ -2117,7 +2110,7 @@ mod tests {
 
   #[test]
   fn activities_line_up_miniatures_over_the_scene() {
-    let metrics = metrics_for(OverviewLayoutMode::Activities);
+    let metrics = metrics_for(OverviewLayoutMode::activities());
     let slots = [
       CardSlot::new(&metrics),
       wide_slot(&metrics, 3.0),
@@ -2150,7 +2143,7 @@ mod tests {
   /// from every edge, and the cards wait unseen above the top.
   #[test]
   fn a_bare_scene_takes_the_room_of_its_chrome() {
-    let metrics = metrics_for(OverviewLayoutMode::Activities);
+    let metrics = metrics_for(OverviewLayoutMode::activities());
     let slots = slots(&metrics, 4);
     let bare = SceneChrome {
       row: OverviewWorkspaceRow::Hidden,
@@ -2200,7 +2193,7 @@ mod tests {
   /// without a row.
   #[test]
   fn the_scene_keeps_its_margin() {
-    let metrics = metrics_for(OverviewLayoutMode::Activities);
+    let metrics = metrics_for(OverviewLayoutMode::activities());
     let slots = slots(&metrics, 4);
     for margin in [8.0, 32.0, 120.0] {
       let chrome = SceneChrome {
@@ -2236,7 +2229,7 @@ mod tests {
   /// margin elsewhere.
   #[test]
   fn the_row_sits_along_any_edge() {
-    let metrics = metrics_for(OverviewLayoutMode::Activities);
+    let metrics = metrics_for(OverviewLayoutMode::activities());
     let slots = slots(&metrics, 5);
     let label = LABEL_GAP + LABEL_HEIGHT;
     let view = RectF::new(0.0, 0.0, 1920.0, 1040.0);
@@ -2328,7 +2321,7 @@ mod tests {
   /// A column too long for the screen shrinks to fit its height.
   #[test]
   fn a_long_column_shrinks_to_fit() {
-    let metrics = metrics_for(OverviewLayoutMode::Activities);
+    let metrics = metrics_for(OverviewLayoutMode::activities());
     let slots = slots(&metrics, 14);
     let chrome = SceneChrome {
       side: OverviewRowSide::Left,
@@ -2346,7 +2339,7 @@ mod tests {
   /// Without the row, its cards wait unseen past their own edge.
   #[test]
   fn a_hidden_row_waits_past_its_edge() {
-    let metrics = metrics_for(OverviewLayoutMode::Activities);
+    let metrics = metrics_for(OverviewLayoutMode::activities());
     let slots = slots(&metrics, 4);
     for side in SIDES {
       let chrome = SceneChrome {
@@ -2376,7 +2369,7 @@ mod tests {
   /// than a full row does.
   #[test]
   fn a_compact_row_leaves_the_scene_more_room() {
-    let metrics = metrics_for(OverviewLayoutMode::Activities);
+    let metrics = metrics_for(OverviewLayoutMode::activities());
     let slots = slots(&metrics, 4);
     let chrome = |row| SceneChrome {
       row,
@@ -2397,7 +2390,7 @@ mod tests {
 
   #[test]
   fn many_miniatures_shrink_to_fit_the_row() {
-    let metrics = metrics_for(OverviewLayoutMode::Activities);
+    let metrics = metrics_for(OverviewLayoutMode::activities());
     let slots = slots(&metrics, 20);
 
     let (targets, _) = activities(&metrics, &slots, SceneChrome::FULL);
@@ -2412,12 +2405,12 @@ mod tests {
     let width = |layout| metrics_for(layout).width;
 
     assert!(
-      width(OverviewLayoutMode::Activities)
-        < width(OverviewLayoutMode::Stack)
+      width(OverviewLayoutMode::activities())
+        < width(OverviewLayoutMode::stack())
     );
 
     // Clean cards have no header, but keep the monitor's shape.
-    let miniature = metrics_for(OverviewLayoutMode::Activities);
+    let miniature = metrics_for(OverviewLayoutMode::activities());
     assert_eq!(miniature.look, CardLook::Clean);
     assert_close(miniature.header, miniature.padding);
     assert_close(
@@ -2431,17 +2424,15 @@ mod tests {
   #[test]
   fn the_stack_shows_a_workspace_at_its_zoom_within_bounds() {
     let width = |zoom: f32| {
-      let zoom = OverviewStack {
+      let layout = OverviewLayout {
         zoom,
-        ..OverviewStack::default()
-      }
-      .clamped_zoom();
+        ..OverviewLayout::stack()
+      };
       CardMetrics::new(
         1920.0,
         1040.0,
         1.0,
-        OverviewLayoutMode::Stack,
-        zoom,
+        OverviewLayoutMode::new(1, layout),
       )
       .width
     };
@@ -2558,7 +2549,7 @@ mod tests {
       &slots(&metrics, 4),
       1,
       0.0,
-      &OverviewStack::default(),
+      &OverviewLayout::stack(),
     );
     let rects = targets
       .cards
@@ -2583,11 +2574,11 @@ mod tests {
   #[test]
   fn the_stack_shrinks_and_fades_its_neighbours_a_gap_apart() {
     let metrics = metrics();
-    let look = OverviewStack {
-      gap: 60.0,
-      neighbour_scale: 0.8,
-      neighbour_opacity: 0.5,
-      ..OverviewStack::default()
+    let look = OverviewLayout {
+      workspace_gap: 60.0,
+      unselected_scale: 0.8,
+      unselected_opacity: 0.5,
+      ..OverviewLayout::stack()
     };
     let (targets, _) = stack(&metrics, &slots(&metrics, 4), 1, 0.0, &look);
     let rects = targets
@@ -2613,10 +2604,10 @@ mod tests {
   #[test]
   fn a_horizontal_stack_lines_cards_up_edge_to_edge() {
     let metrics = metrics();
-    let look = OverviewStack {
-      direction: OverviewStackDirection::Horizontal,
-      neighbour_scale: 0.9,
-      ..OverviewStack::default()
+    let look = OverviewLayout {
+      workspaces: OverviewWorkspaces::Horizontal,
+      unselected_scale: 0.9,
+      ..OverviewLayout::stack()
     };
     let (strip, _) = strip_slot(&metrics, -2.0, 2.0, None);
     let slots =
@@ -2652,7 +2643,7 @@ mod tests {
   #[test]
   fn the_stack_scrolls_toward_its_neighbour() {
     let metrics = metrics();
-    let look = OverviewStack::default();
+    let look = OverviewLayout::stack();
     let (targets, _) = stack(&metrics, &slots(&metrics, 3), 1, 0.0, &look);
     let step = metrics.height + 28.0;
     assert_close(
@@ -2669,8 +2660,8 @@ mod tests {
       step / 4.0,
     );
 
-    let wide = OverviewStack {
-      direction: OverviewStackDirection::Horizontal,
+    let wide = OverviewLayout {
+      workspaces: OverviewWorkspaces::Horizontal,
       ..look
     };
     let (strip, _) = strip_slot(&metrics, -2.0, 2.0, None);
@@ -2704,7 +2695,7 @@ mod tests {
     // Two monitors' worth left of the view, one right of it.
     let (slot, card) = strip_slot(&metrics, -2.0, 2.0, None);
     let (targets, _) =
-      stack(&metrics, &[slot], 0, 0.0, &OverviewStack::default());
+      stack(&metrics, &[slot], 0, 0.0, &OverviewLayout::stack());
     let rect = targets.cards[0].rect(&card);
 
     assert_close(card.tile_area().w, metrics.tile_area().w * 4.0);
@@ -2733,18 +2724,18 @@ mod tests {
     let (slot, card) = strip_slot(&metrics, -1.0, 3.0, None);
 
     let (targets, pan) =
-      stack(&metrics, &[slot], 0, 400.0, &OverviewStack::default());
+      stack(&metrics, &[slot], 0, 400.0, &OverviewLayout::stack());
     assert_close(pan, 400.0);
     let rect = targets.cards[0].rect(&card);
     assert_close(rect.x + slot.view_center + 400.0, 960.0);
 
     let (targets, pan) =
-      stack(&metrics, &[slot], 0, 1.0e6, &OverviewStack::default());
+      stack(&metrics, &[slot], 0, 1.0e6, &OverviewLayout::stack());
     assert_close(pan, slot.width - slot.view_center);
     assert_close(targets.cards[0].rect(&card).right(), 960.0);
 
     let (_, pan) =
-      stack(&metrics, &[slot], 0, -1.0e6, &OverviewStack::default());
+      stack(&metrics, &[slot], 0, -1.0e6, &OverviewLayout::stack());
     assert_close(pan, -slot.view_center);
   }
 
@@ -2761,7 +2752,7 @@ mod tests {
       let (slot, _) =
         strip_slot(&metrics, 0.0, 4.0, Some((from, from + 200.0)));
       let (targets, panned) =
-        stack(&metrics, &[slot], 0, pan, &OverviewStack::default());
+        stack(&metrics, &[slot], 0, pan, &OverviewLayout::stack());
       let rect = targets.cards[0].rect(&card);
 
       assert_close(rect.x + from + 100.0, 960.0);
@@ -2784,7 +2775,7 @@ mod tests {
       &[picking, other],
       0,
       0.0,
-      &OverviewStack::default(),
+      &OverviewLayout::stack(),
     );
     assert!(pan > 0.0);
     assert!(targets.cards[0].rect(&card).x < at_rest, "panned along");
@@ -2797,7 +2788,7 @@ mod tests {
       &[resting, other],
       1,
       0.0,
-      &OverviewStack::default(),
+      &OverviewLayout::stack(),
     );
     assert_close(targets.cards[0].rect(&card).x, at_rest);
     assert_close(pan, 0.0);
@@ -2811,7 +2802,7 @@ mod tests {
       &slots(&metrics, 1),
       0,
       0.0,
-      &OverviewStack::default(),
+      &OverviewLayout::stack(),
     )
     .0;
 
@@ -2821,7 +2812,7 @@ mod tests {
       ..CardSlot::new(&metrics)
     };
     let (targets, pan) =
-      stack(&metrics, &[inside], 0, 0.0, &OverviewStack::default());
+      stack(&metrics, &[inside], 0, 0.0, &OverviewLayout::stack());
     assert_close(pan, 0.0);
     assert_close(targets.cards[0].cx, at_rest.cards[0].cx);
 
@@ -2832,7 +2823,7 @@ mod tests {
       ..CardSlot::new(&metrics)
     };
     let (targets, pan) =
-      stack(&metrics, &[outside], 0, 0.0, &OverviewStack::default());
+      stack(&metrics, &[outside], 0, 0.0, &OverviewLayout::stack());
     let rect = targets.cards[0].rect(&metrics);
     assert!(pan > 0.0);
     assert_close(rect.x + 3200.0, 1920.0 - 48.0);

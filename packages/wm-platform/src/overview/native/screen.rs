@@ -53,9 +53,9 @@ use crate::{
   tab_bar::layout::TabHit,
   BorderOverlayParams, OverviewEffects, OverviewExposeHints,
   OverviewExposeSearchScope, OverviewExposeTitles, OverviewLayoutMode,
-  OverviewPace, OverviewSpringPace, OverviewStack, OverviewStackDirection,
-  OverviewStyle, OverviewWallpaperStyle, OverviewWindow,
-  OverviewWorkspace, OverviewZoomStyle,
+  OverviewPace, OverviewSpringPace, OverviewStackDirection,
+  OverviewStripView, OverviewStyle, OverviewWallpaperStyle,
+  OverviewWindow, OverviewWorkspace, OverviewZoomStyle,
 };
 
 /// Registers `card`'s thumbnails on `host`: its tab bars under its
@@ -137,13 +137,7 @@ impl Screen {
       hwnd: create_screen_window()?,
       frame: None,
       focus: ScreenFocus::default(),
-      metrics: CardMetrics::new(
-        1.0,
-        1.0,
-        1.0,
-        layout,
-        crate::OverviewStack::default().clamped_zoom(),
-      ),
+      metrics: CardMetrics::new(1.0, 1.0, 1.0, layout),
       drawn_for: layout,
       registered_for: None,
       pending_registration: VecDeque::new(),
@@ -246,7 +240,6 @@ impl Screen {
       self.area.h,
       frame.scale_factor,
       focus.layout,
-      frame.style.stack.clamped_zoom(),
     );
     self.focus = focus;
     // What it opens on is no search's doing, whatever the last open left.
@@ -354,15 +347,15 @@ impl Screen {
     self.work = RectF::from_rect(&frame.rect);
     if old.bounds != frame.bounds
       || old.scale_factor != frame.scale_factor
-      || old.style.stack != frame.style.stack
+      || old.style.layouts != frame.style.layouts
     {
       self.area = RectF::from_rect(&frame.bounds);
+      self.drawn_for = self.drawn_for.refreshed(&frame.style.layouts);
       self.metrics = CardMetrics::new(
         self.area.w,
         self.area.h,
         frame.scale_factor,
         self.drawn_for,
-        frame.style.stack.clamped_zoom(),
       );
     }
 
@@ -554,10 +547,6 @@ impl Screen {
       self.area.h,
       self.metrics.scale_factor,
       layout,
-      self.style().map_or_else(
-        || crate::OverviewStack::default().clamped_zoom(),
-        |style| style.stack.clamped_zoom(),
-      ),
     );
     let is_redrawn = metrics != self.metrics;
     self.drawn_for = layout;
@@ -797,46 +786,36 @@ impl Screen {
     let slots = self.slots();
     let selected = self.focus.selected;
 
-    let targets = match self.focus.layout {
-      OverviewLayoutMode::Stack => {
-        // A pan is the selected workspace's own: a newly selected one
-        // starts out on what its monitor shows.
-        let pan = self
-          .pan
-          .filter(|(index, _)| *index == selected)
-          .map_or(0.0, |(_, pan)| pan);
-        let look = self
-          .style()
-          .map_or_else(OverviewStack::default, |style| style.stack);
-        let (mut targets, pan) =
-          stack(&self.metrics, &slots, selected, pan, &look);
-        self.pan = Some((selected, pan));
+    let targets = if self.focus.layout.is_list() {
+      // A pan is the selected workspace's own: a newly selected one
+      // starts out on what its monitor shows.
+      let pan = self
+        .pan
+        .filter(|(index, _)| *index == selected)
+        .map_or(0.0, |(_, pan)| pan);
+      let look = self.focus.layout.layout;
+      let (mut targets, pan) =
+        stack(&self.metrics, &slots, selected, pan, &look);
+      self.pan = Some((selected, pan));
 
-        // Scrolled part of the way to the next or previous workspace.
-        let shift = stack_shift(
-          &self.metrics,
-          &targets,
-          selected,
-          self.scroll,
-          &look,
-        );
-        let is_horizontal =
-          look.direction == OverviewStackDirection::Horizontal;
-        for card in &mut targets.cards {
-          if is_horizontal {
-            card.cx -= shift;
-          } else {
-            card.cy -= shift;
-          }
+      // Scrolled part of the way to the next or previous workspace.
+      let shift =
+        stack_shift(&self.metrics, &targets, selected, self.scroll, &look);
+      let is_horizontal =
+        look.workspaces.direction() == OverviewStackDirection::Horizontal;
+      for card in &mut targets.cards {
+        if is_horizontal {
+          card.cx -= shift;
+        } else {
+          card.cy -= shift;
         }
-        targets
       }
-      OverviewLayoutMode::Activities | OverviewLayoutMode::Expose => {
-        let (targets, area) =
-          activities(&self.metrics, &slots, self.scene_chrome());
-        self.scene_area = area.inset(self.frame_padding());
-        targets
-      }
+      targets
+    } else {
+      let (targets, area) =
+        activities(&self.metrics, &slots, self.scene_chrome());
+      self.scene_area = area.inset(self.frame_padding());
+      targets
     };
 
     self.retarget_cards(&targets.cards, snap, &pace);
@@ -1026,23 +1005,21 @@ impl Screen {
     }
   }
 
-  /// What the activities and the exposé show around their scene, as the
-  /// style has it.
+  /// How much of a scrolling workspace's strip its scene shows.
+  pub(super) fn strip(&self) -> OverviewStripView {
+    self.focus.layout.layout.scrolling_strip
+  }
+
+  /// What a layout with a scene shows around it, as its settings have it.
   pub(super) fn scene_chrome(&self) -> SceneChrome {
     self.style().map_or(SceneChrome::FULL, |style| {
-      let (row, side) = style.row(self.focus.layout);
+      let layout = self.focus.layout.layout;
+      let (row, side) = layout.row();
       SceneChrome {
         row,
         side,
         has_search_line: style.search_hint,
-        margin: match self.focus.layout {
-          OverviewLayoutMode::Activities => {
-            style.activities.clamped_margin()
-          }
-          OverviewLayoutMode::Expose | OverviewLayoutMode::Stack => {
-            style.expose.clamped_margin()
-          }
-        },
+        margin: layout.clamped_margin(),
       }
     })
   }
@@ -1083,7 +1060,7 @@ impl Screen {
   /// Whether the wheel scrolls it smoothly, as the stack does, rather than
   /// stepping a workspace a notch.
   pub(super) fn scrolls_smoothly(&self) -> bool {
-    self.focus.layout == OverviewLayoutMode::Stack
+    self.focus.layout.is_list()
       && self.zoom.is_none()
       && self.frame.is_some()
   }
@@ -1131,7 +1108,7 @@ impl Screen {
   /// e.g. for the wheel turned sideways.
   pub(super) fn pan_by(&mut self, distance: f32) {
     let is_still = self.zoom.is_some() || self.frame.is_none();
-    if self.focus.layout != OverviewLayoutMode::Stack || is_still {
+    if !self.focus.layout.is_list() || is_still {
       return;
     }
 
@@ -1515,20 +1492,18 @@ impl Screen {
   /// card or in the activities' scene: a scrolling workspace's strip
   /// reaches past it. Follows its card if that is still moving.
   fn zoom_rect(&self, index: usize) -> Option<RectF> {
-    match self.focus.layout {
-      OverviewLayoutMode::Activities | OverviewLayoutMode::Expose => {
-        let workspace = self.workspaces().get(index)?;
-        let content = scene_content(workspace, self.frame.as_ref()?);
-        Some(CardView::fitted(&content, &self.scene_area).map(&self.work))
-      }
-      OverviewLayoutMode::Stack => {
-        let card = self.cards.get(index)?;
-        Some(
-          card
-            .placement()
-            .map(&card.metrics, &card.view.map(&self.work)),
-        )
-      }
+    if self.focus.layout.has_scene() {
+      let workspace = self.workspaces().get(index)?;
+      let content =
+        scene_content(workspace, self.frame.as_ref()?, self.strip());
+      Some(CardView::fitted(&content, &self.scene_area).map(&self.work))
+    } else {
+      let card = self.cards.get(index)?;
+      Some(
+        card
+          .placement()
+          .map(&card.metrics, &card.view.map(&self.work)),
+      )
     }
   }
 
@@ -1913,19 +1888,14 @@ impl Screen {
   /// zoomed out of or into shows its monitor, else the shown one (in the
   /// activities, the large one; in the stack, the selected card).
   fn backdrop_panel(&self, camera: &Camera) -> Option<RectF> {
-    let rect = match (self.zoom, self.focus.layout) {
-      (Some((zoom, _)), _) => self.zoom_rect(zoom.card),
-      (
-        None,
-        OverviewLayoutMode::Activities | OverviewLayoutMode::Expose,
-      ) => self
+    let rect = match self.zoom {
+      Some((zoom, _)) => self.zoom_rect(zoom.card),
+      None if self.focus.layout.has_scene() => self
         .overlays
         .as_ref()
         .map(|overlays| overlays.workspace_rect.value())
         .or_else(|| self.zoom_rect(self.focus.selected)),
-      (None, OverviewLayoutMode::Stack) => {
-        self.zoom_rect(self.focus.selected)
-      }
+      None => self.zoom_rect(self.focus.selected),
     }?;
     Some(camera.apply(&rect))
   }
@@ -2033,18 +2003,17 @@ impl Screen {
     }
   }
 
-  /// Whether the exposé shows a title on every window, and an app icon
-  /// in each.
+  /// Whether spread windows show a title on every window, and an app
+  /// icon in each.
   fn badges_shown(&self) -> (bool, bool) {
-    self
-      .style()
-      .filter(|_| self.focus.layout.spreads_windows())
-      .map_or((false, false), |style| {
-        (
-          style.expose.titles == OverviewExposeTitles::Always,
-          style.expose.app_icons,
-        )
-      })
+    let layout = self.focus.layout;
+    if !layout.spreads_windows() {
+      return (false, false);
+    }
+    (
+      layout.layout.window_titles == OverviewExposeTitles::Always,
+      layout.layout.app_icons,
+    )
   }
 
   /// How many badges each scene window may show: a title, an icon, a
@@ -2052,14 +2021,14 @@ impl Screen {
   /// from there.
   fn badges_per_window(&self) -> usize {
     let (has_titles, has_icons) = self.badges_shown();
-    let expose = self
-      .style()
-      .filter(|_| self.focus.layout.spreads_windows())
-      .map(|style| style.expose);
-    let has_hints = expose
-      .is_some_and(|expose| expose.hints == OverviewExposeHints::Alt);
-    let gathers = expose.is_some_and(|expose| {
-      expose.search_scope == OverviewExposeSearchScope::All
+    let spread = Some(self.focus.layout)
+      .filter(|layout| layout.spreads_windows())
+      .map(|layout| layout.layout);
+    let has_hints = spread.is_some_and(|layout| {
+      layout.letter_hints == OverviewExposeHints::Alt
+    });
+    let gathers = spread.is_some_and(|layout| {
+      layout.search_scope == OverviewExposeSearchScope::All
     });
     usize::from(has_titles)
       + usize::from(has_icons)
@@ -2158,23 +2127,17 @@ impl Screen {
     // Mid-zoom, nothing is where it will settle.
     let (x, y) = self.camera().unapply(x, y);
 
-    match self.focus.layout {
-      OverviewLayoutMode::Activities | OverviewLayoutMode::Expose => {
-        let hit = self.hit_cards(x, y);
-        if hit.workspace.is_some() {
-          // Too small to aim at: a window dropped on a miniature only
-          // moves there, keeping its layout.
-          Hit { point: None, ..hit }
-        } else {
-          // The framed panel's padding is the scene's too.
-          self.hit_scene(
-            x,
-            y,
-            &self.scene_area.inset(-self.frame_padding()),
-          )
-        }
-      }
-      OverviewLayoutMode::Stack => self.hit_cards(x, y),
+    if !self.focus.layout.has_scene() {
+      return self.hit_cards(x, y);
+    }
+    let hit = self.hit_cards(x, y);
+    if hit.workspace.is_some() {
+      // Too small to aim at: a window dropped on a miniature only moves
+      // there, keeping its layout.
+      Hit { point: None, ..hit }
+    } else {
+      // The framed panel's padding is the scene's too.
+      self.hit_scene(x, y, &self.scene_area.inset(-self.frame_padding()))
     }
   }
 
@@ -2282,7 +2245,7 @@ impl Screen {
         // out.
         workspace.zip(self.frame.as_ref()).and_then(
           |(workspace, frame)| {
-            let content = scene_content(workspace, frame);
+            let content = scene_content(workspace, frame, self.strip());
             CardView::fitted(&content, &self.scene_area).unmap(x, y)
           },
         )

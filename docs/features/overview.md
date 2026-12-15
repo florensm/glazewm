@@ -33,6 +33,24 @@ overview's own outline instead.
 
 ## Layouts
 
+Layouts are the user's own (`overview.layouts`, see [the config
+docs](../config/Overview.md#layouts)), each made of two choices:
+
+- `workspaces`: along an edge (`top`, `bottom`, `left`, `right`) as a
+  row of miniatures beside a large *scene* of the selected workspace,
+  `hidden` (the scene alone), or a `vertical` or `horizontal` *list* of
+  every workspace at one zoom.
+- `windows`: `spread` out in the scene (the exposé) or `normal`, as laid
+  out. Spreading needs a scene, so a list's windows are always `normal`.
+
+In code a layout is an `OverviewLayout`; the overview shows one as an
+`OverviewLayoutMode` (its index among the layouts, for `Tab`, and its
+settings). What used to branch on the three layouts now asks
+`has_scene()`, `is_list()` and `spreads_windows()`. Without any in the
+config there are three, described below by what they are made of:
+`activities` (top row, `normal`), `stack` (`vertical` list) and `expose`
+(top row, `spread`).
+
 Each layout is best at one job. Exposé, the default, spreads the
 windows out as large as they go, to find one. Activities shows the
 shown workspace as it is laid out, so a window dropped there lands
@@ -46,7 +64,7 @@ strips at full length, to move windows between them.
 - **Stack**, for arranging across workspaces and scrolling strips: every
   workspace at the same zoom, stacked top to bottom with the selected one
   in the middle: just its windows, as the
-  workspace looks on screen, at `stack.zoom` of the screen's width, with
+  workspace looks on screen, at `zoom` of the screen's width, with
   its name beside it. The wheel scrolls through them by how far it turns,
   so a touchpad glides, and settles on the nearest once it rests. Each
   card lines up what its monitor shows with the middle of the screen, so a
@@ -54,34 +72,34 @@ strips at full length, to move windows between them.
   Picking a window on a strip pans the strip to put that window in the
   middle, and the wheel turned sideways (or with `Shift`) pans it by hand
   (see [Scrolling workspaces](#scrolling-workspaces)).
-  `stack.direction: horizontal` lines the workspaces up side by side
+  `workspaces: horizontal` lines the workspaces up side by side
   instead, each as wide as its strip, so a long strip pushes the ones
-  after it along; `←` `→` and the wheel go along them. `stack.gap` sets
-  the space between them, `stack.names` puts each name beside, above or
+  after it along; `←` `→` and the wheel go along them. `workspace_gap` sets
+  the space between them, `workspace_names` puts each name beside, above or
   below its workspace (above, for `beside` in a horizontal stack) or
-  hides it, and `stack.neighbour_opacity` and `stack.neighbour_scale`
+  hides it, and `unselected_opacity` and `unselected_scale`
   show the workspaces but the selected one fainter and smaller, as
   GNOME's side workspaces are. Moving between workspaces glides over
   `animation.switch_ms`, overshooting by `animation.bounce`.
-  `stack.open_style` gives the stack its own open and close: `zoom`,
+  `open_style` gives the stack its own open and close: `zoom`,
   `fade`, `none`, or `cascade`, a zoom that brings the workspaces in one
   after another, outward from the selected one.
 - **Exposé** (default), for finding a window: the activities' row of
   miniatures, and below it the shown workspace's windows gathered as one
   cluster in the middle of the room, as macOS's Mission Control does:
   each about where it sits on screen relative to the others, all scaled
-  alike, pushed apart only where they'd be under `expose.gap` apart. The
-  cluster takes at most `expose.largest` (94%) of the room either way, and
+  alike, pushed apart only where they'd be under `window_gap` apart. The
+  cluster takes at most `max_size` (94%) of the room either way, and
   shows no window larger than it is, so a few windows stay close together
   rather than spread to the edges. Every tab of its stacks shows too, each
-  a window of its own. `expose.arrange` lays them out otherwise: `grid`
+  a window of its own. `arrange` lays them out otherwise: `grid`
   gives every window an even cell in reading order, so sizes stay most
   alike, and `rows` arranges them as GNOME's overview does, small windows
-  grown up to 1.5× against tall ones. `expose.small_window_boost` grows
+  grown up to 1.5× against tall ones. `grow_small_windows` grows
   small windows in the cluster instead, keeping where each sits, and
-  `expose.readable_floor` switches a crowded workspace to rows once its
-  windows would show smaller than that. `expose.titles: always` puts each
-  window's title on it, not just the picked one's, and `expose.app_icons`
+  `rows_below` switches a crowded workspace to rows once its
+  windows would show smaller than that. `window_titles: always` puts each
+  window's title on it, not just the picked one's, and `app_icons`
   shows its app's icon large in its middle.
   Opening, they fly out of where they are; closing, they fly back as the
   zoom lands, the picked one over the others and, of a stack, shown on it.
@@ -95,24 +113,24 @@ the surface color the wallpaper shows through a little, with its app's icon in t
 middle and its title centered
 under it, as Windows draws nothing for them. They fade in rather than fly out of the screen. Picking one, by mouse, the arrows or
 search, restores it. Dragged onto a workspace, one moves there, still
-minimized. With `expose.minimized: shelf`, they wait instead in a row of
+minimized. With `minimized_windows: shelf`, they wait instead in a row of
 small previews along the bottom of the room, under a "Minimized" label,
 the other windows arranged above; still picked, searched and dragged as
 any window.
 
 On the cards, each window shows its app's icon in its middle.
 
-The row of miniatures comes in three sizes (`workspace_row`): a slim
-strip (`"compact"`, the default), larger (`"shown"`), or none
-(`"hidden"`); `expose.workspace_row` gives the exposé a size of its own.
+The row of miniatures comes in two sizes (`workspace_size`): a slim
+strip (`"small"`, the default) or larger (`"large"`); `workspaces:
+hidden` leaves it out.
 Hidden, and with `search_hint: false` (the default), the
 activities and the exposé show nothing but the shown workspace: its windows over its
 wallpaper (on its panel, with a framed backdrop), as far from every edge
 of the screen. Workspaces are still gone through with the arrows along
 the row, the wheel and the digit chords, and typing still searches.
 
-The row sits along the top by default. `expose.workspace_row_position`
-and `activities.workspace_row_position` move it to the `bottom` (just
+The row sits along the top by default. `workspaces` moves it to the
+`bottom` (just
 over the search line, as Windows' Task View has its desktops), or to the
 `left` or `right`, as a column with each name under its miniature, the
 scene taking the rest of the width. Its miniatures are as large on any
@@ -161,7 +179,7 @@ is nowhere to go.
 | Command | Behaviour |
 | --- | --- |
 | `toggle-overview` (`alt+w` in the sample config) | Open the overview on `overview.layout`. While open, switch back to that layout, or close it if already showing it. |
-| `toggle-overview --layout <layout>` | Open the overview on `activities`, `stack` or `expose`. While open, switch to it, or close it if already showing it. |
+| `toggle-overview --layout <name>` | Open the overview on that layout of `overview.layouts`. While open, switch to it, or close it if already showing it. An unknown name is an error. |
 
 ### Mouse
 
@@ -206,7 +224,7 @@ An arrow goes to what lies that way on screen:
   Among the windows, the arrows go to the nearest window that way, `↑`
   or `↓` off their edge goes to the workspace above or below, and `←` or
   `→` off it to the monitor that way. Side by side
-  (`stack.direction: horizontal`), they swap: `←` `→` go along the stack
+  (`workspaces: horizontal`), they swap: `←` `→` go along the stack
   and `↑` `↓` go in.
 - Going in, the cursor lands on the window picked there last, else the
   WM's focused window if it is there, else the first window wholly in
@@ -328,7 +346,7 @@ alone, without the list: its matching windows are the results, and a
 list would only cover them. Windows that don't match
 fade to a quarter, workspaces with none dim as a whole, and in the
 activities' large view the matches grow a little. In the exposé, as
-`expose.search_mode` has it: the matches spread out over the room alone,
+`search_style` has it: the matches spread out over the room alone,
 growing as the query narrows, and the rest fade out (`spread`, the
 default); nothing moves and the rest fade to a quarter where they are
 (`dim`); or the matches gather in the room while the rest wait on the
@@ -341,7 +359,7 @@ quick `ease_out_cubic` over `120` ms, or `search_ms: 0` for none at all.
 Only what a change to the query or its matches moves takes it; stepping
 through the matches still moves at a switch's pace.
 
-With `expose.search_scope: "all"`, the room takes in the matches of
+With `search_scope: "all"`, the room takes in the matches of
 every workspace of its monitor too, each tagged with its workspace's
 name, laid out with the shown workspace's windows as the search mode
 has them (only the shown workspace's misses wait on the shelf or dim).
@@ -381,13 +399,13 @@ match the list is on.
 
 Three options, all off by default, give the exposé keys of its own:
 
-- `expose.hints: alt`: while `Alt` is held, each window shows a letter,
+- `letter_hints: alt`: while `Alt` is held, each window shows a letter,
   in reading order with a search's matches first, from
   `asdfgqwertyuiopzxcvbnm` (`H` `J` `K` `L` move); `Alt` + a letter picks
   its window. A keybinding of your own on that chord wins.
-- `expose.peek_key: ctrl`: holding `Ctrl` enlarges the picked window to
+- `enlarge_key: ctrl`: holding `Ctrl` enlarges the picked window to
   most of the screen, the rest dimmed; letting go puts it back.
-- `expose.release_picks: true`: opened by a keybinding whose modifier is
+- `pick_on_release: true`: opened by a keybinding whose modifier is
   still held (e.g. `Alt` of `Alt`+`W`), letting go of it picks the
   selected window, or workspace, once the selection has moved, as
   Alt+Tab does; if it hasn't, the overview stays. Until that modifier
@@ -438,7 +456,7 @@ shown window, with its tab bar drawn by the same code as the real one.
 A workspace with the scrolling layout shows its whole strip on its card,
 not just the part on screen, and its miniature grows up to twice as
 wide. Large in the activities, it shows only the columns on screen, cut
-off at the monitor's edges as on the desktop; with `strip_view: "whole"`
+off at the monitor's edges as on the desktop; with `scrolling_strip: "whole"`
 its whole strip is scaled to fit instead. The exposé spreads every
 column, on screen or not. In the stack,
 a strip shows at its full length, up to four monitors wide, reaching past

@@ -11,13 +11,18 @@ Its layout, look and motion are set in [`overview.yaml`](config/Overview.md).
 
 ## Layouts
 
+You make your own layouts in [`overview.layouts`](config/Overview.md#layouts), each from two
+choices: where the workspaces go (small previews along an edge, hidden, or a `vertical` or
+`horizontal` list of them all at one size) and how the selected one's windows show (`spread` out
+to find one, or `normal`, as laid out). Without any, there are three:
+
 | Layout | Shows |
 | --- | --- |
 | `expose` (default) | The shown workspace's windows gathered in the middle, every stack tab and minimized window included, under a row of workspace miniatures. |
 | `activities` | The shown workspace large, as laid out, under the row of miniatures. |
 | `stack` | Every workspace at the same size, top to bottom, the selected one in the middle. |
 
-`Tab` goes through them while it's open. `toggle-overview --layout <layout>` opens on a given
+`Tab` goes through them while it's open. `toggle-overview --layout <name>` opens on a given
 layout; while open, it switches to it, or closes the overview if it already shows it.
 
 After the last workspace, a **+** stands for a new one: the workspace `move --next-empty-workspace`
@@ -46,12 +51,12 @@ carrying that window to another workspace.
 
 The arrows go to what lies that way on screen:
 
-- `expose` and `activities`: `←` `→` go along the row of workspaces, and `↓` goes down among the
-  shown workspace's windows. `↑` off their top goes back up to the row. With the row on another
-  edge, the arrows follow it.
-- `stack`: `↑` `↓` go up and down the workspaces, and `←` `→` go in among the selected one's
-  windows. Off the windows' top or bottom edge, an arrow goes to the workspace above or below.
-  With `stack.direction: "horizontal"`, the two swap.
+- Workspaces on an edge (as in `expose` and `activities`): `←` `→` go along the row of
+  workspaces, and `↓` goes down among the shown workspace's windows. `↑` off their top goes back
+  up to the row. With the row on another edge, the arrows follow it.
+- A `vertical` list (as in `stack`): `↑` `↓` go up and down the workspaces, and `←` `→` go in
+  among the selected one's windows. Off the windows' top or bottom edge, an arrow goes to the
+  workspace above or below. In a `horizontal` list, the two swap.
 - Going in, the selection lands on the window picked there last, else the focused window, else the
   first window wholly on screen.
 
@@ -73,9 +78,9 @@ The arrows go to what lies that way on screen:
 Digits go to the workspace with that name (`0` is `10`), or by card position when no workspace
 has a numeric name.
 
-`overview.expose` can give the exposé a few keys of its own: letters on each window while `alt` is
+A layout with spread windows can have a few keys of its own: letters on each window while `alt` is
 held, `ctrl` held to enlarge the picked window, and letting go of `alt` to pick, as Alt+Tab does.
-See [Exposé keys](config/Overview.md#keys).
+See [Spread windows](config/Overview.md#spread-windows).
 
 ### Your own keybindings
 
@@ -127,7 +132,7 @@ A [scrolling](layouts.md#scrolling) workspace's card shows its whole strip, with
 around the part on screen.
 
 - `expose` spreads every column, on screen or not.
-- `activities` shows only the columns on screen. `strip_view: "whole"` fits the whole strip.
+- `activities` shows only the columns on screen. `scrolling_strip: "whole"` fits the whole strip.
 - `stack` shows the strip at its full length. Selecting a window pans the strip to center it; the
   workspace itself only scrolls once you pick a window.
 
