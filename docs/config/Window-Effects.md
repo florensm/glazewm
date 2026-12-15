@@ -96,6 +96,21 @@ window_effects:
       width: "3px"
 ```
 
+### Overlap
+
+How far the ring also reaches in under the window's edge, as a length. Hidden behind a window with
+an opaque edge, so the border doesn't look any wider. Fills in the edge pixel that see-through apps
+(Mica, acrylic, e.g. Terminal or Explorer) leave once Windows' own border is hidden, which would
+otherwise show the wallpaper between window and border. `0px` puts the ring flush against the
+window. Default: `"1px"`.
+
+```yaml
+window_effects:
+  focused_window:
+    border:
+      overlap: "2px"
+```
+
 ### Radius
 
 Rounding of the ring's outer corners, as a length. Default: the window's own corner radius plus
@@ -181,6 +196,8 @@ Set it the same for every state, or corners change shape as focus moves.
 One radius for the window, its border and its backdrop, as a length. Overrides `corner_style`.
 The border and backdrop follow it exactly; the window itself can only take Windows 11's three
 styles, so it snaps to the nearest (`0` is square, up to about `4px` small, above that rounded).
+Windows grows those styles with display scaling (`8px` at 100%, `12px` at 150%), and so does the
+snap; set as `corner_style`, the border and backdrop grow with them.
 Default: unset.
 
 ```yaml

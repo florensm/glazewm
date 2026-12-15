@@ -6,6 +6,7 @@ use wm_common::ActiveDragOperation;
 use wm_platform::{NativeDropIndicator, Rect};
 
 use crate::{
+  commands::general::corner_scale,
   layout::window_drop::{tab_bar_at, window_drop},
   models::WindowContainer,
   traits::{CommonGetters, PositionGetters, WindowGetters},
@@ -48,7 +49,8 @@ pub fn sync_drop_indicator(
       .as_ref()
       .unwrap_or(&effects.border.color)
       .resolve();
-    let corner_radius = effects.window_corner_radius_px();
+    let corner_radius =
+      effects.window_corner_radius_px(corner_scale(window));
 
     match &mut state.drop_indicator {
       Some(indicator) => indicator.set_style(color, corner_radius),

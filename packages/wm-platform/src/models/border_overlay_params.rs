@@ -19,6 +19,12 @@ pub struct BorderOverlayParams {
   pub color: Color,
   /// Ring thickness, in physical pixels.
   pub width: f32,
+  /// How far the ring also reaches in under the window's edge, in
+  /// physical pixels. Hidden behind an opaque edge; fills in one the
+  /// window leaves see-through (Mica, acrylic), which would otherwise
+  /// show the wallpaper between window and ring. Doesn't move the outer
+  /// edge.
+  pub overlap: f32,
   /// Corner radius, in pixels, of the ring's outer edge.
   pub corner_radius: f32,
   /// Opacity of the overlay's whole composited visual, from `0.0` to
@@ -118,6 +124,7 @@ impl BorderOverlayParams {
     Self {
       color: self.color.lerp(&to.color, t),
       width: crate::lerp_f32(self.width, to.width, t),
+      overlap: crate::lerp_f32(self.overlap, to.overlap, t),
       corner_radius: crate::lerp_f32(
         self.corner_radius,
         to.corner_radius,
@@ -201,6 +208,7 @@ mod tests {
         a: 128,
       },
       width: 2.0,
+      overlap: 0.0,
       corner_radius: 0.0,
       opacity: 1.0,
       highlight,

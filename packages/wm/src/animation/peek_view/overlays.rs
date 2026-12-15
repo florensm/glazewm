@@ -13,8 +13,8 @@ use wm_platform::{
 use super::{motions::hides_ring_for_fullscreen, Entry, Role};
 use crate::{
   commands::general::{
-    border_hidden_for_fullscreen, focus_blend, overlay_entry,
-    surrogate_effects_for, upsert_clipped_overlay,
+    border_hidden_for_fullscreen, corner_scale, focus_blend,
+    overlay_entry, surrogate_effects_for, upsert_clipped_overlay,
     upsert_pinned_border_overlay,
   },
   models::WindowContainer,
@@ -53,9 +53,13 @@ pub(super) fn ring_reach(
   [true, false]
     .into_iter()
     .filter_map(|is_focused| {
-      surrogate_effects_for(window.effect_set(is_focused), config)
-        .2
-        .border
+      surrogate_effects_for(
+        window.effect_set(is_focused),
+        corner_scale(window),
+        config,
+      )
+      .2
+      .border
     })
     .map(|border| border.extent().ceil() as i32)
     .max()
@@ -867,8 +871,12 @@ pub(super) fn carried_styles(
 ) -> PeekStyles {
   // The ring over each backdrop drawn, `None` for one without.
   let rings = [true, false].into_iter().filter_map(|is_focused| {
-    let params =
-      surrogate_effects_for(window.effect_set(is_focused), config).2;
+    let params = surrogate_effects_for(
+      window.effect_set(is_focused),
+      corner_scale(window),
+      config,
+    )
+    .2;
     params.backdrop.map(|_| {
       params
         .border
@@ -902,9 +910,13 @@ pub(in crate::animation) fn peek_styles(
   config: &UserConfig,
 ) -> [Option<BackdropOverlayParams>; 2] {
   [true, false].map(|is_focused| {
-    surrogate_effects_for(window.effect_set(is_focused), config)
-      .2
-      .backdrop
+    surrogate_effects_for(
+      window.effect_set(is_focused),
+      corner_scale(window),
+      config,
+    )
+    .2
+    .backdrop
   })
 }
 

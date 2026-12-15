@@ -17,7 +17,6 @@ use wm_platform::{
 };
 
 use crate::{
-  commands::general::border_overlay_params_for,
   layout::is_hidden_in_layout,
   models::{Container, Monitor, WindowContainer},
   traits::{CommonGetters, PositionGetters, WindowGetters},
@@ -399,15 +398,18 @@ impl Thrower<'_> {
 /// Color of a window with `set`'s effects: its border's, or white
 /// without one.
 fn window_color(set: EffectSet, config: &UserConfig) -> Color {
-  border_overlay_params_for(set, config).map_or(
-    Color {
+  config
+    .value
+    .window_effects
+    .for_set(set)
+    .border
+    .abgr_color()
+    .unwrap_or(Color {
       r: u8::MAX,
       g: u8::MAX,
       b: u8::MAX,
       a: u8::MAX,
-    },
-    |params| params.color,
-  )
+    })
 }
 
 #[allow(clippy::cast_precision_loss)]

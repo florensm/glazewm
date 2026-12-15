@@ -348,10 +348,19 @@ fn window_alpha(set: EffectSet, config: &UserConfig) -> u8 {
   }
 }
 
+/// The DPI scale Windows draws `window`'s corners at: its monitor's.
+pub(crate) fn corner_scale(window: &WindowContainer) -> f32 {
+  window
+    .monitor()
+    .map_or(1.0, |monitor| monitor.scale_factor())
+}
+
 /// `(effect_opacity, corner_style, overlay_params)` of a stand-in drawn
-/// in `set`'s style.
+/// in `set`'s style, on a monitor of DPI scale `scale` (see
+/// [`corner_scale`]).
 pub(crate) fn surrogate_effects_for(
   set: EffectSet,
+  scale: f32,
   config: &UserConfig,
 ) -> (u8, CornerStyle, OverlayParams) {
   (
@@ -360,20 +369,21 @@ pub(crate) fn surrogate_effects_for(
       .value
       .window_effects
       .for_set(set)
-      .resolved_corner_style(),
-    overlay_params_for(set, config),
+      .resolved_corner_style(scale),
+    overlay_params_for(set, scale, config),
   )
 }
 
 /// Resolves a window's backdrop and border overlay params from its
-/// effect set.
+/// effect set and its monitor's DPI `scale` (see [`corner_scale`]).
 pub(crate) fn overlay_params_for(
   set: EffectSet,
+  scale: f32,
   config: &UserConfig,
 ) -> OverlayParams {
   OverlayParams {
-    backdrop: backdrop_overlay_params_for(set, config),
-    border: border_overlay_params_for(set, config),
+    backdrop: backdrop_overlay_params_for(set, scale, config),
+    border: border_overlay_params_for(set, scale, config),
   }
 }
 
@@ -391,11 +401,13 @@ pub(crate) fn border_hidden_for_fullscreen(
     && matches!(window.state(), WindowState::Fullscreen(_))
 }
 
-/// Resolves the border overlay params of a window taking `set`, or `None`
-/// when the border effect isn't enabled for it. Mirrors
+/// Resolves the border overlay params of a window taking `set` on a
+/// monitor of DPI `scale` (see [`corner_scale`]), or `None` when the
+/// border effect isn't enabled for it. Mirrors
 /// [`backdrop_overlay_params_for`].
 pub(crate) fn border_overlay_params_for(
   set: EffectSet,
+  scale: f32,
   config: &UserConfig,
 ) -> Option<BorderOverlayParams> {
   let effect_cfg = config.value.window_effects.for_set(set);
@@ -405,7 +417,7 @@ pub(crate) fn border_overlay_params_for(
   // Mirrors `corner_style` (falling back to `CornerStyle::Default` when
   // disabled) so the overlay's outer radius lines up concentrically with
   // the real managed window's own DWM-rendered corners.
-  let corner_radius = effect_cfg.window_corner_radius_px();
+  let corner_radius = effect_cfg.window_corner_radius_px(scale);
 
   // Sized for every style the window may take, so a focus change only
   // redraws the ring inside its window.
@@ -432,6 +444,7 @@ pub(crate) fn border_overlay_params_for(
 /// window outside of `GlazeWM`'s own redraw pipeline.
 fn backdrop_overlay_params_for(
   set: EffectSet,
+  scale: f32,
   config: &UserConfig,
 ) -> Option<BackdropOverlayParams> {
   let effect_cfg = config.value.window_effects.for_set(set);
@@ -443,7 +456,7 @@ fn backdrop_overlay_params_for(
   // lines up with the real managed window's own DWM-rendered corners
   // sitting on top of it, rather than being an independently configured
   // radius that can mismatch what's actually on screen.
-  let corner_radius = effect_cfg.window_corner_radius_px();
+  let corner_radius = effect_cfg.window_corner_radius_px(scale);
 
   Some(effect_cfg.backdrop.to_overlay_params(tint, corner_radius))
 }
@@ -489,11 +502,13 @@ pub(crate) trait SyncableOverlay: Overlay {
   /// This overlay kind's overlay among a window's overlays, if it has one.
   fn get(overlays: &WindowOverlays) -> Option<&Self>;
 
-  /// Resolves the params of a window taking `set`, or `None` when this
-  /// effect isn't enabled for it. Depends only on its arguments, so
-  /// [`sync_overlays`] resolves it once per set, not per window.
+  /// Resolves the params of a window taking `set` on a monitor of DPI
+  /// `scale` (see [`corner_scale`]), or `None` when this effect isn't
+  /// enabled for it. Depends only on its arguments, so [`sync_overlays`]
+  /// resolves it once per set and scale, not per window.
   fn params_for(
     set: EffectSet,
+    scale: f32,
     config: &UserConfig,
   ) -> Option<Self::Params>;
 
@@ -527,6 +542,43 @@ pub(crate) trait SyncableOverlay: Overlay {
   }
 }
 
+/// Params of kind `O` resolved so far this pass, by effect set and DPI
+/// scale. Few distinct pairs occur: three sets, a scale per monitor.
+struct ResolvedParams<O: SyncableOverlay> {
+  entries: Vec<(EffectSet, f32, Option<O::Params>)>,
+}
+
+impl<O: SyncableOverlay> Default for ResolvedParams<O> {
+  fn default() -> Self {
+    Self {
+      entries: Vec::new(),
+    }
+  }
+}
+
+impl<O: SyncableOverlay> ResolvedParams<O> {
+  /// `O::params_for(set, scale, config)`, resolved on first use.
+  #[allow(clippy::float_cmp)]
+  fn get(
+    &mut self,
+    set: EffectSet,
+    scale: f32,
+    config: &UserConfig,
+  ) -> Option<O::Params> {
+    if let Some((_, _, params)) =
+      self.entries.iter().find(|(entry_set, entry_scale, _)| {
+        *entry_set == set && *entry_scale == scale
+      })
+    {
+      return *params;
+    }
+
+    let params = O::params_for(set, scale, config);
+    self.entries.push((set, scale, params));
+    params
+  }
+}
+
 impl SyncableOverlay for NativeBackdropOverlay {
   const LABEL: &'static str = "Backdrop";
   const PERF_STAGE: Stage = Stage::BackdropSync;
@@ -541,9 +593,10 @@ impl SyncableOverlay for NativeBackdropOverlay {
 
   fn params_for(
     set: EffectSet,
+    scale: f32,
     config: &UserConfig,
   ) -> Option<Self::Params> {
-    backdrop_overlay_params_for(set, config)
+    backdrop_overlay_params_for(set, scale, config)
   }
 
   fn transparent(params: Self::Params) -> Self::Params {
@@ -579,9 +632,10 @@ impl SyncableOverlay for NativeBorderOverlay {
 
   fn params_for(
     set: EffectSet,
+    scale: f32,
     config: &UserConfig,
   ) -> Option<Self::Params> {
-    border_overlay_params_for(set, config)
+    border_overlay_params_for(set, scale, config)
   }
 
   fn suppressed_for(
@@ -683,21 +737,20 @@ pub(super) fn sync_overlays<O: SyncableOverlay>(
     .map(CommonGetters::id)
     .collect();
 
-  // `params_for` depends only on the effect set, not on any particular
-  // window -- resolved once per set here instead of once per window in
-  // the loop below, so a config with a `{ file, key }` color source pays
-  // its `fs::metadata` stat once per tick rather than once per tracked
-  // window.
-  let focused_params = O::params_for(EffectSet::Focused, config);
-  let urgent_params = O::params_for(EffectSet::Urgent, config);
-  let other_params = O::params_for(EffectSet::Other, config);
+  // `params_for` depends only on the effect set and the monitor's DPI
+  // scale, not on any particular window -- resolved once per pair here
+  // instead of once per window in the loop below, so a config with a
+  // `{ file, key }` color source pays its `fs::metadata` stat once per
+  // tick and monitor scale rather than once per tracked window.
+  let mut resolved = ResolvedParams::<O>::default();
 
   // Whether the effect is configured for *any* set. When it is configured
   // for none it is off outright, and every overlay is destroyed below
-  // rather than kept hidden forever.
-  let effect_configured = focused_params.is_some()
-    || urgent_params.is_some()
-    || other_params.is_some();
+  // rather than kept hidden forever. Scale doesn't decide it.
+  let effect_configured =
+    [EffectSet::Focused, EffectSet::Urgent, EffectSet::Other]
+      .into_iter()
+      .any(|set| resolved.get(set, 1.0, config).is_some());
 
   for window in &all_windows {
     let is_focused = window.id() == focused_container.id();
@@ -727,12 +780,9 @@ pub(super) fn sync_overlays<O: SyncableOverlay>(
     {
       focus_blend::<O>(state, window.id(), set, config)
     } else {
-      match set {
-        EffectSet::Focused => focused_params,
-        EffectSet::Urgent => urgent_params,
-        EffectSet::Other => other_params,
-      }
-      .map(StyleBlend::settled)
+      resolved
+        .get(set, corner_scale(window), config)
+        .map(StyleBlend::settled)
     }
     .filter(|_| !O::suppressed_for(window, config));
 
