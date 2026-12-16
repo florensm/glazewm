@@ -366,6 +366,58 @@ fn directly_behind_past_owned(
   false
 }
 
+/// Whether `window` is at the top of the always-on-top band, past the
+/// windows that leave it there: those it owns, which Windows keeps above
+/// it, its companion (e.g. a recolored copy of it), drawn over it by
+/// design, and windows not on screen.
+///
+/// `HWND_TOPMOST` raises a window over all of those, its companion
+/// included, so a window already on top must not be raised again.
+pub(crate) fn is_on_top(window: HWND) -> bool {
+  is_topmost(window)
+    // SAFETY: A stale handle just makes `GetWindow` return `HWND(0)`.
+    && on_top_past(
+      window.0,
+      |hwnd| unsafe { GetWindow(HWND(hwnd), GW_HWNDPREV).0 },
+      |above| leaves_on_top(HWND(above), window),
+    )
+}
+
+/// Whether `above`, a window above `window`, leaves it on top (see
+/// [`is_on_top`]).
+fn leaves_on_top(above: HWND, window: HWND) -> bool {
+  // SAFETY: A stale handle just returns false.
+  let is_visible = unsafe { IsWindowVisible(above) }.as_bool();
+
+  !is_visible
+    || crate::platform_impl::NativeWindow::new(above.0)
+      .is_cloaked()
+      .unwrap_or(false)
+    || is_owned_by(above, window)
+    || crate::companion::is_companion_of(above, window)
+}
+
+/// Whether every window above `window` per `prev_of`, 0 meaning none, is
+/// one `leaves_on_top` holds for.
+fn on_top_past(
+  window: isize,
+  prev_of: impl Fn(isize) -> isize,
+  leaves_on_top: impl Fn(isize) -> bool,
+) -> bool {
+  let mut above = window;
+  for _ in 0..MAX_INSERT_AFTER_WALK {
+    above = prev_of(above);
+    if above == 0 {
+      return true;
+    }
+    if !leaves_on_top(above) {
+      return false;
+    }
+  }
+
+  false
+}
+
 /// Whether `target` is among `window`'s owners as `owner_of` gives them,
 /// 0 meaning no owner.
 fn owner_chain_contains(
@@ -753,6 +805,14 @@ mod tests {
   fn a_window_is_behind_past_the_windows_it_owns() {
     assert!(directly_behind_past_owned(1, 10, prev_of, owner_of));
     assert!(directly_behind_past_owned(11, 1, prev_of, owner_of));
+  }
+
+  #[test]
+  fn a_window_is_on_top_past_windows_leaving_it_there() {
+    // 10, 3 and 2 leave 1 on top; 1 doesn't leave 11 there.
+    assert!(on_top_past(1, prev_of, |above| above != 1));
+    assert!(!on_top_past(11, prev_of, |above| above != 1));
+    assert!(on_top_past(10, prev_of, |_| false));
   }
 
   #[test]

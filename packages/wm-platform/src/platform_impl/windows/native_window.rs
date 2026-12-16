@@ -929,10 +929,15 @@ impl NativeWindow {
   /// Skipping redundant calls matters for flicker: focus changes reorder
   /// every same-state window in the workspace, and each `SetWindowPos`
   /// (even a positionally no-op one) can invalidate and repaint the target
-  /// window. Returns `false` for `HWND_TOP`/`HWND_TOPMOST`, whose exact
-  /// resulting position cannot be cheaply verified.
+  /// window. Returns `false` for `HWND_TOP`, whose exact resulting
+  /// position cannot be cheaply verified.
   fn is_z_order_correct(handle: isize, z_order_hwnd: HWND) -> bool {
-    if z_order_hwnd == HWND_NOTOPMOST {
+    if z_order_hwnd == HWND_TOPMOST {
+      // Raised again, an always-on-top window went over its companion
+      // (e.g. a recolored copy), showing it uncolored until restacked, and
+      // the retry below always ran and raised it once more.
+      window_class::is_on_top(HWND(handle))
+    } else if z_order_hwnd == HWND_NOTOPMOST {
       // `HWND_NOTOPMOST` has no effect when the window is already
       // non-topmost.
       // SAFETY: A stale `handle` (window destroyed since it was captured)
