@@ -5,7 +5,7 @@ use wm_platform::NativeWindow;
 use crate::{
   commands::window::{
     auto_stack_managed_window, is_auto_stacked, is_placement_command,
-    manage_window, run_window_rules_except,
+    run_window_rules_except,
   },
   traits::{CommonGetters, WindowGetters},
   user_config::UserConfig,
@@ -18,12 +18,6 @@ pub fn handle_window_title_changed(
   config: &mut UserConfig,
 ) -> anyhow::Result<()> {
   let Some(window) = state.window_from_native(native_window) else {
-    // A window held back for auto-stacking can be placed once it has a
-    // title.
-    if state.auto_stack.is_held(native_window.id()) {
-      manage_window(native_window.clone(), None, state, config)?;
-    }
-
     return Ok(());
   };
 

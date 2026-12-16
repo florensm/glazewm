@@ -78,7 +78,7 @@ pub struct WmState {
   /// `ignore` command.
   pub ignored_windows: Vec<NativeWindow>,
 
-  /// Windows held back or placed by `stack.auto_stack` rules.
+  /// Windows placed by `stack.auto_stack` rules.
   pub auto_stack: AutoStackState,
 
   /// Windows detached for a close animation, until their app acts on the
@@ -793,11 +793,6 @@ fn cycle_neighbour<T>(
 impl Drop for WmState {
   fn drop(&mut self) {
     self.animation_manager.drop_all_stand_ins();
-
-    // Windows held back for auto-stacking are off screen but not managed.
-    for (native_window, held_by) in self.auto_stack.release_all() {
-      crate::commands::window::show_held_window(&native_window, held_by);
-    }
 
     // Closing windows are cloaked and out of the tree. Those whose app
     // has not closed them yet would otherwise stay invisible.

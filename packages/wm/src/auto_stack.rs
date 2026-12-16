@@ -1,10 +1,10 @@
 use std::{
-  collections::{HashMap, HashSet},
+  collections::HashSet,
   time::{Duration, Instant},
 };
 
-use wm_common::{AutoStackRuleConfig, InvokeCommand, WindowMatchConfig};
-use wm_platform::{Keybinding, NativeWindow, Rect, WindowId};
+use wm_common::{AutoStackRuleConfig, WindowMatchConfig};
+use wm_platform::{Keybinding, NativeWindow, WindowId};
 
 use crate::{models::NativeWindowProperties, user_config::UserConfig};
 
@@ -42,11 +42,6 @@ pub enum AutoStackDecision<'a> {
   /// Place the window in the stack named by the rule.
   Join(&'a AutoStackRuleConfig),
 
-  /// The title is still empty but the rest of this rule (the first such
-  /// one) matches, so the window could still turn out to belong in its
-  /// stack.
-  Wait(&'a AutoStackRuleConfig),
-
   /// A rule matches, but the window is of a kind that is never stacked.
   /// Carries the reason, for logging.
   Blocked(&'static str),
@@ -57,13 +52,14 @@ pub enum AutoStackDecision<'a> {
 
 /// Decides whether a window joins a stack, using the first rule that
 /// applies to it.
+///
+/// A window whose title only matches once its app sets it is decided
+/// again then (see `auto_stack_managed_window`).
 pub fn decide<'a>(
   rules: &'a [AutoStackRuleConfig],
   props: &NativeWindowProperties,
   traits: WindowTraits,
 ) -> AutoStackDecision<'a> {
-  let mut could_match_later = None;
-
   for rule in rules {
     let matches_any = |configs: &[WindowMatchConfig]| {
       configs
@@ -96,79 +92,9 @@ pub fn decide<'a>(
     if matches_any(&rule.match_window) {
       return AutoStackDecision::Join(rule);
     }
-
-    let matches_untitled = || {
-      rule.match_window.iter().any(|config| {
-        let untitled = WindowMatchConfig {
-          window_title: None,
-          ..config.clone()
-        };
-
-        UserConfig::window_matches(&untitled, props)
-      })
-    };
-
-    if could_match_later.is_none()
-      && props.title.trim().is_empty()
-      && matches_untitled()
-    {
-      could_match_later = Some(rule);
-    }
   }
 
-  could_match_later
-    .map_or(AutoStackDecision::Skip, AutoStackDecision::Wait)
-}
-
-/// Whether an untitled window at `frame` is big enough to join `rule`'s
-/// stack before it has a title, per `join_untitled`.
-///
-/// Percentages are of `monitor_area`, and pixels are scaled by
-/// `scale_factor`.
-pub fn joins_untitled(
-  rule: &AutoStackRuleConfig,
-  frame: &Rect,
-  monitor_area: &Rect,
-  scale_factor: f32,
-) -> bool {
-  rule.join_untitled.as_ref().is_some_and(|join| {
-    frame.width()
-      >= join
-        .min_width
-        .to_px(monitor_area.width(), Some(scale_factor))
-      && frame.height()
-        >= join
-          .min_height
-          .to_px(monitor_area.height(), Some(scale_factor))
-  })
-}
-
-/// A window that joined a stack before it had a title.
-pub struct ProvisionalJoin {
-  /// Name of the stack it joined.
-  pub stack_name: String,
-
-  /// Commands of its window rules that would have placed it elsewhere,
-  /// skipped as it joined. Run if it leaves the stack again.
-  pub skipped_commands: Vec<InvokeCommand>,
-}
-
-/// How a held window is kept off screen.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum HeldBy {
-  /// Cloaked.
-  Cloak,
-
-  /// Hidden outright, as the shell can't cloak it (e.g. a window another
-  /// window owns). Its app may show it again.
-  Hiding,
-}
-
-/// A window held back, off screen and unmanaged, until its title is known.
-struct HeldWindow {
-  native: NativeWindow,
-  deadline: Instant,
-  held_by: HeldBy,
+  AutoStackDecision::Skip
 }
 
 /// How long after joining a new window gets its `send_keys_on_join`, so
@@ -207,69 +133,19 @@ impl PendingKeys {
 /// Auto-stacking bookkeeping that outlives a single event.
 #[derive(Default)]
 pub struct AutoStackState {
-  /// Windows waiting for a title, keyed by handle.
-  held: HashMap<WindowId, HeldWindow>,
-
   /// Windows that have been placed in a stack by a rule, or were taken
   /// out of one. They are never auto-stacked again, so a window removed
   /// from its stack isn't pulled back in by a later title change.
   settled: HashSet<WindowId>,
-
-  /// Windows in a stack whose title, once they get one, decides whether
-  /// they stay. See `join_untitled`.
-  provisional: HashMap<WindowId, ProvisionalJoin>,
 
   /// Key combinations to press in windows that just joined a stack.
   pending_keys: Vec<PendingKeys>,
 }
 
 impl AutoStackState {
-  /// Holds `native` back until `timeout` has passed.
-  ///
-  /// A window that is already held keeps its original deadline, so title
-  /// changes can't keep it hidden forever.
-  pub fn hold(
-    &mut self,
-    native: &NativeWindow,
-    timeout: Duration,
-    held_by: HeldBy,
-  ) {
-    self.held.entry(native.id()).or_insert_with(|| HeldWindow {
-      native: native.clone(),
-      deadline: Instant::now() + timeout,
-      held_by,
-    });
-  }
-
-  /// Stops holding the window, returning it and how it was kept off
-  /// screen if it was held.
-  pub fn release(
-    &mut self,
-    id: WindowId,
-  ) -> Option<(NativeWindow, HeldBy)> {
-    self
-      .held
-      .remove(&id)
-      .map(|held| (held.native, held.held_by))
-  }
-
-  pub fn is_held(&self, id: WindowId) -> bool {
-    self.held.contains_key(&id)
-  }
-
-  /// How the window is kept off screen, if it is held.
-  pub fn held_by(&self, id: WindowId) -> Option<HeldBy> {
-    self.held.get(&id).map(|held| held.held_by)
-  }
-
-  /// Earliest deadline of the held windows and pending key presses.
+  /// Earliest deadline of the pending key presses.
   pub fn next_deadline(&self) -> Option<Instant> {
-    self
-      .held
-      .values()
-      .map(|held| held.deadline)
-      .chain(self.pending_keys.iter().map(|pending| pending.due))
-      .min()
+    self.pending_keys.iter().map(|pending| pending.due).min()
   }
 
   /// Presses `keys` in `native` shortly, once it is in the foreground.
@@ -304,62 +180,18 @@ impl AutoStackState {
     self.pending_keys.push(pending);
   }
 
-  /// Held windows whose deadline has passed. They stay held until they
-  /// are managed, so the manageability check still treats them as shown.
-  pub fn expired(&self, now: Instant) -> Vec<NativeWindow> {
-    self
-      .held
-      .values()
-      .filter(|held| held.deadline <= now)
-      .map(|held| held.native.clone())
-      .collect()
-  }
-
-  /// Releases and returns every held window, with how it was kept off
-  /// screen.
-  pub fn release_all(&mut self) -> Vec<(NativeWindow, HeldBy)> {
-    self
-      .held
-      .drain()
-      .map(|(_, held)| (held.native, held.held_by))
-      .collect()
-  }
-
   pub fn is_settled(&self, id: WindowId) -> bool {
     self.settled.contains(&id)
   }
 
   pub fn mark_settled(&mut self, id: WindowId) {
     self.settled.insert(id);
-    self.provisional.remove(&id);
-  }
-
-  /// Records that `id` joined a stack before it had a title.
-  pub fn join_provisionally(
-    &mut self,
-    id: WindowId,
-    join: ProvisionalJoin,
-  ) {
-    self.provisional.insert(id, join);
-  }
-
-  pub fn provisional(&self, id: WindowId) -> Option<&ProvisionalJoin> {
-    self.provisional.get(&id)
-  }
-
-  pub fn take_provisional(
-    &mut self,
-    id: WindowId,
-  ) -> Option<ProvisionalJoin> {
-    self.provisional.remove(&id)
   }
 
   /// Drops everything known about a destroyed window, since its handle
   /// can be reused by a new window.
   pub fn forget(&mut self, id: WindowId) {
-    self.held.remove(&id);
     self.settled.remove(&id);
-    self.provisional.remove(&id);
     self
       .pending_keys
       .retain(|pending| pending.native.id() != id);
@@ -397,7 +229,6 @@ mod tests {
       allow_owned: false,
       send_keys_on_join: Vec::new(),
       duplicates: DuplicateTabs::Keep,
-      join_untitled: None,
     }
   }
 
@@ -426,6 +257,7 @@ mod tests {
     for props in [
       window("MyApp", "MyApp"),
       window("MyApp", "Item 42"),
+      window("MyApp", ""),
       window("notepad", "Details for item 42"),
     ] {
       assert_eq!(
@@ -433,59 +265,6 @@ mod tests {
         AutoStackDecision::Skip
       );
     }
-  }
-
-  #[test]
-  fn untitled_window_of_matching_process_waits() {
-    let rules = [details_rule()];
-
-    assert_eq!(
-      decide(&rules, &window("MyApp", ""), WindowTraits::default()),
-      AutoStackDecision::Wait(&rules[0])
-    );
-    assert_eq!(
-      decide(&rules, &window("notepad", ""), WindowTraits::default()),
-      AutoStackDecision::Skip
-    );
-  }
-
-  #[test]
-  fn untitled_window_joins_if_big_enough() {
-    use wm_common::JoinUntitledConfig;
-    use wm_platform::{LengthValue, Rect};
-
-    use super::joins_untitled;
-
-    let monitor = Rect::from_xy(0, 0, 2000, 1000);
-    let rule = AutoStackRuleConfig {
-      join_untitled: Some(JoinUntitledConfig {
-        min_width: LengthValue::from_px(600),
-        min_height: "50%".parse().unwrap(),
-      }),
-      ..details_rule()
-    };
-
-    let joins = |width, height, scale| {
-      joins_untitled(
-        &rule,
-        &Rect::from_xy(0, 0, width, height),
-        &monitor,
-        scale,
-      )
-    };
-
-    assert!(joins(600, 500, 1.0));
-    assert!(!joins(599, 500, 1.0));
-    assert!(!joins(600, 499, 1.0));
-    // Pixels scale with the monitor; percentages don't.
-    assert!(!joins(800, 500, 1.5));
-    assert!(joins(900, 500, 1.5));
-    assert!(!joins_untitled(
-      &details_rule(),
-      &Rect::from_xy(0, 0, 2000, 1000),
-      &monitor,
-      1.0
-    ));
   }
 
   #[test]

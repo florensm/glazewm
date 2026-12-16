@@ -142,18 +142,8 @@ the window, so the popup would otherwise stay invisible.
 - A matching window is attached straight into the stack, with no tiling
   step in between, and becomes its active tab. It only takes focus if the
   OS made it the foreground window, i.e. you opened it yourself.
-- Some apps (often WPF) show a window before giving it a title. A window
-  with an empty title whose process and class match a rule is held back,
-  hidden, until it gets a title or `auto_stack_title_timeout_ms` passes.
-  It is then stacked or placed normally. One the shell can't cloak (e.g.
-  a window another window owns) is hidden outright meanwhile.
-- With `join_untitled`, such a window instead joins the stack right away
-  if it's at least `min_width` by `min_height`, and smaller ones are held
-  back as above. Its `send_keys_on_join` and `duplicates` wait for its
-  title. If the title it gets doesn't match, it leaves the stack and is
-  placed as its window rules would have placed it.
-- A window that only gets a matching title after it was placed joins the
-  stack once. Reloading the config also applies the rules to windows that
+- A window that only gets a matching title after it was placed, e.g. one
+  its app shows before giving it a title, joins the stack then, once. Reloading the config also applies the rules to windows that
   are already open.
 - A window that matches but is never stacked (see below) is logged with
   the reason, e.g. `Not auto-stacking window '...' because it has an owner

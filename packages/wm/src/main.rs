@@ -298,7 +298,7 @@ async fn start_wm(
         Ok(())
       },
       () = sleep_until(auto_stack_deadline) => {
-        wm.process_auto_stack_timeouts(&mut config)
+        wm.process_auto_stack_keys(&mut config)
       },
       () = sleep_until(closing_check) => {
         wm.process_closing_windows(&mut config)
@@ -483,7 +483,8 @@ const CATCH_UP_BUDGET: Duration = Duration::from_millis(4);
 ///
 /// Mouse, window and display handlers mutate layout state -- display
 /// states, workspace membership, floating placement, unmanagement -- and
-/// so do due auto-stack and closing-window timers, which manage windows.
+/// so do the auto-stack key presses, which close duplicate tabs, and the
+/// closing-window timer, which manages windows.
 /// Resize and move animations were judged safe while
 /// `handle_window_moved_or_resized` bailed out early for any window
 /// holding a `ResizeSession` (the engine, since removed); not checked yet
@@ -566,7 +567,7 @@ fn catch_up_before_frame(
       .next_deadline()
       .is_some_and(|at| at <= now)
     {
-      wm.process_auto_stack_timeouts(config)?;
+      wm.process_auto_stack_keys(config)?;
       continue;
     }
 

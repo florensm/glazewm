@@ -39,7 +39,7 @@ use crate::{
     window::{
       close_duplicate_tabs, close_window, cycle_stack_focus,
       float_out_of_stack, focus_stack_index, focus_urgent_window,
-      ignore_window, manage_held_window, move_stack_tab, move_to_stack,
+      ignore_window, move_stack_tab, move_to_stack,
       move_window_in_direction, move_window_to_workspace, resize_window,
       set_window_position, set_window_size, set_window_urgency,
       stack_absorb_neighbor, stack_all, toggle_stack, unstack_all,
@@ -302,19 +302,12 @@ impl WindowManager {
       .map(|_| ())
   }
 
-  /// Places the windows held back for auto-stacking whose wait for a
-  /// title ran out, and presses the `send_keys_on_join` keys that are due.
-  pub fn process_auto_stack_timeouts(
+  /// Presses the `send_keys_on_join` keys that are due.
+  pub fn process_auto_stack_keys(
     &mut self,
     config: &mut UserConfig,
   ) -> anyhow::Result<()> {
     let state = &mut self.state;
-
-    for native_window in
-      state.auto_stack.expired(std::time::Instant::now())
-    {
-      manage_held_window(native_window, state, config)?;
-    }
 
     send_due_keys(state);
 

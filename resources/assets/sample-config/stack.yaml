@@ -62,11 +62,3 @@ stack:
   #     send_keys_on_join: ["ctrl+t"]
   #     # Close older tabs with the joining window's title.
   #     duplicates: "close_older"
-  #     # Let a still untitled window this big join right away.
-  #     join_untitled:
-  #       min_width: "800px"
-  #       min_height: "500px"
-
-  # How long a window that might still match an `auto_stack` rule is held
-  # back while it has no title, in ms.
-  auto_stack_title_timeout_ms: 1500

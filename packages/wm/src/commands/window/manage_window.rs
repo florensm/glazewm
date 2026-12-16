@@ -1,16 +1,13 @@
 use anyhow::Context;
 use tracing::info;
 use wm_common::{
-  AutoStackRuleConfig, DisplayState, DuplicateTabs, InvokeCommand,
-  WindowRuleEvent, WindowState, WmEvent,
+  AutoStackRuleConfig, DuplicateTabs, InvokeCommand, WindowRuleEvent,
+  WindowState, WmEvent,
 };
 use wm_platform::{NativeWindow, RectDelta};
 
 use crate::{
-  auto_stack::{
-    decide, joins_untitled, AutoStackDecision, HeldBy, ProvisionalJoin,
-    WindowTraits,
-  },
+  auto_stack::{decide, AutoStackDecision, WindowTraits},
   commands::{
     container::{detach_container, set_focused_descendant},
     window::{
@@ -30,72 +27,26 @@ use crate::{
 
 /// Manages a newly shown window.
 ///
-/// A window that could still match a `stack.auto_stack` rule once it has
-/// a title joins the rule's stack right away if the rule's
-/// `join_untitled` lets it, and is otherwise held back, cloaked, until it
-/// gets one or the wait runs out.
+/// One that matches a `stack.auto_stack` rule joins the rule's stack. One
+/// whose title only matches later joins it then (see
+/// `auto_stack_managed_window`).
 pub fn manage_window(
   native_window: NativeWindow,
   target_parent: Option<Container>,
   state: &mut WmState,
   config: &mut UserConfig,
 ) -> anyhow::Result<()> {
-  manage_window_inner(native_window, target_parent, true, state, config)
-}
-
-/// Manages a window whose wait for a title ran out, placing it normally
-/// unless its current title matches an auto-stack rule.
-pub fn manage_held_window(
-  native_window: NativeWindow,
-  state: &mut WmState,
-  config: &mut UserConfig,
-) -> anyhow::Result<()> {
-  manage_window_inner(native_window, None, false, state, config)
-}
-
-fn manage_window_inner(
-  native_window: NativeWindow,
-  target_parent: Option<Container>,
-  may_wait: bool,
-  state: &mut WmState,
-  config: &mut UserConfig,
-) -> anyhow::Result<()> {
-  let held_by = state.auto_stack.held_by(native_window.id());
-
   let Some(mut native_properties) =
-    check_is_manageable(&native_window, held_by, config).unwrap_or(None)
+    check_is_manageable(&native_window, config).unwrap_or(None)
   else {
-    if let Some((native, held_by)) =
-      state.auto_stack.release(native_window.id())
-    {
-      show_held_window(&native, held_by);
-    }
-
     return Ok(());
   };
 
   // Windows already open at startup are given a workspace to go to.
   let is_new = target_parent.is_none();
 
-  let auto_stacking = auto_stacking(
-    &native_window,
-    &native_properties,
-    may_wait && is_new,
-    state,
-    config,
-  );
-
-  if matches!(auto_stacking, AutoStacking::Hold) {
-    hold_window(&native_window, state, config);
-    return Ok(());
-  }
-
-  let auto_stack_rule = auto_stacking.rule().cloned();
-
-  let was_hidden_outright = state
-    .auto_stack
-    .release(native_window.id())
-    .is_some_and(|(_, held_by)| held_by == HeldBy::Hiding);
+  let auto_stack_rule =
+    auto_stack_rule(&native_window, &native_properties, state, config);
 
   // Cloak as early as possible to minimise the visible flash before the
   // window is repositioned and animated. Non-tiling windows are uncloaked
@@ -104,7 +55,7 @@ fn manage_window_inner(
   //
   // Held by a guard so that every early return between here and a
   // successful hand-off undoes the cloak. See `CloakGuard`.
-  let cloak_guard = CloakGuard::cloak(&native_window, was_hidden_outright);
+  let cloak_guard = CloakGuard::cloak(&native_window);
 
   native_properties.measure_min_width(&native_window);
 
@@ -156,13 +107,7 @@ fn manage_window_inner(
     }
   };
 
-  // `platform_sync` shows it where it goes. Until then a hide event of
-  // its own hiding, which can arrive late, must not unmanage it.
-  if was_hidden_outright {
-    window.set_display_state(DisplayState::Showing);
-  }
-
-  if let AutoStacking::Join(rule) = &auto_stacking {
+  if let Some(rule) = &auto_stack_rule {
     on_auto_stacked(&window, rule, is_new, state);
   }
 
@@ -181,8 +126,14 @@ fn manage_window_inner(
   }
 
   // Window might be detached if `ignore` command has been invoked.
-  let updated_window =
-    run_manage_rules(window.clone(), &auto_stacking, state, config)?;
+  let is_stacked = auto_stack_rule.is_some();
+  let updated_window = run_window_rules_except(
+    window.clone(),
+    &WindowRuleEvent::Manage,
+    |command| is_stacked && is_placement_command(command),
+    state,
+    config,
+  )?;
 
   if let Some(window) = updated_window {
     queue_managed_window_sync(
@@ -207,49 +158,6 @@ fn manage_window_inner(
   // uncloaks it so that it displays normally without GlazeWM managing it.
 
   Ok(())
-}
-
-/// Runs the manage rules of a new `window`, returning it if it's still
-/// attached afterwards.
-///
-/// A stacked window keeps the placement its stack gives it, so commands
-/// that would move it or change its state are skipped. A window that
-/// joined its stack untitled keeps them, to run if it leaves the stack
-/// again.
-fn run_manage_rules(
-  window: WindowContainer,
-  auto_stacking: &AutoStacking,
-  state: &mut WmState,
-  config: &mut UserConfig,
-) -> anyhow::Result<Option<WindowContainer>> {
-  let provisional_join = match auto_stacking {
-    AutoStacking::JoinUntitled(rule) => {
-      Some(provisional_join(&window, rule, config))
-    }
-    _ => None,
-  };
-
-  let is_stacked = auto_stacking.rule().is_some();
-  let updated_window = run_window_rules_except(
-    window,
-    &WindowRuleEvent::Manage,
-    |command| is_stacked && is_placement_command(command),
-    state,
-    config,
-  )?;
-
-  if let (Some(join), Some(window)) = (provisional_join, &updated_window) {
-    info!(
-      "Stacking untitled window into stack '{}' until it has a title: \
-       {window}",
-      join.stack_name
-    );
-    state
-      .auto_stack
-      .join_provisionally(window.native().id(), join);
-  }
-
-  Ok(updated_window)
 }
 
 /// Emits the managed event and queues the redraw and focus updates for a
@@ -360,111 +268,32 @@ fn auto_stack_placement(
   })
 }
 
-/// How a window being managed takes part in auto-stacking.
-enum AutoStacking {
-  /// Joins the rule's stack.
-  Join(AutoStackRuleConfig),
-
-  /// Joins the rule's stack before it has a title, and leaves it again if
-  /// the title it gets doesn't match.
-  JoinUntitled(AutoStackRuleConfig),
-
-  /// Held back, cloaked, until it has a title.
-  Hold,
-
-  /// Placed normally.
-  None,
-}
-
-impl AutoStacking {
-  /// Rule whose stack the window joins.
-  fn rule(&self) -> Option<&AutoStackRuleConfig> {
-    match self {
-      Self::Join(rule) | Self::JoinUntitled(rule) => Some(rule),
-      Self::Hold | Self::None => None,
-    }
-  }
-}
-
-/// How `native_window` takes part in auto-stacking, logging why a
-/// matching window doesn't. `may_wait` lets a window whose title could
-/// still match wait for it.
-fn auto_stacking(
+/// The `stack.auto_stack` rule whose stack `native_window` joins, logging
+/// why a matching window doesn't.
+fn auto_stack_rule(
   native_window: &NativeWindow,
   properties: &NativeWindowProperties,
-  may_wait: bool,
   state: &WmState,
   config: &UserConfig,
-) -> AutoStacking {
+) -> Option<AutoStackRuleConfig> {
   if state.auto_stack.is_settled(native_window.id()) {
-    return AutoStacking::None;
+    return None;
   }
 
   let traits = WindowTraits::of(native_window, properties);
 
   match decide(&config.value.stack.auto_stack, properties, traits) {
-    AutoStackDecision::Join(rule) => AutoStacking::Join(rule.clone()),
-    AutoStackDecision::Wait(rule) if may_wait => {
-      if joins_untitled_now(rule, native_window, properties, state) {
-        AutoStacking::JoinUntitled(rule.clone())
-      } else {
-        AutoStacking::Hold
-      }
-    }
+    AutoStackDecision::Join(rule) => Some(rule.clone()),
     AutoStackDecision::Blocked(reason) => {
       info!(
         "Not auto-stacking window {:?} ({}) because {reason}.",
         native_window.id(),
         properties.process_name
       );
-      AutoStacking::None
+      None
     }
-    AutoStackDecision::Wait(_) | AutoStackDecision::Skip => {
-      AutoStacking::None
-    }
+    AutoStackDecision::Skip => None,
   }
-}
-
-/// Record of `window` joining `rule`'s stack before it has a title, with
-/// the commands of its manage rules that keeping it there skips.
-fn provisional_join(
-  window: &WindowContainer,
-  rule: &AutoStackRuleConfig,
-  config: &UserConfig,
-) -> ProvisionalJoin {
-  let skipped_commands = config
-    .pending_window_rules(window, &WindowRuleEvent::Manage)
-    .into_iter()
-    .flat_map(|rule| rule.commands)
-    .filter(is_placement_command)
-    .collect();
-
-  ProvisionalJoin {
-    stack_name: rule.name.clone(),
-    skipped_commands,
-  }
-}
-
-/// Whether an untitled window waiting on `rule` is big enough on its
-/// monitor to join the rule's stack before it has a title.
-fn joins_untitled_now(
-  rule: &AutoStackRuleConfig,
-  native_window: &NativeWindow,
-  properties: &NativeWindowProperties,
-  state: &WmState,
-) -> bool {
-  let Some(monitor) = state.nearest_monitor(native_window) else {
-    return false;
-  };
-
-  let monitor = monitor.native_properties();
-
-  joins_untitled(
-    rule,
-    &properties.frame,
-    &monitor.working_area,
-    monitor.scale_factor,
-  )
 }
 
 /// Window state a new window is created in regardless of its native
@@ -514,56 +343,6 @@ fn is_popup_of_stacked_app(
         && window.native_properties().process_name
           == properties.process_name
     })
-}
-
-/// Holds `native_window` back, off screen, until it gets a title.
-///
-/// Cloaked, or hidden outright if the shell can't cloak it: left on
-/// screen, it showed where its app put it while held, and moved into its
-/// stack once it got its title.
-fn hold_window(
-  native_window: &NativeWindow,
-  state: &mut WmState,
-  config: &UserConfig,
-) {
-  use wm_platform::WS_VISIBLE;
-
-  let held_by = state
-    .auto_stack
-    .held_by(native_window.id())
-    .unwrap_or_else(|| {
-      info!(
-        "Holding untitled window back for auto-stacking: {:?}",
-        native_window.id()
-      );
-
-      if native_window.cloak_if_viewed().unwrap_or(false) {
-        HeldBy::Cloak
-      } else {
-        HeldBy::Hiding
-      }
-    });
-
-  // Also once its app shows it again, as it can a window hidden outright.
-  if held_by == HeldBy::Hiding
-    && native_window.has_window_style(WS_VISIBLE)
-  {
-    let _ = native_window.hide();
-  }
-
-  let timeout = std::time::Duration::from_millis(
-    config.value.stack.auto_stack_title_timeout_ms,
-  );
-
-  state.auto_stack.hold(native_window, timeout, held_by);
-}
-
-/// Puts a window that was held back and won't be managed back on screen.
-pub fn show_held_window(native_window: &NativeWindow, held_by: HeldBy) {
-  let _ = match held_by {
-    HeldBy::Cloak => native_window.set_cloaked(false),
-    HeldBy::Hiding => native_window.show(),
-  };
 }
 
 /// Records that `window` joined its stack by `rule`. A window that just
@@ -746,21 +525,15 @@ struct CloakGuard {
   /// The cloaked window, taken once the cloak becomes someone else's
   /// responsibility.
   window: Option<NativeWindow>,
-
-  /// Whether the window was hidden outright while held, and is shown
-  /// again too on drop.
-  was_hidden: bool,
 }
 
 impl CloakGuard {
-  /// Cloaks `window` and returns a guard that uncloaks it on drop, and
-  /// shows it if it `was_hidden` outright.
-  fn cloak(window: &NativeWindow, was_hidden: bool) -> Self {
+  /// Cloaks `window` and returns a guard that uncloaks it on drop.
+  fn cloak(window: &NativeWindow) -> Self {
     let _ = window.set_cloaked(true);
 
     Self {
       window: Some(window.clone()),
-      was_hidden,
     }
   }
 
@@ -781,9 +554,6 @@ impl Drop for CloakGuard {
       );
 
       let _ = window.set_cloaked(false);
-      if self.was_hidden {
-        let _ = window.show();
-      }
     }
   }
 }
@@ -797,21 +567,9 @@ impl Drop for CloakGuard {
 /// properties were retrieved successfully.
 fn check_is_manageable(
   native_window: &NativeWindow,
-  held_by: Option<HeldBy>,
   config: &UserConfig,
 ) -> anyhow::Result<Option<NativeWindowProperties>> {
-  // A held window is kept off screen by the WM itself, which `is_visible`
-  // would report as hidden.
-  let is_visible = match held_by {
-    None => native_window.is_visible(),
-    Some(HeldBy::Cloak) => {
-      use wm_platform::WS_VISIBLE;
-      native_window.has_window_style(WS_VISIBLE)
-    }
-    Some(HeldBy::Hiding) => true,
-  };
-
-  if !is_visible {
+  if !native_window.is_visible() {
     return Ok(None);
   }
 
@@ -1070,7 +828,6 @@ mod tests {
       allow_owned: false,
       send_keys_on_join: Vec::new(),
       duplicates: DuplicateTabs::Keep,
-      join_untitled: None,
     }
   }
 

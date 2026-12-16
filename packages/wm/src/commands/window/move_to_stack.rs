@@ -2,8 +2,7 @@ use anyhow::Context;
 use tracing::info;
 
 use super::{
-  join_stack, new_stack, on_auto_stacked, run_window_commands,
-  toggle_stack, wrap_window_in_stack,
+  join_stack, new_stack, on_auto_stacked, wrap_window_in_stack,
 };
 use crate::{
   auto_stack::{decide, AutoStackDecision, WindowTraits},
@@ -63,9 +62,6 @@ pub fn move_to_stack(
 /// window joins at most once, so one taken out of its stack stays out.
 /// `is_new` is false for a config reload, which leaves out the rule's
 /// actions for new windows (see `on_auto_stacked`).
-///
-/// A window that joined a stack before it had a title stays there if its
-/// title matches the stack's rule, and leaves it otherwise.
 pub fn auto_stack_managed_window(
   window: WindowContainer,
   is_new: bool,
@@ -86,12 +82,9 @@ pub fn auto_stack_managed_window(
       AutoStackDecision::Join(rule) => rule,
       AutoStackDecision::Blocked(reason) => {
         info!("Not auto-stacking window because {reason}: {window}");
-        return leave_provisional_stack(&window, state, config);
+        return Ok(());
       }
-      AutoStackDecision::Skip => {
-        return leave_provisional_stack(&window, state, config);
-      }
-      AutoStackDecision::Wait(_) => return Ok(()),
+      AutoStackDecision::Skip => return Ok(()),
     };
 
   let rule = rule.clone();
@@ -116,39 +109,6 @@ pub fn auto_stack_managed_window(
   Ok(())
 }
 
-/// Takes a window that joined its stack before it had a title back out,
-/// now that the title it got doesn't match, and runs the commands of its
-/// window rules that were skipped to keep it in the stack.
-fn leave_provisional_stack(
-  window: &WindowContainer,
-  state: &mut WmState,
-  config: &mut UserConfig,
-) -> anyhow::Result<()> {
-  let native = window.native().clone();
-
-  let Some(join) = state.auto_stack.take_provisional(native.id()) else {
-    return Ok(());
-  };
-
-  if !is_in_named_stack(window, &join.stack_name) {
-    return Ok(());
-  }
-
-  info!(
-    "Taking window out of stack '{}', as its title doesn't match: \
-     {window}",
-    join.stack_name
-  );
-
-  toggle_stack(window, state, config)?;
-
-  if let Some(window) = state.window_from_native(&native) {
-    run_window_commands(window, &join.skipped_commands, state, config)?;
-  }
-
-  Ok(())
-}
-
 /// Whether `window` is a tab of the stack named `name`.
 fn is_in_named_stack(window: &WindowContainer, name: &str) -> bool {
   window
@@ -157,13 +117,9 @@ fn is_in_named_stack(window: &WindowContainer, name: &str) -> bool {
     .is_some_and(|stack_name| stack_name == name)
 }
 
-/// Whether `window` was put in its current stack by an auto-stack rule,
-/// including one it joined before it had a title.
+/// Whether `window` was put in its current stack by an auto-stack rule.
 pub fn is_auto_stacked(window: &WindowContainer, state: &WmState) -> bool {
-  let id = window.native().id();
-
-  (state.auto_stack.is_settled(id)
-    || state.auto_stack.provisional(id).is_some())
+  state.auto_stack.is_settled(window.native().id())
     && window
       .parent()
       .is_some_and(|parent| parent.as_stack().is_some())
@@ -172,13 +128,12 @@ pub fn is_auto_stacked(window: &WindowContainer, state: &WmState) -> bool {
 #[cfg(test)]
 mod tests {
   use wm_common::{
-    AutoStackRuleConfig, DuplicateTabs, JoinUntitledConfig, MatchType,
-    ParsedConfig, StackConfig, WindowMatchConfig,
+    AutoStackRuleConfig, DuplicateTabs, MatchType, ParsedConfig,
+    StackConfig, WindowMatchConfig,
   };
 
   use super::auto_stack_managed_window;
   use crate::{
-    auto_stack::ProvisionalJoin,
     models::{Monitor, StackContainer, TilingWindow, Workspace},
     traits::{CommonGetters, WindowGetters},
     user_config::UserConfig,
@@ -204,7 +159,6 @@ mod tests {
           allow_owned: true,
           send_keys_on_join: Vec::new(),
           duplicates: DuplicateTabs::Keep,
-          join_untitled: Some(JoinUntitledConfig::default()),
         }],
         ..StackConfig::default()
       },
@@ -212,92 +166,71 @@ mod tests {
     })
   }
 
-  /// A "details" stack with a window and another that joined it untitled
-  /// and since got `title`.
+  /// A "details" stack with a window titled `tab_title`, next to a window
+  /// titled `other_title`.
   fn setup(
-    title: &str,
+    tab_title: &str,
+    other_title: &str,
   ) -> (
     std::mem::ManuallyDrop<WmState>,
+    Workspace,
     StackContainer,
     TilingWindow,
+    TilingWindow,
   ) {
-    let first = TilingWindow::mock()
+    let tab = TilingWindow::mock()
       .process_name("MyApp".to_string())
-      .title("Details for 1".to_string())
+      .title(tab_title.to_string())
       .call();
-    let joined = TilingWindow::mock()
+    let other = TilingWindow::mock()
       .process_name("MyApp".to_string())
-      .title(title.to_string())
+      .title(other_title.to_string())
       .call();
     let stack = StackContainer::mock()
       .name("details".to_string())
-      .tiling_containers(vec![first.into(), joined.clone().into()])
+      .tiling_containers(vec![tab.clone().into()])
       .call();
     let workspace = Workspace::mock()
-      .tiling_containers(vec![stack.clone().into()])
+      .tiling_containers(vec![stack.clone().into(), other.clone().into()])
       .call();
-    let monitor = Monitor::mock().workspaces(vec![workspace]).call();
+    let monitor =
+      Monitor::mock().workspaces(vec![workspace.clone()]).call();
 
     // Never dropped, which would restore its mock windows via Win32 calls.
-    let mut state =
-      std::mem::ManuallyDrop::new(WmState::mock(vec![monitor]));
-    state.auto_stack.join_provisionally(
-      joined.native().id(),
-      ProvisionalJoin {
-        stack_name: "details".to_string(),
-        skipped_commands: Vec::new(),
-      },
-    );
+    let state = std::mem::ManuallyDrop::new(WmState::mock(vec![monitor]));
 
-    (state, stack, joined)
+    (state, workspace, stack, tab, other)
   }
 
   #[test]
-  fn untitled_tab_stays_once_its_title_matches() {
-    let (mut state, stack, joined) = setup("Details for 2");
+  fn a_tab_whose_title_matches_its_stack_settles_there() {
+    let (mut state, _, stack, tab, _) = setup("Details for 1", "");
 
     auto_stack_managed_window(
-      joined.clone().into(),
+      tab.clone().into(),
       true,
       &mut state,
       &mut config(),
     )
     .unwrap();
 
-    assert_eq!(joined.parent().unwrap().id(), stack.id());
-    assert!(state.auto_stack.is_settled(joined.native().id()));
-    assert!(state.auto_stack.provisional(joined.native().id()).is_none());
+    assert_eq!(tab.parent().unwrap().id(), stack.id());
+    assert!(state.auto_stack.is_settled(tab.native().id()));
   }
 
   #[test]
-  fn untitled_tab_leaves_if_its_title_does_not_match() {
-    let (mut state, stack, joined) = setup("MyApp");
+  fn a_window_still_untitled_stays_where_it_is() {
+    let (mut state, workspace, _, _, other) = setup("Details for 1", "");
 
     auto_stack_managed_window(
-      joined.clone().into(),
+      other.clone().into(),
       true,
       &mut state,
       &mut config(),
     )
     .unwrap();
 
-    assert_ne!(joined.parent().unwrap().id(), stack.id());
-    assert!(state.auto_stack.provisional(joined.native().id()).is_none());
-  }
-
-  #[test]
-  fn untitled_tab_stays_while_untitled() {
-    let (mut state, stack, joined) = setup("");
-
-    auto_stack_managed_window(
-      joined.clone().into(),
-      true,
-      &mut state,
-      &mut config(),
-    )
-    .unwrap();
-
-    assert_eq!(joined.parent().unwrap().id(), stack.id());
-    assert!(state.auto_stack.provisional(joined.native().id()).is_some());
+    assert_eq!(other.parent().unwrap().id(), workspace.id());
+    assert!(!state.auto_stack.is_settled(other.native().id()));
   }
 }
