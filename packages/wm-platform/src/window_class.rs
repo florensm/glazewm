@@ -327,6 +327,45 @@ pub(crate) fn is_owned_by(window: HWND, owner: HWND) -> bool {
   })
 }
 
+/// Whether `window` is directly behind `insert_after` in the z-order, past
+/// the windows it owns: Windows keeps those right above their owner (an
+/// app's hidden IME window, its open dialogs), so a window placed behind
+/// `insert_after` never has it directly above it while it owns any.
+pub(crate) fn is_directly_behind(
+  window: HWND,
+  insert_after: HWND,
+) -> bool {
+  // SAFETY: A stale handle just makes `GetWindow` return `HWND(0)`.
+  directly_behind_past_owned(
+    window.0,
+    insert_after.0,
+    |hwnd| unsafe { GetWindow(HWND(hwnd), GW_HWNDPREV).0 },
+    |hwnd| unsafe { GetWindow(HWND(hwnd), GW_OWNER).0 },
+  )
+}
+
+/// Whether the first window above `window` per `prev_of` that `window`
+/// doesn't own per `owner_of` is `insert_after`, 0 meaning none.
+fn directly_behind_past_owned(
+  window: isize,
+  insert_after: isize,
+  prev_of: impl Fn(isize) -> isize,
+  owner_of: impl Fn(isize) -> isize,
+) -> bool {
+  let mut above = window;
+  for _ in 0..MAX_INSERT_AFTER_WALK {
+    above = prev_of(above);
+    if above == insert_after {
+      return above != 0;
+    }
+    if above == 0 || !owner_chain_contains(above, window, &owner_of) {
+      return false;
+    }
+  }
+
+  false
+}
+
 /// Whether `target` is among `window`'s owners as `owner_of` gives them,
 /// 0 meaning no owner.
 fn owner_chain_contains(
@@ -697,5 +736,30 @@ mod tests {
   #[test]
   fn an_owner_cycle_ends() {
     assert!(!owner_chain_contains(5, 7, owner_of));
+  }
+
+  /// A z-order, top first: 10, then 3 and 2 (owned by 1), then 1, then 11.
+  fn prev_of(hwnd: isize) -> isize {
+    match hwnd {
+      3 => 10,
+      2 => 3,
+      1 => 2,
+      11 => 1,
+      _ => 0,
+    }
+  }
+
+  #[test]
+  fn a_window_is_behind_past_the_windows_it_owns() {
+    assert!(directly_behind_past_owned(1, 10, prev_of, owner_of));
+    assert!(directly_behind_past_owned(11, 1, prev_of, owner_of));
+  }
+
+  #[test]
+  fn other_windows_in_between_count() {
+    // 1 isn't owned by 11, nor 10 by 2.
+    assert!(!directly_behind_past_owned(11, 10, prev_of, owner_of));
+    assert!(!directly_behind_past_owned(2, 11, prev_of, owner_of));
+    assert!(!directly_behind_past_owned(10, 0, prev_of, owner_of));
   }
 }

@@ -50,7 +50,7 @@ use windows::{
         ShowWindowAsync, WindowFromPoint, FLASHWINFO, FLASHW_STOP,
         GA_PARENT, GA_ROOT, GUITHREADINFO, GUI_INMENUMODE, GUI_INMOVESIZE,
         GUI_POPUPMENUMODE, GUI_SYSTEMMENUMODE, GWL_EXSTYLE, GWL_STYLE,
-        GW_HWNDPREV, GW_OWNER, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST,
+        GW_OWNER, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST,
         LAYERED_WINDOW_ATTRIBUTES_FLAGS, LWA_ALPHA, LWA_COLORKEY,
         MINMAXINFO, SET_WINDOW_POS_FLAGS, SMTO_ABORTIFHUNG, SMTO_BLOCK,
         SM_CXMAXIMIZED, SM_CXMAXTRACK, SM_CXMINTRACK, SM_CXSCREEN,
@@ -944,11 +944,8 @@ impl NativeWindow {
       !is_topmost
     } else if z_order_hwnd.0 > 0 {
       // Already positioned directly below the requested insert-after
-      // window.
-      // SAFETY: A stale `handle` just makes `GetWindow` return `HWND(0)`,
-      // not UB.
-      let prev = unsafe { GetWindow(HWND(handle), GW_HWNDPREV) };
-      prev == z_order_hwnd
+      // window, past the windows it owns.
+      window_class::is_directly_behind(HWND(handle), z_order_hwnd)
     } else {
       false
     }
