@@ -104,7 +104,12 @@ pub fn auto_stack_managed_window(
   let end_ancestor = (!had_focus).then_some(&stack);
   set_focused_descendant(&window.clone().into(), end_ancestor);
 
-  state.pending_sync.queue_container_to_redraw(stack);
+  // Snapped in: an animation would fly it in from where it was while the
+  // tab it replaces is already hidden, leaving the stack's place empty.
+  state
+    .pending_sync
+    .mark_window_snap(window.id())
+    .queue_container_to_redraw(stack);
 
   Ok(())
 }
@@ -216,6 +221,23 @@ mod tests {
 
     assert_eq!(tab.parent().unwrap().id(), stack.id());
     assert!(state.auto_stack.is_settled(tab.native().id()));
+  }
+
+  #[test]
+  fn a_window_joining_its_stack_snaps_in() {
+    let (mut state, _, stack, _, other) =
+      setup("Details for 1", "Details for 2");
+
+    auto_stack_managed_window(
+      other.clone().into(),
+      true,
+      &mut state,
+      &mut config(),
+    )
+    .unwrap();
+
+    assert_eq!(other.parent().unwrap().id(), stack.id());
+    assert!(state.pending_sync.is_window_snap(&other.id()));
   }
 
   #[test]

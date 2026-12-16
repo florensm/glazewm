@@ -88,6 +88,11 @@ pub struct PendingSync {
   /// minimized.
   window_restores: HashSet<Uuid>,
 
+  /// Window IDs placed without animation this sync cycle, e.g. one
+  /// joining a stack, which lands as a tab switch shows its tab: at
+  /// once.
+  window_snaps: HashSet<Uuid>,
+
   /// Whether animations should be skipped for this sync cycle.
   ///
   /// Set on display setting changes: animating a relayout caused by a
@@ -129,6 +134,7 @@ impl PendingSync {
     self.window_state_changes.clear();
     self.wm_fullscreen_toggles.clear();
     self.window_restores.clear();
+    self.window_snaps.clear();
     self.animations_suppressed = false;
     self.making_way = None;
     self
@@ -279,6 +285,17 @@ impl PendingSync {
   /// Returns `true` if this window came back from minimized this cycle.
   pub fn is_window_restore(&self, id: &Uuid) -> bool {
     self.window_restores.contains(id)
+  }
+
+  /// Marks a window to be placed without animation this cycle.
+  pub fn mark_window_snap(&mut self, id: Uuid) -> &mut Self {
+    self.window_snaps.insert(id);
+    self
+  }
+
+  /// Returns `true` if this window is placed without animation this cycle.
+  pub fn is_window_snap(&self, id: &Uuid) -> bool {
+    self.window_snaps.contains(id)
   }
 
   /// Registers a window as an incoming workspace-switch target.

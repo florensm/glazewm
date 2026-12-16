@@ -1760,6 +1760,8 @@ fn redraw_containers(
       state.pending_sync.is_wm_fullscreen_toggle(&window.id());
     let is_window_restore =
       state.pending_sync.is_window_restore(&window.id());
+    let is_unanimated = suppress_animations
+      || state.pending_sync.is_window_snap(&window.id());
 
     let is_outgoing_switch = state
       .pending_sync
@@ -1857,7 +1859,7 @@ fn redraw_containers(
       && !is_fullscreen
       && !is_outgoing_switch
       && !is_frozen_by_ws_animation
-      && !suppress_animations
+      && !is_unanimated
     {
       if is_window_restore
         && config.value.animations.window_minimize.enabled
@@ -1972,7 +1974,7 @@ fn redraw_containers(
       && (is_frozen_by_ws_animation
         || (is_visible
           && (!is_fullscreen || is_wm_fullscreen_toggle)
-          && !suppress_animations
+          && !is_unanimated
           && anim_enabled
           && (!is_floating || is_state_change)));
 
