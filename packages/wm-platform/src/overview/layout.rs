@@ -10,7 +10,7 @@ use std::time::Instant;
 
 use crate::{
   OverviewCurve, OverviewLayout, OverviewLayoutMode, OverviewRowSide,
-  OverviewStackDirection, OverviewWorkspaceRow,
+  OverviewStackDirection, OverviewStackNames, OverviewWorkspaceRow,
 };
 
 /// A rectangle with fractional coordinates.
@@ -175,6 +175,10 @@ struct DrawnSize {
 /// wide takes; wider layouts' cards may be drawn that much wider.
 const REFERENCE_CARD_WIDTH: f32 = 0.26;
 
+/// Part of the overview's width a grid's card is drawn at: two columns'
+/// worth. Cards shown smaller are only scaled down, which stays sharp.
+const GRID_CARD_WIDTH: f32 = 0.42;
+
 /// Most monitor widths of a strip the stack shows at full length; a
 /// strip wider still is shrunk to fit that, as its `CardView` does. Kept
 /// low as a card's picture is drawn as wide as its strip.
@@ -186,8 +190,11 @@ const STACK_MAX_WIDTHS: f32 = 4.0;
 /// DWM only scales the drawing: shown much larger, its text would blur.
 fn drawn_size(layout: OverviewLayoutMode) -> DrawnSize {
   // A list's cards show just the windows, as the workspace looks on
-  // screen; its name shows beside it.
-  let (part, chrome, max_widths, min_width, look) = if layout.is_list() {
+  // screen; its name shows beside it. A grid's cells are all alike, so a
+  // strip is letterboxed rather than widening its card.
+  let (part, chrome, max_widths, min_width, look) = if layout.is_grid() {
+    (GRID_CARD_WIDTH, 1.0, 1.0, 240.0, CardLook::Clean)
+  } else if layout.is_list() {
     (
       layout.layout.clamped_zoom(),
       1.1,
@@ -783,6 +790,187 @@ pub(crate) fn stack_shift(
       |(next, selected)| (along(next) - along(selected)).abs(),
     );
   scroll * distance
+}
+
+/// Where a grid shows each workspace's name: under its card, as there is
+/// no room beside it; `above` and `hidden` as they say.
+pub(crate) fn grid_name_place(
+  look: &OverviewLayout,
+) -> OverviewStackNames {
+  match look.workspace_names {
+    OverviewStackNames::Beside | OverviewStackNames::Below => {
+      OverviewStackNames::Below
+    }
+    names => names,
+  }
+}
+
+/// How a grid lays out its cards.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct GridShape {
+  pub columns: usize,
+  pub rows: usize,
+
+  /// Scale of its cards, at most 1.
+  pub scale: f32,
+}
+
+/// Room a grid's cards take, and a scene lifted off one: within the
+/// margins, above the search line.
+pub(crate) fn grid_room(
+  metrics: &CardMetrics,
+  look: &OverviewLayout,
+) -> RectF {
+  let margin = metrics.px(look.clamped_margin());
+  let floor = metrics.bottom_search_y() - metrics.px(16.0);
+  RectF::new(
+    margin,
+    margin,
+    (metrics.view.0 - 2.0 * margin).max(0.0),
+    (floor - margin).max(0.0),
+  )
+}
+
+/// Room a scene lifted off a grid's card spreads its windows over: the
+/// grid's, below the search box shown at the top while searching.
+pub(crate) fn grid_scene_room(
+  metrics: &CardMetrics,
+  look: &OverviewLayout,
+) -> RectF {
+  let room = grid_room(metrics, look);
+  let top = room
+    .y
+    .max(metrics.px(SPOTLIGHT_INSET + SEARCH_HEIGHT + 16.0));
+  RectF::new(room.x, top, room.w, (room.bottom() - top).max(0.0))
+}
+
+/// Height a grid's name takes beside each card, its gap included.
+fn grid_label(metrics: &CardMetrics, look: &OverviewLayout) -> f32 {
+  if grid_name_place(look) == OverviewStackNames::Hidden {
+    0.0
+  } else {
+    metrics.px(LABEL_GAP + LABEL_HEIGHT)
+  }
+}
+
+/// The grid `count` cards are laid out in: `look`'s columns, or else as
+/// many as show the cards largest, the fewest on a tie.
+#[allow(clippy::cast_precision_loss)]
+pub(crate) fn grid_shape(
+  metrics: &CardMetrics,
+  count: usize,
+  look: &OverviewLayout,
+) -> GridShape {
+  let count = count.max(1);
+  let room = grid_room(metrics, look);
+  let gap = metrics.px(look.clamped_workspace_gap());
+  let label = grid_label(metrics, look);
+
+  // Uncapped, so the pick still tells shapes apart that all fit at 1.
+  let fit = |columns: usize| {
+    let rows = count.div_ceil(columns);
+    let (across, down) = (columns as f32, rows as f32);
+    let width = (room.w - gap * (across - 1.0)) / (across * metrics.width);
+    let height =
+      (room.h - (gap + label) * down + gap) / (down * metrics.height);
+    width.min(height).max(0.01)
+  };
+  let columns = look.clamped_grid_columns().map_or_else(
+    || {
+      (1..=count)
+        .map(|columns| (columns, fit(columns)))
+        .fold(
+          (1, f32::MIN),
+          |best, next| {
+            if next.1 > best.1 {
+              next
+            } else {
+              best
+            }
+          },
+        )
+        .0
+    },
+    |columns| columns.min(count),
+  );
+
+  GridShape {
+    columns,
+    rows: count.div_ceil(columns),
+    scale: fit(columns).min(1.0),
+  }
+}
+
+/// Every card in a grid in the middle of the room above the search line,
+/// in reading order, a last row short of cards centered under the rest;
+/// the cards but the `selected` one at `look`'s neighbour scale and
+/// opacity within their cells.
+///
+/// With `is_lifted`, every card fades out where it is, leaving the room
+/// (`grid_scene_room`) to the scene lifted off the selected one. Returns
+/// the targets and the grid's shape.
+#[allow(clippy::cast_precision_loss)]
+pub(crate) fn grid(
+  metrics: &CardMetrics,
+  count: usize,
+  selected: usize,
+  is_lifted: bool,
+  look: &OverviewLayout,
+) -> (Targets, GridShape) {
+  let shape = grid_shape(metrics, count, look);
+  let room = grid_room(metrics, look);
+  let gap = metrics.px(look.clamped_workspace_gap());
+  let label = grid_label(metrics, look);
+  let (neighbour_scale, neighbour_opacity) = (
+    look.clamped_unselected_scale(),
+    look.clamped_unselected_opacity(),
+  );
+
+  let (card_width, card_height) =
+    (metrics.width * shape.scale, metrics.height * shape.scale);
+  let cell_height = card_height + label;
+  let grid_height =
+    cell_height * shape.rows as f32 + gap * (shape.rows as f32 - 1.0);
+  let top = room.y + (room.h - grid_height).max(0.0) / 2.0;
+  let row_width = |cards: usize| {
+    card_width * cards as f32 + gap * (cards as f32 - 1.0).max(0.0)
+  };
+  // The card's middle down its cell, its name taking the rest.
+  let card_middle = if grid_name_place(look) == OverviewStackNames::Above {
+    label + card_height / 2.0
+  } else {
+    card_height / 2.0
+  };
+
+  let cards = (0..count)
+    .map(|index| {
+      let (row, column) = (index / shape.columns, index % shape.columns);
+      let in_row = (count - row * shape.columns).min(shape.columns);
+      let left = room.x + (room.w - row_width(in_row)) / 2.0;
+      let cx =
+        left + (card_width + gap) * column as f32 + card_width / 2.0;
+      let cy = top + (cell_height + gap) * row as f32 + card_middle;
+
+      let (scale, opacity) = if index == selected {
+        (shape.scale, 1.0)
+      } else {
+        (shape.scale * neighbour_scale, neighbour_opacity)
+      };
+      Placement {
+        opacity: if is_lifted { 0.0 } else { opacity },
+        ..Placement::new(cx, cy, scale)
+      }
+    })
+    .collect();
+
+  (
+    Targets {
+      cards,
+      search_y: metrics.bottom_search_y(),
+      spotlight_y: metrics.px(SPOTLIGHT_INSET),
+    },
+    shape,
+  )
 }
 
 /// How a workspace's screen space maps onto its card at scale 1.
@@ -1479,14 +1667,14 @@ mod tests {
 
   use super::{
     activities, cascade_reach, cascaded, chrome_opacity, cover_crop,
-    ease_out_back, ease_out_cubic, stack, stack_shift, Camera, CardLook,
-    CardMetrics, CardSlot, CardView, Mark, Placement, RectF, SceneChrome,
-    Spring, Targets, Tile, Zoom, LABEL_GAP, LABEL_HEIGHT,
-    STACK_MAX_WIDTHS,
+    ease_out_back, ease_out_cubic, grid, grid_name_place, grid_room,
+    grid_shape, stack, stack_shift, Camera, CardLook, CardMetrics,
+    CardSlot, CardView, Mark, Placement, RectF, SceneChrome, Spring,
+    Targets, Tile, Zoom, LABEL_GAP, LABEL_HEIGHT, STACK_MAX_WIDTHS,
   };
   use crate::{
     OverviewCurve, OverviewLayout, OverviewLayoutMode, OverviewRowSide,
-    OverviewWorkspaceRow, OverviewWorkspaces,
+    OverviewStackNames, OverviewWorkspaceRow, OverviewWorkspaces,
   };
 
   /// Cards drawn for the stack.
@@ -2539,6 +2727,112 @@ mod tests {
       ..CardSlot::new(&card)
     };
     (slot, card)
+  }
+
+  /// A grid layout of `columns` columns, 0 for as many as fit best.
+  fn grid_look(columns: u32) -> OverviewLayout {
+    OverviewLayout {
+      workspaces: OverviewWorkspaces::Grid,
+      grid_columns: columns,
+      ..OverviewLayout::stack()
+    }
+  }
+
+  fn grid_metrics() -> CardMetrics {
+    let mut layout = OverviewLayoutMode::stack();
+    layout.layout = grid_look(0);
+    metrics_for(layout)
+  }
+
+  #[test]
+  fn a_grid_picks_the_columns_that_show_its_cards_largest() {
+    let metrics = grid_metrics();
+    for count in 1..=12 {
+      let shape = grid_shape(&metrics, count, &grid_look(0));
+      assert!(shape.columns * shape.rows >= count, "{count}: {shape:?}");
+      for columns in 1..=count {
+        #[allow(clippy::cast_possible_truncation)]
+        let other =
+          grid_shape(&metrics, count, &grid_look(columns as u32));
+        assert!(other.scale <= shape.scale + 1e-4, "{count}: {columns}");
+      }
+    }
+
+    // Ten workspaces on a wide screen: four across, three down.
+    let shape = grid_shape(&metrics, 10, &grid_look(0));
+    assert_eq!((shape.columns, shape.rows), (4, 3));
+  }
+
+  #[test]
+  fn a_grid_takes_its_columns_from_the_config_up_to_its_cards() {
+    let metrics = grid_metrics();
+    let shape = grid_shape(&metrics, 10, &grid_look(5));
+    assert_eq!((shape.columns, shape.rows), (5, 2));
+    let shape = grid_shape(&metrics, 3, &grid_look(5));
+    assert_eq!((shape.columns, shape.rows), (3, 1));
+  }
+
+  #[test]
+  fn a_grid_lays_its_cards_out_in_reading_order_within_the_room() {
+    let metrics = grid_metrics();
+    let look = grid_look(3);
+    let (targets, shape) = grid(&metrics, 7, 0, false, &look);
+    let rects = targets
+      .cards
+      .iter()
+      .map(|card| card.rect(&metrics))
+      .collect::<Vec<_>>();
+    let room = grid_room(&metrics, &look);
+
+    assert_eq!((shape.columns, shape.rows), (3, 3));
+    for (index, rect) in rects.iter().enumerate() {
+      assert!(
+        rect.x >= room.x - 0.01 && rect.right() <= room.right() + 0.01
+      );
+      assert!(
+        rect.y >= room.y - 0.01 && rect.bottom() <= room.bottom() + 0.01
+      );
+      for other in &rects[index + 1..] {
+        assert!(rect
+          .intersect(other)
+          .is_none_or(|both| both.w * both.h < 0.01));
+      }
+    }
+    // Along a row left to right, then down a row.
+    assert!(rects[1].x > rects[0].x);
+    assert_close(rects[1].y, rects[0].y);
+    assert!(rects[3].y > rects[0].bottom());
+    assert_close(rects[3].x, rects[0].x);
+    // The short last row's one card sits in the middle.
+    assert_close(rects[6].center().0, rects[1].center().0);
+  }
+
+  #[test]
+  fn a_lifted_grid_fades_every_card_out_where_it_is() {
+    let metrics = grid_metrics();
+    let look = grid_look(0);
+    let (resting, _) = grid(&metrics, 4, 1, false, &look);
+    let (lifted, _) = grid(&metrics, 4, 1, true, &look);
+
+    for (resting, lifted) in resting.cards.iter().zip(&lifted.cards) {
+      assert_close(lifted.opacity, 0.0);
+      assert_close(lifted.cx, resting.cx);
+      assert_close(lifted.cy, resting.cy);
+    }
+  }
+
+  #[test]
+  fn a_grid_puts_names_under_its_cards_unless_asked_otherwise() {
+    let mut look = grid_look(0);
+    for (names, place) in [
+      (OverviewStackNames::Beside, OverviewStackNames::Below),
+      (OverviewStackNames::Below, OverviewStackNames::Below),
+      (OverviewStackNames::Above, OverviewStackNames::Above),
+      (OverviewStackNames::Hidden, OverviewStackNames::Hidden),
+    ] {
+      look.workspace_names = names;
+      assert_eq!(grid_name_place(&look), place);
+    }
   }
 
   #[test]

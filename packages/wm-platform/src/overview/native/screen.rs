@@ -41,9 +41,9 @@ use crate::{
     },
     effects::{lean_toward, Entrance},
     layout::{
-      activities, cascade_reach, cascaded, chrome_opacity, stack,
-      stack_shift, Camera, CardMetrics, CardView, Placement, RectF,
-      SceneChrome, Spring, Zoom, SEARCH_HEIGHT,
+      activities, cascade_reach, cascaded, chrome_opacity, grid,
+      grid_scene_room, stack, stack_shift, Camera, CardMetrics, CardView,
+      Placement, RectF, SceneChrome, Spring, Zoom, SEARCH_HEIGHT,
     },
     scene::SceneWindow,
     settings::{SettingsLayout, SETTINGS_MARGIN},
@@ -207,6 +207,7 @@ impl Screen {
       scroll: 0.0,
       scrolled_at: None,
       nav: Vec::new(),
+      grid_columns: None,
       zoom: None,
       frame_time: FrameTime::new(Instant::now()),
       is_dirty: false,
@@ -923,7 +924,19 @@ impl Screen {
     let slots = self.slots();
     let selected = self.focus.selected;
 
-    let targets = if self.focus.layout.is_list() {
+    self.grid_columns = None;
+    let targets = if self.focus.layout.is_grid() {
+      let layout = self.focus.layout;
+      let (targets, shape) = grid(
+        &self.metrics,
+        slots.len(),
+        selected,
+        layout.has_scene(),
+        &layout.layout,
+      );
+      self.grid_columns = Some(shape.columns);
+      targets
+    } else if self.focus.layout.is_list() {
       // A pan is the selected workspace's own: a newly selected one
       // starts out on what its monitor shows.
       let pan = self
@@ -1203,6 +1216,7 @@ impl Screen {
   /// stepping a workspace a notch.
   pub(super) fn scrolls_smoothly(&self) -> bool {
     self.focus.layout.is_list()
+      && !self.focus.layout.is_grid()
       && self.zoom.is_none()
       && self.frame.is_some()
   }
@@ -1251,7 +1265,11 @@ impl Screen {
   pub(super) fn pan_by(&mut self, distance: f32) {
     let is_still = self.zoom.is_some() || self.frame.is_none();
     let layout = self.focus.layout;
-    if !layout.is_list() || layout.has_scene() || is_still {
+    if !layout.is_list()
+      || layout.is_grid()
+      || layout.has_scene()
+      || is_still
+    {
       return;
     }
 
@@ -1880,9 +1898,16 @@ impl Screen {
 
   /// Where the scene lifted off card `index` spreads its windows: over
   /// the card's windows where it settles, short of the screen's margins
-  /// that a strip reaches past.
+  /// that a strip reaches past; in a grid, over the whole grid, as its
+  /// cards fade out.
   fn lifted_area(&self, index: usize) -> Option<RectF> {
     let card = self.cards.get(index)?;
+    if self.focus.layout.is_grid() {
+      return Some(grid_scene_room(
+        &self.metrics,
+        &self.focus.layout.layout,
+      ));
+    }
     let placement =
       Placement::new(card.cx.target, card.cy.target, card.scale.target);
     let tiles = placement.map(&card.metrics, &card.metrics.tile_area());
@@ -2151,10 +2176,14 @@ impl Screen {
 
   /// Where the framed backdrop's panel shows now: where the workspace
   /// zoomed out of or into shows its monitor, else the shown one (in the
-  /// activities, the large one; in the stack, the selected card).
+  /// activities, the large one; in the stack, the selected card; in a
+  /// grid lifting its windows off it, the room they spread over).
   fn backdrop_panel(&self, camera: &Camera) -> Option<RectF> {
+    let is_grid_lifted =
+      self.focus.layout.is_grid() && self.lifted_card().is_some();
     let rect = match self.zoom {
       Some((zoom, _)) => self.zoom_rect(zoom.card),
+      None if is_grid_lifted => Some(self.scene_area),
       None if !self.focus.layout.is_list() => self
         .overlays
         .as_ref()
@@ -2475,7 +2504,8 @@ impl Screen {
     let lifted = self.lifted_card();
     if lifted.is_some() {
       let scene = self.hit_scene(x, y, &self.scene_area);
-      if scene.workspace.is_some() {
+      // A grid's cards fade out under its scene.
+      if scene.workspace.is_some() || self.focus.layout.is_grid() {
         return scene;
       }
     }

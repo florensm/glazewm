@@ -62,6 +62,11 @@ Where a layout puts the workspaces.
   the others.
 - `vertical`, `horizontal`: every workspace the same size, top to bottom or side by side, the
   selected one in the middle. The wheel scrolls through them.
+- `grid`: every workspace the same size in a grid in the middle of the screen, as laid out. The
+  arrows go along its rows and up and down them; the wheel steps through them in order. Typing
+  a search lifts the selected workspace's windows into the whole grid's room, the other
+  workspaces fading out, so the matches show as [`search_style`](#search) has them (`shelf`
+  too); clearing the query puts them back.
 
 ### Windows
 
@@ -69,7 +74,8 @@ How a layout shows the selected workspace's windows.
 
 - `spread` (default): side by side at one scale, every stack tab and minimized window included,
   to find one. In a `vertical` or `horizontal` list, the selected workspace's windows lift off
-  its card and spread over it; the other cards stay pictures.
+  its card and spread over it; the other cards stay pictures. In a `grid`, they spread over the
+  whole grid's room, as a search spreads them.
 - `normal`: as laid out on screen, so a window dropped there lands where it will.
 
 ### General settings
@@ -100,11 +106,13 @@ overview:
 
 ### Workspaces in a list
 
+These go for a `grid` too, but for `zoom`.
+
 - `zoom`: how large the selected workspace shows, as a part of the screen's width, `0.2` to
   `0.9`. Default: `0.5`.
 - `workspace_gap`: space between workspaces, `0` to `200`. Default: `28`.
 - `workspace_names`: where each workspace's name goes: `beside` (default; above it in a
-  `horizontal` list), `above`, `below` or `hidden`.
+  `horizontal` list, below it in a `grid`), `above`, `below` or `hidden`.
 - `unselected_opacity`: opacity of the workspaces but the selected one, `0.2` to `1`. Default:
   `1`.
 - `unselected_scale`: their size against the selected one, `0.7` to `1`. Default: `1`.
@@ -121,6 +129,25 @@ overview:
       unselected_opacity: 0.8
       unselected_scale: 0.9
       open_style: "cascade"
+```
+
+### Workspaces in a grid
+
+- `grid_columns`: columns of the grid, `1` to `12`, never more than there are workspaces.
+  Default: `0`, as many as show the workspaces largest on the screen.
+
+The grid takes the room within `margin` above the search line, its cards at most the size they
+are drawn at (a little under half the screen's width), so a few workspaces don't blow up.
+
+```yaml
+overview:
+  layouts:
+    grid:
+      workspaces: "grid"
+      windows: "normal"
+      grid_columns: 5
+      workspace_gap: 16
+      search_style: "shelf"
 ```
 
 ### Spread windows

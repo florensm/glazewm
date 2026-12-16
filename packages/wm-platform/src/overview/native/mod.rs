@@ -908,6 +908,10 @@ struct Screen {
   /// last, for the arrows to go between them.
   nav: Vec<(isize, RectF)>,
 
+  /// Columns of its grid of workspaces, for the arrows to go up and down
+  /// them; `None` outside a grid.
+  grid_columns: Option<usize>,
+
   /// The zoom out on open or into a card on close, and when it started,
   /// while it runs.
   zoom: Option<(Zoom, Instant)>,
@@ -1375,6 +1379,7 @@ impl Overview {
   fn after_layout(&mut self) {
     if let Some(screen) = self.screens.get(self.interaction.active) {
       self.interaction.nav.clone_from(&screen.nav);
+      self.interaction.grid_columns = screen.grid_columns;
     }
 
     self.sync_ghost();

@@ -12,8 +12,8 @@ Its layout, look and motion are set in [`overview.yaml`](config/Overview.md).
 ## Layouts
 
 You make your own layouts in [`overview.layouts`](config/Overview.md#layouts), each from two
-choices: where the workspaces go (small previews along an edge, hidden, or a `vertical` or
-`horizontal` list of them all at one size) and how the selected one's windows show (`spread` out
+choices: where the workspaces go (small previews along an edge, hidden, a `vertical` or
+`horizontal` list of them all at one size, or a `grid` of them in the middle) and how the selected one's windows show (`spread` out
 to find one, or `normal`, as laid out; in a list, spread windows lift off the selected workspace and
 spread over it). Without any, there is one, `expose`. Three to start from, named as the rest of
 these docs call them:
@@ -23,6 +23,7 @@ these docs call them:
 | `expose` (default) | `top`, `spread` | The shown workspace's windows gathered in the middle, every stack tab and minimized window included, under a row of workspace miniatures. |
 | `activities` | `top`, `normal` | The shown workspace large, as laid out, under the row of miniatures. |
 | `stack` | `vertical`, `normal` | Every workspace at the same size, top to bottom, the selected one in the middle. |
+| `grid` (write your own) | `grid`, `normal` | Every workspace at the same size in a grid in the middle; arrows go along and up and down it. |
 
 `Tab` goes through your layouts while it's open. `toggle-overview --layout <name>` opens on a given
 layout; while open, it switches to it, or closes the overview if it already shows it.
@@ -114,7 +115,9 @@ back to the window focused at open; what your keybindings did to windows stays.
 Type to search window titles and process names, on every monitor. By default the matches spread
 out alone, laid-out windows too; `search_style` can instead fade the rest where they are, with a
 list of the matches near the top, best first, or shelve them along the bottom. In a list of
-workspaces, the list of matches shows and the other windows fade.
+workspaces, the list of matches shows and the other windows fade. In a grid, typing lifts the
+selected workspace's windows into the whole grid, the other workspaces fading out, and the
+matches show as `search_style` has them; clearing the search puts the grid back.
 
 - Arrows, `tab` / `shift+tab` and `alt+h/j/k/l` step through the matches, showing each one, on
   whatever workspace or monitor it is.

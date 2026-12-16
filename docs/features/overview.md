@@ -38,8 +38,8 @@ docs](../config/Overview.md#layouts)), each made of two choices:
 
 - `workspaces`: along an edge (`top`, `bottom`, `left`, `right`) as a
   row of miniatures beside a large *scene* of the selected workspace,
-  `hidden` (the scene alone), or a `vertical` or `horizontal` *list* of
-  every workspace at one zoom.
+  `hidden` (the scene alone), a `vertical` or `horizontal` *list* of
+  every workspace at one zoom, or a `grid` of them (a list too, below).
 - `windows`: `spread` out in the scene (the exposé) or `normal`, as laid
   out. In a list, spread windows lift off the selected card into a scene
   over it (below); `normal` ones stay on their card.
@@ -64,6 +64,22 @@ changes over as `miniature` does whatever `animation.switch` says
 scene shows them. Its scenes are registered over its cards
 (`pacing::registrations`); the one registered with its card on open
 registers again once the cards are, rising over them.
+
+A grid is a list laid out by `layout::grid` instead of `stack`: every
+card at one scale (`grid_shape`, the columns that show them largest
+unless `grid_columns` fixes them), in reading order, a short last row
+centered. Its cards are drawn at `GRID_CARD_WIDTH` and only ever scaled
+down, and are as wide as a monitor's, a strip letterboxed. It neither
+pans nor scrolls smoothly: the wheel steps. The screen reports its
+columns to the interaction (`grid_columns`, as it does `nav`), whose
+arrows then go along a row, without wrapping, and up and down it
+(`Interaction::arrow_target`). While searching, the interaction shows
+it as its spread self (`OverviewLayoutMode::shown`), so a search lifts
+the selected card's windows into a scene as `Tab` to a spread list
+would: its scene spreads over the grid's room below the search box
+(`grid_scene_room`, as its `lifted_area`) as every card fades out in
+place, and the shelf and the other search styles work as on any scene.
+Clearing the query changes back the same way.
 
 In code a layout is an `OverviewLayout`; the overview shows one as an
 `OverviewLayoutMode` (its index among the layouts, for `Tab`, and its

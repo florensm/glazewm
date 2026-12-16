@@ -467,6 +467,11 @@ pub(crate) struct Interaction {
   /// them where they are on screen.
   pub nav: Vec<(isize, RectF)>,
 
+  /// Columns of the grid of workspaces the screen with the keyboard laid
+  /// out, for the arrows to go up and down it; `None` until laid out, or
+  /// outside a grid.
+  pub grid_columns: Option<usize>,
+
   /// Every layout, which `Tab` goes through.
   pub layouts: Vec<OverviewNamedLayout>,
 
@@ -600,6 +605,7 @@ impl Interaction {
       drag_threshold,
       digit_workspaces: Vec::new(),
       nav: Vec::new(),
+      grid_columns: None,
       layouts: Vec::new(),
       opener: None,
       shows_hints: false,
@@ -842,12 +848,12 @@ impl Interaction {
         return None;
       }
       self.opener = None;
-      let picks = ExposeKeys::of(self.layout).release_picks
+      let picks = ExposeKeys::of(self.shown_layout()).release_picks
         && at != self.selection();
       return if picks { self.enter(workspaces) } else { None };
     }
 
-    let keys = ExposeKeys::of(self.layout);
+    let keys = ExposeKeys::of(self.shown_layout());
     match modifier {
       Modifier::Alt => self.shows_hints = is_down && keys.hints,
       Modifier::Ctrl => self.is_peeking = is_down && keys.peek,
@@ -862,7 +868,7 @@ impl Interaction {
     &self,
     workspaces: &[OverviewWorkspace],
   ) -> Vec<(isize, char)> {
-    if !self.shows_hints || !self.layout.has_scene() {
+    if !self.shows_hints || !self.shown_layout().has_scene() {
       return Vec::new();
     }
     let is_match =
@@ -881,7 +887,7 @@ impl Interaction {
 
   /// Window the scene enlarges while `Ctrl` is held.
   pub fn peeked(&self) -> Option<isize> {
-    let is_on = self.is_peeking && self.layout.has_scene();
+    let is_on = self.is_peeking && self.shown_layout().has_scene();
     self
       .selected_window
       .filter(|_| is_on && self.mode == Mode::Windows)
@@ -1268,6 +1274,12 @@ impl Interaction {
     !self.query.is_empty()
   }
 
+  /// The layout as the screens show it now: a grid's lifts the selected
+  /// workspace's windows into a scene while searching.
+  pub fn shown_layout(&self) -> OverviewLayoutMode {
+    self.layout.shown(self.is_searching())
+  }
+
   /// Types `text` into the search, which goes to its best match.
   fn type_text(&mut self, text: char, workspaces: &[OverviewWorkspace]) {
     self.query.push(text);
@@ -1460,6 +1472,22 @@ impl Interaction {
     self.monitor_of(card)
   }
 
+  /// Moves along the workspaces of the screen with the keyboard as an
+  /// arrow `toward` does.
+  fn step_toward(
+    &mut self,
+    toward: Toward,
+    geometry: Geometry,
+    workspaces: &[OverviewWorkspace],
+  ) {
+    if let Some(index) = self
+      .arrow_target(toward, geometry)
+      .filter(|index| *index < workspaces.len())
+    {
+      self.select(index);
+    }
+  }
+
   /// Moves along the workspaces of the screen with the keyboard.
   fn step(&mut self, delta: isize, workspaces: &[OverviewWorkspace]) {
     let cards = self.active_cards();
@@ -1534,7 +1562,39 @@ impl Interaction {
   }
 
   fn geometry(&self) -> Geometry {
-    geometry(self.layout)
+    geometry(self.shown_layout(), self.grid_columns)
+  }
+
+  /// Workspace of the screen with the keyboard an arrow `toward` goes to
+  /// from the selected one, along its workspaces, if there is one that
+  /// way: in a grid, the next one in its row, or the one above or below,
+  /// the last one for a short last row.
+  fn arrow_target(
+    &self,
+    toward: Toward,
+    geometry: Geometry,
+  ) -> Option<usize> {
+    let cards = self.active_cards();
+    let selected = self.selected();
+    let Some(columns) = geometry.columns else {
+      return geometry
+        .step(toward)
+        .and_then(|delta| selected.checked_add_signed(delta))
+        .filter(|index| cards.contains(index));
+    };
+
+    let count = cards.len();
+    let local = selected.checked_sub(cards.start)?;
+    let (row, column) = (local / columns, local % columns);
+    let target = match toward {
+      Toward::Left => local.checked_sub(1).filter(|_| column > 0),
+      Toward::Right => Some(local + 1)
+        .filter(|next| column + 1 < columns && *next < count),
+      Toward::Up => local.checked_sub(columns),
+      Toward::Down => (row + 1 < count.div_ceil(columns))
+        .then(|| (local + columns).min(count - 1)),
+    };
+    target.map(|local| cards.start + local)
   }
 
   /// Moves the cursor to what lies `toward` on screen: a window, a
@@ -1546,8 +1606,8 @@ impl Interaction {
 
     if self.mode == Mode::Windows {
       self.move_window_cursor(toward, workspaces);
-    } else if let Some(delta) = geometry.step(toward) {
-      self.step(delta, workspaces);
+    } else if geometry.step(toward).is_some() {
+      self.step_toward(toward, geometry, workspaces);
     } else if self.mode == Mode::Spaces && geometry.enters(toward) {
       self.enter_windows(workspaces);
     }
@@ -1597,11 +1657,10 @@ impl Interaction {
       self.selected_window = Some(hwnd);
     } else if geometry.windows == Windows::Apart(toward.opposite()) {
       self.mode = Mode::Spaces;
-    } else if let Some(delta) = geometry
-      .step(toward)
-      .filter(|_| geometry.windows == Windows::OnCard)
+    } else if geometry.windows == Windows::OnCard
+      && geometry.step(toward).is_some()
     {
-      self.step(delta, workspaces);
+      self.step_toward(toward, geometry, workspaces);
     }
   }
 
@@ -1997,7 +2056,7 @@ impl Interaction {
     let is_active = screen == self.active;
 
     ScreenFocus {
-      layout: self.layout,
+      layout: self.shown_layout(),
       is_active,
       mode: if is_active { self.mode } else { Mode::Spaces },
       selected: local(cursor.shown).unwrap_or(0),
@@ -2165,7 +2224,7 @@ impl Interaction {
   ) -> SearchField {
     let current = self.match_position();
     let lists =
-      self.is_searching() && !self.layout.shows_matches_in_scene();
+      self.is_searching() && !self.shown_layout().shows_matches_in_scene();
     let first =
       current.map_or(0, |index| (index + 1).saturating_sub(MAX_RESULTS));
     let results = self
@@ -2203,9 +2262,13 @@ impl Interaction {
   /// by.
   pub fn shortcuts(&self) -> Vec<ShortcutGroup> {
     let geometry = self.geometry();
-    let workspace_arrows = joined_labels(
-      [geometry.forward.opposite(), geometry.forward].map(Command::Move),
-    );
+    let workspace_arrows = if geometry.columns.is_some() {
+      joined_labels(Toward::ALL.map(Command::Move))
+    } else {
+      joined_labels(
+        [geometry.forward.opposite(), geometry.forward].map(Command::Move),
+      )
+    };
     let window_arrows = joined_labels(Toward::ALL.map(Command::Move));
     // The arrows into the windows too.
     let look_inside = joined_labels(
@@ -2475,6 +2538,10 @@ struct Geometry {
 
   /// Where the selected workspace's windows show.
   windows: Windows,
+
+  /// Columns its workspaces wrap at, in a grid: every arrow goes along
+  /// them, up and down by a row.
+  columns: Option<usize>,
 }
 
 /// Where a layout shows the selected workspace's windows, for the arrows
@@ -2494,6 +2561,15 @@ impl Geometry {
   /// How many workspaces on an arrow `toward` goes, if it runs along
   /// them.
   fn step(self, toward: Toward) -> Option<isize> {
+    if let Some(columns) = self.columns {
+      let row = isize::try_from(columns).unwrap_or(isize::MAX);
+      return Some(match toward {
+        Toward::Left => -1,
+        Toward::Right => 1,
+        Toward::Up => -row,
+        Toward::Down => row,
+      });
+    }
     if toward == self.forward {
       Some(1)
     } else if toward == self.forward.opposite() {
@@ -2513,10 +2589,21 @@ impl Geometry {
   }
 }
 
-/// How the arrows go in `layout`: along its row of previews or its list,
-/// and from the row into the windows.
-fn geometry(layout: OverviewLayoutMode) -> Geometry {
+/// How the arrows go in `layout`: along its row of previews, its list or
+/// its grid of `grid_columns` (one row until laid out), and from the row
+/// into the windows.
+fn geometry(
+  layout: OverviewLayoutMode,
+  grid_columns: Option<usize>,
+) -> Geometry {
   let workspaces = layout.layout.workspaces;
+  if layout.is_grid() {
+    return Geometry {
+      forward: Toward::Right,
+      windows: Windows::OnCard,
+      columns: Some(grid_columns.unwrap_or(usize::MAX).max(1)),
+    };
+  }
   if workspaces.is_list() {
     let forward = match workspaces.direction() {
       OverviewStackDirection::Vertical => Toward::Down,
@@ -2525,6 +2612,7 @@ fn geometry(layout: OverviewLayoutMode) -> Geometry {
     return Geometry {
       forward,
       windows: Windows::OnCard,
+      columns: None,
     };
   }
   let side = workspaces.side();
@@ -2537,6 +2625,7 @@ fn geometry(layout: OverviewLayoutMode) -> Geometry {
   Geometry {
     forward,
     windows: Windows::Apart(windows),
+    columns: None,
   }
 }
 
@@ -3591,6 +3680,62 @@ mod tests {
     // Off the first workspace's, there is nowhere to go.
     assert_eq!(press(&[Key::Space, Key::Up]), (0, Mode::Windows));
     assert_eq!(state.take_nudge(), Some(Toward::Up));
+  }
+
+  /// A grid layout, laid out by its screen in `columns` columns.
+  fn grid(
+    workspaces: &[OverviewWorkspace],
+    columns: usize,
+  ) -> Interaction {
+    let mut layout = OverviewLayoutMode::stack();
+    layout.layout.workspaces = OverviewWorkspaces::Grid;
+    let mut state = single(workspaces, layout);
+    state.grid_columns = Some(columns);
+    state
+  }
+
+  #[test]
+  fn arrows_go_up_down_and_along_rows_of_a_grid() {
+    // Seven workspaces in three columns: a short last row of one.
+    let workspaces = (1..=7)
+      .map(|index| card(&index.to_string()))
+      .collect::<Vec<_>>();
+    let mut state = grid(&workspaces, 3);
+    let mut press = |key: Key| {
+      state.key(key, &workspaces);
+      (state.selected(), state.take_nudge())
+    };
+
+    assert_eq!(press(Key::Right), (1, None));
+    assert_eq!(press(Key::Down), (4, None));
+    // Down into the short last row lands on its one workspace.
+    assert_eq!(press(Key::Right), (5, None));
+    assert_eq!(press(Key::Down), (6, None));
+    assert_eq!(press(Key::Up), (3, None));
+    // Rows don't wrap: off a row's end it bumps.
+    assert_eq!(press(Key::Left), (3, Some(Toward::Left)));
+    assert_eq!(press(Key::Up), (0, None));
+    assert_eq!(press(Key::Up), (0, Some(Toward::Up)));
+  }
+
+  #[test]
+  fn a_grid_lifts_its_windows_into_a_scene_while_searching() {
+    let workspaces = workspaces();
+    let mut state = grid(&workspaces, 3);
+    assert!(!state.focus(0, &workspaces).layout.has_scene());
+    // Laid out on their cards, the matches are listed.
+    assert!(!state.shown_layout().shows_matches_in_scene());
+
+    for key in typed("edit") {
+      state.key(key, &workspaces);
+    }
+    let shown = state.focus(0, &workspaces).layout;
+    assert!(shown.has_scene() && shown.is_grid());
+    assert!(shown.shows_matches_in_scene());
+    assert_eq!(state.layout.layout.windows, OverviewWindows::Normal);
+
+    state.key(Key::Escape, &workspaces);
+    assert!(!state.focus(0, &workspaces).layout.has_scene());
   }
 
   #[test]
