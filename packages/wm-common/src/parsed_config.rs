@@ -115,6 +115,13 @@ pub struct StackConfig {
   /// tabs, in order.
   pub tab_title_overrides: Vec<TabTitleOverride>,
 
+  /// Rules that put matching windows into a named stack as they open.
+  pub auto_stack: Vec<AutoStackRuleConfig>,
+
+  /// How long a window that could still match an `auto_stack` rule is
+  /// held back while its title is empty, before it is placed normally.
+  pub auto_stack_title_timeout_ms: u64,
+
   /// Whether a new tiling window opened while a stacked window has focus
   /// joins that stack. Otherwise it is tiled next to the stack.
   pub new_windows_join_focused_stack: bool,
@@ -150,6 +157,8 @@ impl Default for StackConfig {
       show_tab_numbers: false,
       tab_close_button: TabCloseButton::Hover,
       tab_title_overrides: Vec::new(),
+      auto_stack: Vec::new(),
+      auto_stack_title_timeout_ms: 1500,
       new_windows_join_focused_stack: false,
       new_tab_position: NewTabPosition::End,
       float_owned_popups: true,
@@ -182,6 +191,83 @@ pub struct TabTitleOverride {
   /// Replacement text; `$1` etc. refer to capture groups.
   #[serde(default)]
   pub replace: String,
+}
+
+/// A rule that puts matching windows into a named stack when they open.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all(serialize = "camelCase"))]
+pub struct AutoStackRuleConfig {
+  /// Name of the stack. One stack exists per name, across all workspaces.
+  pub name: String,
+
+  /// Windows matching any of these join the stack.
+  #[serde(rename = "match")]
+  pub match_window: Vec<WindowMatchConfig>,
+
+  /// Windows matching any of these never join the stack.
+  #[serde(default)]
+  pub exclude: Vec<WindowMatchConfig>,
+
+  /// Workspace to create the stack on when it doesn't exist yet. Defaults
+  /// to the workspace the window would otherwise open on.
+  #[serde(default)]
+  pub workspace: Option<String>,
+
+  /// Whether windows that have an owner window may join. Owned windows
+  /// are usually dialogs, so they are skipped by default.
+  #[serde(default)]
+  pub allow_owned: bool,
+
+  /// Key combinations (e.g. `ctrl+p`) pressed in a window once, after it
+  /// opens and joins the stack.
+  #[serde(
+    default,
+    deserialize_with = "deserialize_bindings",
+    serialize_with = "serialize_bindings"
+  )]
+  pub send_keys_on_join: Vec<Keybinding>,
+
+  /// What happens to tabs with the same title as a window joining the
+  /// stack.
+  #[serde(default)]
+  pub duplicates: DuplicateTabs,
+
+  /// Lets a new window that matches apart from its still empty title join
+  /// the stack right away, rather than wait for its title. It leaves the
+  /// stack again if the title it gets doesn't match.
+  #[serde(default)]
+  pub join_untitled: Option<JoinUntitledConfig>,
+}
+
+/// Size an untitled window needs to join its stack before it has a title.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(default, rename_all(serialize = "camelCase"))]
+pub struct JoinUntitledConfig {
+  pub min_width: LengthValue,
+  pub min_height: LengthValue,
+}
+
+impl Default for JoinUntitledConfig {
+  fn default() -> Self {
+    Self {
+      min_width: LengthValue::from_px(0),
+      min_height: LengthValue::from_px(0),
+    }
+  }
+}
+
+/// What happens to tabs with the same title as a window joining a stack.
+#[derive(
+  Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum DuplicateTabs {
+  /// Both are kept.
+  #[default]
+  Keep,
+
+  /// The older windows are closed.
+  CloseOlder,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

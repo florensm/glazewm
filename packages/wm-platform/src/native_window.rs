@@ -234,6 +234,15 @@ impl NativeWindow {
     self.inner.is_cloaked_by_owner()
   }
 
+  /// Presses `keys` together (e.g. `ctrl+p`) in the window, if it is the
+  /// foreground window.
+  ///
+  /// Returns `false` without sending anything if it isn't, since key
+  /// presses always go to the foreground window.
+  pub fn press_keys(&self, keys: &[crate::Key]) -> crate::Result<bool> {
+    self.inner.press_keys(keys)
+  }
+
   /// Whether the window's parent is the desktop, rather than another
   /// window it was embedded into (e.g. via `SetParent`).
   #[must_use]

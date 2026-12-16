@@ -439,6 +439,9 @@ fn drop_onto_tab_bar(
       config,
     )?;
 
+    // A window taken in like this is never auto-stacked elsewhere.
+    state.auto_stack.mark_settled(joined.native().id());
+
     if is_dragged {
       set_focused_descendant(&joined.into(), None);
     }

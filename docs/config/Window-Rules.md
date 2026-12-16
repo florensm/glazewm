@@ -110,7 +110,7 @@ Commands that are mostly useful in rules:
 | `set-floating [--centered] [--width <length>] [--height <length>]` | Start floating, optionally centered at a size. |
 | `set-fullscreen`, `set-minimized`, `set-tiling` | Start in that state. |
 | `move --workspace <name>` | Open on a workspace, e.g. `move --workspace special`. |
-| `move-to-stack --name <name>` | Join a named stack, made if it doesn't exist yet. |
+| `move-to-stack --name <name>` | Join a named stack (or see [auto-stacking](Stacks.md#auto-stack)). |
 | `set-transparency --opacity <opacity>` | See-through, e.g. `90%`. |
 | `set-title-bar-visibility <shown\|hidden>` | Show or hide the title bar. |
 | `set-urgency` | Flag the window as asking for attention. |

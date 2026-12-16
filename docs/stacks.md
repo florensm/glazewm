@@ -37,8 +37,29 @@ leaves it.
 - Directional focus enters a stack through its shown tab.
 - Closing a tab never changes the stack's size.
 - An unnamed stack goes away when one window is left. A named stack stays until it's empty, so
-  windows can still be moved into it with `move-to-stack --name`.
+  windows that open later can still join it.
 - A window floated out of a tiling stack goes back in with `toggle-floating`.
+
+## Auto-stacking
+
+Put windows into a named stack as they open:
+
+```yaml
+stack:
+  auto_stack:
+    - name: "browsers"
+      match:
+        - window_process: { regex: "firefox|chrome|msedge" }
+```
+
+- There is one stack per name, across all workspaces. A matching window joins it wherever it
+  opens, as its shown tab. It only takes focus if you opened it yourself.
+- Dialogs, tool windows and owned windows never join (`allow_owned` lets owned ones in).
+- A window you take out of its stack is never pulled back in.
+- Window rules that would move a stacked window or change its state are skipped.
+- A window that matches but isn't stacked is logged with the reason.
+
+All options: [auto stack](config/Stacks.md#auto-stack).
 
 ## Staying usable while a popup is open
 

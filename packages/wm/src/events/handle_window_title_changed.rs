@@ -3,7 +3,10 @@ use wm_common::WindowRuleEvent;
 use wm_platform::NativeWindow;
 
 use crate::{
-  commands::window::run_window_rules,
+  commands::window::{
+    auto_stack_managed_window, is_auto_stacked, is_placement_command,
+    manage_window, run_window_rules_except,
+  },
   traits::{CommonGetters, WindowGetters},
   user_config::UserConfig,
   wm_state::WmState,
@@ -15,6 +18,12 @@ pub fn handle_window_title_changed(
   config: &mut UserConfig,
 ) -> anyhow::Result<()> {
   let Some(window) = state.window_from_native(native_window) else {
+    // A window held back for auto-stacking can be placed once it has a
+    // title.
+    if state.auto_stack.is_held(native_window.id()) {
+      manage_window(native_window.clone(), None, state, config)?;
+    }
+
     return Ok(());
   };
 
@@ -35,7 +44,24 @@ pub fn handle_window_title_changed(
     state.pending_sync.queue_container_to_redraw(window.clone());
   }
 
-  run_window_rules(window, &WindowRuleEvent::TitleChange, state, config)?;
+  auto_stack_managed_window(window.clone(), true, state, config)?;
+
+  // The window may have been replaced while joining its stack.
+  let Some(window) = state.window_from_native(native_window) else {
+    return Ok(());
+  };
+
+  // Run window rules for title change events. Windows placed by an
+  // auto-stack rule keep their placement.
+  let is_auto_stacked = is_auto_stacked(&window, state);
+
+  run_window_rules_except(
+    window,
+    &WindowRuleEvent::TitleChange,
+    |command| is_auto_stacked && is_placement_command(command),
+    state,
+    config,
+  )?;
 
   Ok(())
 }

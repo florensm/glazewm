@@ -132,6 +132,52 @@ A popup opened by a window in a hidden tab (e.g. a save prompt) shows
 that tab along with it: Windows hides a window's popups together with
 the window, so the popup would otherwise stay invisible.
 
+## Auto-stacking
+
+`stack.auto_stack` puts matching windows into a named stack as they open. Options:
+[auto stack](../config/Stacks.md#auto-stack).
+
+- There is one stack per name across all workspaces and monitors. A
+  matching window joins it wherever it opens.
+- A matching window is attached straight into the stack, with no tiling
+  step in between, and becomes its active tab. It only takes focus if the
+  OS made it the foreground window, i.e. you opened it yourself.
+- Some apps (often WPF) show a window before giving it a title. A window
+  with an empty title whose process and class match a rule is held back,
+  hidden, until it gets a title or `auto_stack_title_timeout_ms` passes.
+  It is then stacked or placed normally. One the shell can't cloak (e.g.
+  a window another window owns) is hidden outright meanwhile.
+- With `join_untitled`, such a window instead joins the stack right away
+  if it's at least `min_width` by `min_height`, and smaller ones are held
+  back as above. Its `send_keys_on_join` and `duplicates` wait for its
+  title. If the title it gets doesn't match, it leaves the stack and is
+  placed as its window rules would have placed it.
+- A window that only gets a matching title after it was placed joins the
+  stack once. Reloading the config also applies the rules to windows that
+  are already open.
+- A window that matches but is never stacked (see below) is logged with
+  the reason, e.g. `Not auto-stacking window '...' because it has an owner
+  window`.
+- Dialogs (`#32770`, modal frames), tool windows and, unless
+  `allow_owned` is set, owned windows are never stacked.
+- Each window joins at most once: a window you take out of its stack is
+  never pulled back in.
+- Window rules that would move a stacked window or change its state
+  (`set-floating`, `move --workspace`, ...) are skipped when it is
+  auto-stacked.
+- `send_keys_on_join` and `duplicates` only apply to windows that open
+  while GlazeWM is running, never to windows stacked at startup or on a
+  config reload.
+- The `send_keys_on_join` keys are pressed about 250ms after the window
+  joins, and only while it is the foreground window, since key presses go
+  to whichever window is in front. If it doesn't get the foreground within
+  5 seconds, they are skipped and a log line says so.
+- `duplicates: "close_older"` closes the other tabs of the stack whose
+  process and title are exactly the same, as if their close button was
+  clicked. An app may still ask to save them first. With
+  `send_keys_on_join`, they are closed once the keys are pressed, since
+  closing them can take the foreground away from the new window.
+
 ## Staying usable while a popup is open
 
 Apps such as WPF apps disable all their windows while a blocking popup

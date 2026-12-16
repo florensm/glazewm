@@ -36,7 +36,7 @@ in the glossary at the top of `wm/src/animation/mod.rs`. Feature docs (full refe
   `hot_corner`, `settings` (the `F2` settings panel's settings, live changes and saving).
 - `config_files.rs`: reading and merging the config's files. `config_edit.rs`: writing settings
   back into them in place.
-- `tab_bars.rs`: stacks. `grab.rs`: grab and move. `flicker_log.rs`: the
+- `tab_bars.rs`, `auto_stack.rs`: stacks. `grab.rs`: grab and move. `flicker_log.rs`: the
   `GLAZEWM_FLICKER_LOG` diagnostics.
 
 `packages/wm-platform/src/` (every Windows API call):

@@ -64,7 +64,7 @@ pub fn stack_all(
 /// Takes apart every stack on `workspace`, tiling or floating.
 ///
 /// The windows of a floating stack are cascaded so that they don't hide
-/// each other.
+/// each other. Unstacked windows are never auto-stacked again.
 pub fn unstack_all(
   workspace: &Workspace,
   state: &mut WmState,
@@ -78,6 +78,8 @@ pub fn unstack_all(
     let windows = stack.windows();
 
     for (index, window) in windows.iter().enumerate() {
+      state.auto_stack.mark_settled(window.native().id());
+
       if !stack.is_tiling() {
         let placement = window.floating_placement();
         let offset = i32::try_from(index).unwrap_or(0) * 32;

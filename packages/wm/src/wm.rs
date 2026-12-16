@@ -37,13 +37,13 @@ use crate::{
     },
     monitor::focus_monitor,
     window::{
-      close_window, cycle_stack_focus, float_out_of_stack,
-      focus_stack_index, focus_urgent_window, ignore_window,
-      move_stack_tab, move_to_stack, move_window_in_direction,
-      move_window_to_workspace, resize_window, set_window_position,
-      set_window_size, set_window_urgency, stack_absorb_neighbor,
-      stack_all, toggle_stack, unstack_all, update_window_state,
-      WindowPositionTarget,
+      close_duplicate_tabs, close_window, cycle_stack_focus,
+      float_out_of_stack, focus_stack_index, focus_urgent_window,
+      ignore_window, manage_held_window, move_stack_tab, move_to_stack,
+      move_window_in_direction, move_window_to_workspace, resize_window,
+      set_window_position, set_window_size, set_window_urgency,
+      stack_absorb_neighbor, stack_all, toggle_stack, unstack_all,
+      update_window_state, WindowPositionTarget,
     },
     workspace::{
       focus_special_workspace, focus_workspace,
@@ -300,6 +300,31 @@ impl WindowManager {
     self
       .process_commands(&vec![command], Some(subject.id()), config)
       .map(|_| ())
+  }
+
+  /// Places the windows held back for auto-stacking whose wait for a
+  /// title ran out, and presses the `send_keys_on_join` keys that are due.
+  pub fn process_auto_stack_timeouts(
+    &mut self,
+    config: &mut UserConfig,
+  ) -> anyhow::Result<()> {
+    let state = &mut self.state;
+
+    for native_window in
+      state.auto_stack.expired(std::time::Instant::now())
+    {
+      manage_held_window(native_window, state, config)?;
+    }
+
+    send_due_keys(state);
+
+    if !state.is_paused && state.pending_sync.has_changes() {
+      platform_sync(state, config)?;
+    }
+
+    self.state.animation_manager.ensure_timer_running();
+
+    Ok(())
   }
 
   /// When [`process_closing_windows`](Self::process_closing_windows) is
@@ -1359,6 +1384,52 @@ fn is_off_cooldown(
   }
 
   true
+}
+
+/// Presses the next due `send_keys_on_join` key combination in windows
+/// that are in the foreground, retrying the others until they time out.
+/// Once a window is done, the duplicate tabs it replaces are closed.
+fn send_due_keys(state: &mut WmState) {
+  let now = std::time::Instant::now();
+
+  for mut pending in state.auto_stack.take_due_keys(now) {
+    let Some(window) = state.window_from_native(&pending.native) else {
+      close_duplicate_tabs(&pending.then_close);
+      continue;
+    };
+
+    let Some(keybinding) = pending.keys.first() else {
+      close_duplicate_tabs(&pending.then_close);
+      continue;
+    };
+
+    let result = window.native().press_keys(keybinding.keys());
+
+    match result {
+      Ok(true) => {
+        pending.keys.remove(0);
+
+        if pending.keys.is_empty() {
+          tracing::info!("Sent keys on join to window: {window}");
+          close_duplicate_tabs(&pending.then_close);
+        } else {
+          state.auto_stack.retry_keys(pending, now);
+        }
+      }
+      Ok(false) if pending.is_expired(now) => {
+        tracing::info!(
+          "Not sending keys on join to window, since it never got focus: \
+           {window}"
+        );
+        close_duplicate_tabs(&pending.then_close);
+      }
+      Ok(false) => state.auto_stack.retry_keys(pending, now),
+      Err(err) => {
+        tracing::warn!("Failed to send keys on join to {window}: {err}");
+        close_duplicate_tabs(&pending.then_close);
+      }
+    }
+  }
 }
 
 #[cfg(test)]

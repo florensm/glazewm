@@ -17,6 +17,18 @@ pub fn run_window_rules(
   state: &mut WmState,
   config: &mut UserConfig,
 ) -> anyhow::Result<Option<WindowContainer>> {
+  run_window_rules_except(window, event_type, |_| false, state, config)
+}
+
+/// Same as [`run_window_rules`], but skips the commands for which
+/// `is_skipped` returns `true`.
+pub fn run_window_rules_except(
+  window: WindowContainer,
+  event_type: &WindowRuleEvent,
+  is_skipped: impl Fn(&InvokeCommand) -> bool,
+  state: &mut WmState,
+  config: &mut UserConfig,
+) -> anyhow::Result<Option<WindowContainer>> {
   let pending_window_rules =
     config.pending_window_rules(&window, event_type);
 
@@ -25,15 +37,27 @@ pub fn run_window_rules(
   for rule in pending_window_rules {
     info!("Running window rule with commands: {:?}.", rule.commands);
 
-    subject_window = match run_window_commands(
-      subject_window,
-      &rule.commands,
-      state,
-      config,
-    )? {
-      Some(window) => window,
-      None => return Ok(None),
-    };
+    let commands = rule
+      .commands
+      .iter()
+      .filter(|command| {
+        let is_skipped = is_skipped(command);
+        if is_skipped {
+          info!(
+            "Skipping window rule command for stacked window: {command:?}."
+          );
+        }
+        !is_skipped
+      })
+      .cloned()
+      .collect::<Vec<_>>();
+
+    subject_window =
+      match run_window_commands(subject_window, &commands, state, config)?
+      {
+        Some(window) => window,
+        None => return Ok(None),
+      };
 
     // Add the window rule as done.
     if rule.run_once {

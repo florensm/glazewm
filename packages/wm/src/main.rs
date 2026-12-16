@@ -36,6 +36,7 @@ use crate::{
 };
 
 mod animation;
+mod auto_stack;
 mod closing_windows;
 mod commands;
 mod config_edit;
@@ -222,6 +223,7 @@ async fn start_wm(
       flicker_log.sample_if_due(&wm.state);
     }
 
+    let auto_stack_deadline = wm.state.auto_stack.next_deadline();
     let closing_check = wm.next_closing_check();
     let animation_watchdog =
       wm.state.animation_manager.watchdog_deadline();
@@ -294,6 +296,9 @@ async fn start_wm(
       Some(message) = ipc_server.message_rx.recv() => {
         handle_ipc_message(message, &mut ipc_server, &mut wm, &mut config);
         Ok(())
+      },
+      () = sleep_until(auto_stack_deadline) => {
+        wm.process_auto_stack_timeouts(&mut config)
       },
       () = sleep_until(closing_check) => {
         wm.process_closing_windows(&mut config)
@@ -478,7 +483,7 @@ const CATCH_UP_BUDGET: Duration = Duration::from_millis(4);
 ///
 /// Mouse, window and display handlers mutate layout state -- display
 /// states, workspace membership, floating placement, unmanagement -- and
-/// so does the closing-window timer, which manages windows.
+/// so do due auto-stack and closing-window timers, which manage windows.
 /// Resize and move animations were judged safe while
 /// `handle_window_moved_or_resized` bailed out early for any window
 /// holding a `ResizeSession` (the engine, since removed); not checked yet
@@ -554,6 +559,16 @@ fn catch_up_before_frame(
     }
 
     let now = Instant::now();
+
+    if wm
+      .state
+      .auto_stack
+      .next_deadline()
+      .is_some_and(|at| at <= now)
+    {
+      wm.process_auto_stack_timeouts(config)?;
+      continue;
+    }
 
     if wm.next_closing_check().is_some_and(|at| at <= now) {
       wm.process_closing_windows(config)?;
