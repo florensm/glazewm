@@ -32,7 +32,7 @@ use wm_platform::{
   perf::{self, Stage},
   CompanionCover, NativeBackdropOverlay, NativeBorderOverlay, Overlay,
   Rect, StyleBlend, SurrogateBatch, WindowZOrder, WorkspaceSurrogate,
-  HWND,
+  HWND, WS_VISIBLE,
 };
 
 use crate::{
@@ -347,10 +347,10 @@ pub(crate) fn keep_hidden_tabs_behind(state: &WmState) {
 /// hidden outright, as `reposition_window` does: one left on screen would
 /// be tried again on every call.
 ///
-/// A tab to hide outright (see [`hides_outright`]) left only cloaked, e.g.
-/// by a tab switch, is hidden outright on a hidden workspace too: there it
-/// stayed cloaked until the switch back uncloaked its owner, and the shell
-/// it, over the active tab for a frame.
+/// A tab to hide outright (see [`hides_outright`]) left only cloaked is
+/// hidden outright on a hidden workspace too: there it stayed cloaked
+/// until the switch back uncloaked its owner, and the shell it, over the
+/// active tab for a frame.
 pub(crate) fn recloak_owned_windows(state: &WmState) {
   let mut foreground = None;
 
@@ -370,9 +370,11 @@ pub(crate) fn recloak_owned_windows(state: &WmState) {
       continue;
     }
 
+    // `WS_VISIBLE` rather than `is_visible`, which takes a cloaked window
+    // as hidden: one only cloaked is still to hide outright.
     let native = window.native();
     if !native.has_owner_window()
-      || !native.is_visible()
+      || !native.has_window_style(WS_VISIBLE)
       || native.is_cloaked().unwrap_or(true) && !hides_outright(&window)
     {
       continue;
@@ -2876,7 +2878,9 @@ fn reposition_window(
       window.native().set_cloaked_or_hidden(false)?;
     } else if hides_outright(window) {
       // Cloaked first all the same, so it never shows at its new rect.
-      if window.native().is_visible() {
+      // `WS_VISIBLE` rather than `is_visible`, which takes it as hidden
+      // once cloaked, leaving it for its owner's uncloak to show.
+      if window.native().has_window_style(WS_VISIBLE) {
         window.native().hide()?;
       }
     } else if !is_cloaked_first {
