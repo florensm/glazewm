@@ -796,7 +796,8 @@ impl WindowPeek {
   ///
   /// `capped`, it samples no more than `target`'s size on either axis, for
   /// a window that may still be resizing there: a source larger than the
-  /// window is drawn as a transparent hole.
+  /// window is drawn as a transparent hole. `uniform`, it is scaled evenly
+  /// on both axes, cut at its frame where it reaches past it.
   ///
   /// Returns the cover drawn with.
   #[allow(clippy::too_many_arguments)]
@@ -806,6 +807,7 @@ impl WindowPeek {
     target: &Rect,
     rect: &Rect,
     capped: bool,
+    uniform: bool,
     cover: (f32, f32),
     clip: &Rect,
     opacity: u8,
@@ -819,6 +821,7 @@ impl WindowPeek {
       target,
       rect,
       capped,
+      uniform,
       cover,
       clip,
       self.border_inset,
@@ -1151,12 +1154,18 @@ fn scaled_frame(rest: &Rect, frame: &Rect, border_inset: RECT) -> Rect {
 /// reach across the frame. Only the part inside the frame is drawn, so
 /// neither more is sampled than asked nor anything left uncovered. At
 /// `target`, a window of its size is drawn 1:1 with a cover of 1.
+///
+/// `uniform`, both axes take the larger of the two scales (see
+/// [`evened`]), so the window keeps its proportions, cut at its frame's
+/// right and bottom edges. The cover returned is still per axis, which
+/// keeps the scale continuous as the window's content changes size.
 #[allow(clippy::too_many_arguments)]
 fn stretched_rects(
   actual: &Rect,
   target: &Rect,
   rect: &Rect,
   capped: bool,
+  uniform: bool,
   cover: (f32, f32),
   clip: &Rect,
   border_inset: RECT,
@@ -1178,6 +1187,11 @@ fn stretched_rects(
     covering(size.0, target.width(), drawn.width(), cover.0);
   let (cover_y, height) =
     covering(size.1, target.height(), drawn.height(), cover.1);
+  let (width, height) = if uniform {
+    evened(size, (width, height))
+  } else {
+    (width, height)
+  };
   let part = Rect::from_xy(drawn.x(), drawn.y(), width, height);
   let shown = drawn.intersection(clip).and_then(|visible| {
     let rects = placed_rects(&part, &visible, size, border_inset, origin)?;
@@ -1185,6 +1199,24 @@ fn stretched_rects(
   });
 
   (ScaledRects { drawn, shown }, (cover_x, cover_y))
+}
+
+/// The lengths `sampled` pixels of a window are drawn at to cover
+/// `lengths` on both axes with one scale: the larger of the two, so
+/// neither axis falls short.
+#[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+fn evened(sampled: (i32, i32), lengths: (i32, i32)) -> (i32, i32) {
+  if sampled.0 <= 0 || sampled.1 <= 0 {
+    return lengths;
+  }
+
+  let scale = (lengths.0 as f32 / sampled.0 as f32)
+    .max(lengths.1 as f32 / sampled.1 as f32);
+  let scaled = |sampled: i32, length: i32| {
+    ((sampled as f32 * scale).round() as i32).max(length)
+  };
+
+  (scaled(sampled.0, lengths.0), scaled(sampled.1, lengths.1))
 }
 
 /// The cover and length `sampled` pixels of a window are drawn with along
@@ -1336,11 +1368,23 @@ mod tests {
     capped: bool,
     cover: (f32, f32),
   ) -> (Rect, RECT, RECT, (f32, f32)) {
+    stretched_as(actual, target, rect, capped, false, cover)
+  }
+
+  fn stretched_as(
+    actual: &Rect,
+    target: &Rect,
+    rect: &Rect,
+    capped: bool,
+    uniform: bool,
+    cover: (f32, f32),
+  ) -> (Rect, RECT, RECT, (f32, f32)) {
     let (ScaledRects { drawn, shown }, cover) = stretched_rects(
       actual,
       target,
       rect,
       capped,
+      uniform,
       cover,
       &CLIP,
       INSET,
@@ -1428,6 +1472,33 @@ mod tests {
     assert_eq!(drawn, to_logical(&target, &INSET));
   }
 
+  /// Zoomed, a window yet to grow wider keeps its proportions: scaled by
+  /// its width on both axes, cut at its frame's bottom, never squashed.
+  #[test]
+  fn a_zoomed_window_keeps_its_proportions() {
+    let actual = Rect::from_ltrb(93, 100, 907, 707);
+    let target = Rect::from_ltrb(93, 100, 1307, 707);
+    let rect = Rect::from_ltrb(93, 100, 1307, 707);
+    let (drawn, src, dst, cover) =
+      stretched_as(&actual, &target, &rect, true, true, (1.0, 1.0));
+
+    // 800x600 drawn across 1200: 1.5 on both axes, 900 tall, cut at 600.
+    // Only the top 400 rows of the window reach into the frame.
+    assert_eq!(drawn, to_logical(&rect, &INSET));
+    assert_eq!(ltrb(src), (7, 0, 807, 400));
+    assert_eq!(ltrb(dst), (100, 100, 1300, 700));
+    assert_eq!(cover, (1.5, 1.0));
+  }
+
+  /// One scale for both axes, the larger, covering both lengths.
+  #[test]
+  fn evened_lengths_take_the_larger_scale() {
+    assert_eq!(evened((800, 600), (1200, 600)), (1200, 900));
+    assert_eq!(evened((800, 600), (800, 1200)), (1600, 1200));
+    assert_eq!(evened((800, 600), (800, 600)), (800, 600));
+    assert_eq!(evened((0, 600), (800, 600)), (800, 600));
+  }
+
   /// Cut at the clip, only the part of the frame inside it is drawn.
   #[test]
   fn a_stretched_window_is_cut_at_the_clip() {
@@ -1436,6 +1507,7 @@ mod tests {
       &target,
       &target,
       &target,
+      false,
       false,
       (1.0, 1.0),
       &CLIP,

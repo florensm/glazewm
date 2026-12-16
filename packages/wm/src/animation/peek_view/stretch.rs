@@ -47,8 +47,8 @@ pub(super) struct Stretch {
   pub(super) cover: (f32, f32),
   /// How its cover eases back to 1, once it began to.
   settle: Option<Settle>,
-  /// Whether it is drawn filled rather than scaled (see [`PeekResize`]).
-  pub(super) filled: bool,
+  /// How it is drawn: filled, or scaled per axis or evenly.
+  resize: PeekResize,
   /// Whether, filled, its window is sent its new size only as it lands
   /// (see [`resizes_at_start`]). Sampled as it is meanwhile.
   pub(super) deferred: bool,
@@ -99,26 +99,30 @@ impl Stretch {
     resize: PeekResize,
     deferred: bool,
   ) -> Self {
-    let filled = resize == PeekResize::Fill;
-
     Self {
       actual,
       reached: false,
       cover: (1.0, 1.0),
       settle: None,
-      filled,
-      deferred: filled && deferred,
+      resize,
+      deferred: resize == PeekResize::Fill && deferred,
       edge_color: None,
       in_flight: None,
     }
   }
 
   pub(super) fn resize(&self) -> PeekResize {
-    if self.filled {
-      PeekResize::Fill
-    } else {
-      PeekResize::Stretch
-    }
+    self.resize
+  }
+
+  /// Whether it is drawn filled rather than scaled (see [`PeekResize`]).
+  pub(super) fn is_filled(&self) -> bool {
+    self.resize == PeekResize::Fill
+  }
+
+  /// Whether, scaled, it is scaled evenly on both axes.
+  pub(super) fn is_uniform(&self) -> bool {
+    self.resize == PeekResize::Zoom
   }
 
   /// Notes at `now`, drawn at `rect`, whether the window has reached the
@@ -240,10 +244,9 @@ pub(in crate::animation) fn note_fill_inputs(state: &mut WmState) {
     .entries
     .iter()
     .filter(|(_, entry)| {
-      entry
-        .stretch
-        .as_ref()
-        .is_some_and(|stretch| stretch.filled || entry.hold != Hold::Free)
+      entry.stretch.as_ref().is_some_and(|stretch| {
+        stretch.is_filled() || entry.hold != Hold::Free
+      })
     })
     .filter_map(|(id, _)| {
       let native = state.window_by_id(*id)?.native().clone();
@@ -388,6 +391,19 @@ mod tests {
     assert!(stretch.is_settled(later, &target));
   }
 
+  /// A stretch keeps the style it was made in: zoomed is scaled evenly,
+  /// never filled.
+  #[test]
+  fn a_stretch_keeps_its_style() {
+    for resize in [PeekResize::Stretch, PeekResize::Zoom, PeekResize::Fill]
+    {
+      let stretch = Stretch::at(Some(tile()), resize, false);
+      assert_eq!(stretch.resize(), resize);
+      assert_eq!(stretch.is_uniform(), resize == PeekResize::Zoom);
+      assert_eq!(stretch.is_filled(), resize == PeekResize::Fill);
+    }
+  }
+
   /// A stretch kept as its window moves on keeps its last read. Headed
   /// for another size, it is yet to reach it, and keeps its scale: its
   /// cover times the new target over the old, or 1 where that is less.
@@ -453,7 +469,7 @@ mod tests {
     assert!(fresh.is_some_and(|fresh| {
       fresh.actual == Some(tile())
         && !fresh.reached
-        && fresh.filled
+        && fresh.is_filled()
         && fresh.deferred
         && fresh.cover_at(t0, &wider) == (1.0, 1.0)
     }));
