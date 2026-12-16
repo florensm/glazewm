@@ -28,7 +28,8 @@ in the glossary at the top of `wm/src/animation/mod.rs`. Feature docs (full refe
 - `layout/`: where tiles go (`split`, `dwindle`, `scrolling`, `edge_resize`, drops).
 - `animation/peek_view/`: moves, opens, closes, resizes on peeks. `motions` (putting windows on
   peeks), `surfaces` (per-monitor surfaces, stacking), `ready` (kept peeks), `overlays` (copies
-  moving with peeks), `stretch` (scaled drawing while resizing).
+  moving with peeks), `stretch` (scaled drawing while resizing), `turn` (turned opens and closes
+  over peeks).
 - `animation/manager/`: the per-frame tick (`mod.rs`), `frame_timer` (timer thread, vsync),
   `workspace_switch` (switch surrogates), `edge_colors` (fill colors).
 - `animation/scroll_view.rs`: scrolling-layout columns reaching onto other monitors.
@@ -46,7 +47,8 @@ in the glossary at the top of `wm/src/animation/mod.rs`. Feature docs (full refe
 - `listeners/`: keyboard, mouse, window, display and grab input. `overlays/`: border, backdrop,
   drop indicator windows. `tab_bar/`: stack tab bar window, layout, painting.
 - `window_peek.rs`, `peek_surface.rs`, `native_surrogate.rs`, `workspace_surrogate.rs`,
-  `dwm_thumbnail.rs`: stand-ins' windows and DWM thumbnails.
+  `dwm_thumbnail.rs`: stand-ins' windows and DWM thumbnails. `turned_stand_in.rs`: windows turned
+  in 3D from a capture (`platform_impl/windows/window_capture.rs`, `turned_visual.rs`).
 - `companion/`: other apps' windows drawn over ours (e.g. shades). `perf.rs`: the profiler.
 - `platform_impl/windows/`: low-level Win32 and composition code.
 

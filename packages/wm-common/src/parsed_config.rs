@@ -2122,6 +2122,14 @@ pub enum WindowTransitionStyle {
   /// Zoom in/out from the window center. Combine with
   /// `opacity_from`/`opacity_to` to also fade while zooming.
   Zoom,
+  /// Turn about the window's vertical middle, edge-on when away, seen in
+  /// perspective.
+  Flip,
+  /// Swing about the window's left edge like a door, turned away when
+  /// away, seen in perspective.
+  Door,
+  /// Turn in its own plane while shrinking a little.
+  Spin,
 }
 
 impl WindowTransitionStyle {
@@ -2131,7 +2139,18 @@ impl WindowTransitionStyle {
   /// for the full animation; the surrogate window itself never moves.
   #[must_use]
   pub fn is_stationary(&self) -> bool {
-    matches!(self, Self::None | Self::Zoom)
+    matches!(
+      self,
+      Self::None | Self::Zoom | Self::Flip | Self::Door | Self::Spin
+    )
+  }
+
+  /// Whether the style turns the window, which a DWM thumbnail can't: it
+  /// is drawn from a capture of the window instead, and fades in place
+  /// where it can't be captured.
+  #[must_use]
+  pub fn is_turned(&self) -> bool {
+    matches!(self, Self::Flip | Self::Door | Self::Spin)
   }
 }
 
@@ -2213,6 +2232,8 @@ pub struct WindowOpenConfig {
   /// - `none` / `fade`: no slide; combine with `opacity_from` for a pure
   ///   fade-in.
   /// - `zoom`: zoom in from the window center.
+  /// - `flip` / `door` / `spin`: turn into place (see
+  ///   [`WindowTransitionStyle::is_turned`]).
   ///
   /// Accepts `direction` as a legacy alias for this key.
   #[serde(alias = "direction")]
@@ -2253,6 +2274,7 @@ pub struct WindowCloseConfig {
   /// - `zoom`: zoom out from the window center.
   /// - `slide_right` / `slide_left` / `slide_top` / `slide_bottom`: slide
   ///   off that edge.
+  /// - `flip` / `door` / `spin`: turn away.
   pub style: WindowTransitionStyle,
   /// Final opacity (0.0–1.0). At `0.0` the window fades to fully
   /// transparent; at `1.0` no fade is applied.
@@ -2297,6 +2319,8 @@ pub struct WindowMinimizeConfig {
   ///   off that edge on minimize, and back in from it on restore.
   /// - `none` / `fade`: no movement; combine with `opacity_to` for a pure
   ///   fade.
+  /// - `flip` / `door` / `spin`: turn away on minimize. A restore fades
+  ///   in place instead: a minimized window can't be captured.
   pub style: WindowTransitionStyle,
   /// Opacity at the end of the minimize animation (0.0-1.0), and at the
   /// start of the restore animation. At `0.0` the window fades fully

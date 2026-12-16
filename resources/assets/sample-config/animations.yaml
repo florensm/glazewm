@@ -47,7 +47,8 @@ animations:
     enabled: true
     duration_ms: 250
     easing: "cubic_bezier(0.05, 0.9, 0.1, 1.05)"
-    # 'slide_right', 'slide_left', 'slide_top', 'slide_bottom', 'zoom', 'none'.
+    # 'slide_right', 'slide_left', 'slide_top', 'slide_bottom', 'zoom', 'none',
+    # or a turn: 'flip', 'door', 'spin' (drawn from a capture of the window).
     style: "zoom"
     # 0.0 to 1.0. Below 1.0 fades in.
     opacity_from: 0.0
@@ -81,7 +82,8 @@ animations:
     enabled: true
     duration_ms: 180
     easing: "ease_in_cubic"
-    # 'none', 'zoom', 'slide_left', 'slide_right', 'slide_top', 'slide_bottom'.
+    # 'none', 'zoom', 'slide_left', 'slide_right', 'slide_top', 'slide_bottom',
+    # 'flip', 'door', 'spin'.
     style: "zoom"
     # 0.0 to 1.0. Below 1.0 fades out.
     opacity_to: 0.0
@@ -96,7 +98,8 @@ animations:
     enabled: false
     duration_ms: 150
     easing: "ease_in_cubic"
-    # 'zoom', 'none', 'slide_bottom', 'slide_top', 'slide_left', 'slide_right'.
+    # 'zoom', 'none', 'slide_bottom', 'slide_top', 'slide_left', 'slide_right',
+    # 'flip', 'door', 'spin' (a restore then fades).
     style: "zoom"
     opacity_to: 0.0
     zoom_to: 0.85

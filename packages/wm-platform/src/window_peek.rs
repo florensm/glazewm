@@ -993,6 +993,13 @@ impl WindowPeek {
     self.frame_rect.as_ref()
   }
 
+  /// The window's visible frame were it placed at `rect`, without its
+  /// invisible resize borders.
+  #[must_use]
+  pub fn frame_at(&self, rect: &Rect) -> Rect {
+    to_logical(rect, &self.border_inset)
+  }
+
   /// Handle of the peek's own window, or a hosted one's surface's, which
   /// overlays of the window it shows sit behind.
   #[must_use]

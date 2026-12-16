@@ -1,6 +1,9 @@
 # ADR-0001: The overview shows windows with DWM thumbnails only
 
-**Status:** accepted, 2026-11-24
+**Status:** accepted, 2026-11-24; its ban on `Windows.Graphics.Capture`
+in laptop builds is superseded for window transitions by
+[ADR-0002](0002-turned-transitions-draw-from-captures.md). The overview
+still shows windows with thumbnails only.
 
 ## Decision
 

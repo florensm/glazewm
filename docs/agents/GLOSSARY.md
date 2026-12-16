@@ -1,6 +1,6 @@
 # GlazeWM
 
-A tiling window manager for Windows, with an overview of every workspace and window. Animation terms (stand-in, peek, surrogate, hand-over, hand-back, companion) are defined at the top of `packages/wm/src/animation/mod.rs` and aren't repeated here.
+A tiling window manager for Windows, with an overview of every workspace and window. Animation terms (stand-in, peek, turned stand-in, surrogate, hand-over, hand-back, companion) are defined at the top of `packages/wm/src/animation/mod.rs` and aren't repeated here.
 
 ## Overview
 
