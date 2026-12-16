@@ -312,6 +312,46 @@ pub(crate) fn insert_after_point(anchor: HWND) -> HWND {
   anchor
 }
 
+/// Guard against an owner cycle in [`is_owned_by`]; far above any owner
+/// chain seen in practice.
+const MAX_OWNER_WALK: usize = 32;
+
+/// Whether `owner` is `window`'s owner, or its owner's owner and so on.
+///
+/// Windows always keeps an owned window above its owners, so it can't be
+/// placed behind one.
+pub(crate) fn is_owned_by(window: HWND, owner: HWND) -> bool {
+  // SAFETY: A stale handle just makes `GetWindow` return `HWND(0)`.
+  owner_chain_contains(window.0, owner.0, |hwnd| unsafe {
+    GetWindow(HWND(hwnd), GW_OWNER).0
+  })
+}
+
+/// Whether `target` is among `window`'s owners as `owner_of` gives them,
+/// 0 meaning no owner.
+fn owner_chain_contains(
+  window: isize,
+  target: isize,
+  owner_of: impl Fn(isize) -> isize,
+) -> bool {
+  if target == 0 {
+    return false;
+  }
+
+  let mut current = window;
+  for _ in 0..MAX_OWNER_WALK {
+    current = owner_of(current);
+    if current == 0 {
+      return false;
+    }
+    if current == target {
+      return true;
+    }
+  }
+
+  false
+}
+
 /// Restacks `window` below `anchor` and the WM's overlays and tab bar
 /// right behind it, unless it already is anywhere below `anchor`. Returns
 /// whether it restacked it.
@@ -626,5 +666,36 @@ mod tests {
       WPARAM(SC_MINIMIZE as usize)
     ));
     assert!(!is_close_request(WM_SETTINGCHANGE, WPARAM(0)));
+  }
+
+  /// Owners of a dialog (3) owned by a tool window (2) owned by a main
+  /// window (1), and of a cycle (5 and 6 owning each other).
+  fn owner_of(hwnd: isize) -> isize {
+    match hwnd {
+      3 => 2,
+      2 => 1,
+      5 => 6,
+      6 => 5,
+      _ => 0,
+    }
+  }
+
+  #[test]
+  fn finds_owners_up_the_chain() {
+    assert!(owner_chain_contains(3, 2, owner_of));
+    assert!(owner_chain_contains(3, 1, owner_of));
+  }
+
+  #[test]
+  fn owned_windows_and_strangers_are_no_owners() {
+    assert!(!owner_chain_contains(1, 3, owner_of));
+    assert!(!owner_chain_contains(3, 4, owner_of));
+    assert!(!owner_chain_contains(3, 3, owner_of));
+    assert!(!owner_chain_contains(3, 0, owner_of));
+  }
+
+  #[test]
+  fn an_owner_cycle_ends() {
+    assert!(!owner_chain_contains(5, 7, owner_of));
   }
 }

@@ -641,6 +641,42 @@ impl NativeWindow {
     (current_style & style) != 0
   }
 
+  /// The insert-after handle `SetWindowPos` takes for `z_order`, or
+  /// `None` for a place behind one of the window's owners or owned
+  /// windows, which Windows already keeps in order.
+  ///
+  /// Windows keeps an owned window above its owners (e.g. an app's
+  /// document window over its main window) and moves them together. Asked
+  /// to go behind its owner, an owned window lands elsewhere above it;
+  /// asked to go behind its owned window, an owner takes that window
+  /// along. Either way the owned window jumped over the windows stacked
+  /// right above it (the WM's tab bar, its companion), never
+  /// counted as placed, and `set_z_order`'s retry moved it again.
+  fn insert_after(&self, z_order: &WindowZOrder) -> Option<HWND> {
+    match z_order {
+      WindowZOrder::TopMost => Some(HWND_TOPMOST),
+      WindowZOrder::Top => Some(HWND_TOP),
+      WindowZOrder::Normal => Some(HWND_NOTOPMOST),
+      WindowZOrder::AfterWindow(window_id) => {
+        let target = HWND(window_id.0);
+
+        if window_class::is_owned_by(self.hwnd(), target)
+          || window_class::is_owned_by(target, self.hwnd())
+        {
+          tracing::debug!(
+            "Z-order of {:#x} left as Windows keeps it with {:#x}, \
+             which it owns or is owned by.",
+            self.handle,
+            target.0
+          );
+          return None;
+        }
+
+        Some(window_class::insert_after_point(target))
+      }
+    }
+  }
+
   /// Implements [`crate::NativeWindow::set_window_pos`].
   pub(crate) fn set_window_pos(
     &self,
@@ -648,13 +684,9 @@ impl NativeWindow {
     rect: &Rect,
     flags: SET_WINDOW_POS_FLAGS,
   ) -> crate::Result<()> {
-    let z_order_hwnd = match z_order {
-      WindowZOrder::TopMost => HWND_TOPMOST,
-      WindowZOrder::Top => HWND_TOP,
-      WindowZOrder::Normal => HWND_NOTOPMOST,
-      WindowZOrder::AfterWindow(window_id) => {
-        window_class::insert_after_point(HWND(window_id.0))
-      }
+    let (z_order_hwnd, flags) = match self.insert_after(z_order) {
+      Some(z_order_hwnd) => (z_order_hwnd, flags),
+      None => (HWND(0), flags | SWP_NOZORDER),
     };
 
     unsafe {
@@ -927,13 +959,8 @@ impl NativeWindow {
     &self,
     z_order: &WindowZOrder,
   ) -> crate::Result<()> {
-    let z_order_hwnd = match z_order {
-      WindowZOrder::TopMost => HWND_TOPMOST,
-      WindowZOrder::Top => HWND_TOP,
-      WindowZOrder::Normal => HWND_NOTOPMOST,
-      WindowZOrder::AfterWindow(window_id) => {
-        window_class::insert_after_point(HWND(window_id.0))
-      }
+    let Some(z_order_hwnd) = self.insert_after(z_order) else {
+      return Ok(());
     };
 
     // Skip entirely when the window is already in the requested position.
