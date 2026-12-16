@@ -109,10 +109,7 @@ fn crosses_floating(
 pub fn state_change_resize(
   resize: &WindowResizeConfig,
 ) -> Option<PeekResize> {
-  resize.enabled.then_some(match resize.style {
-    ResizeStyle::Stretch => PeekResize::Stretch,
-    ResizeStyle::Fill => PeekResize::Fill,
-  })
+  resize.enabled.then_some(peek_resize(resize.style))
 }
 
 /// Where the peek of a window crossing between floating and tiling goes
@@ -486,6 +483,7 @@ fn fullscreen_on_peeks(config: &UserConfig) -> Option<PeekResize> {
 fn peek_resize(style: ResizeStyle) -> PeekResize {
   match style {
     ResizeStyle::Stretch => PeekResize::Stretch,
+    ResizeStyle::Zoom => PeekResize::Zoom,
     ResizeStyle::Fill => PeekResize::Fill,
   }
 }
@@ -1123,6 +1121,7 @@ mod tests {
   #[test]
   fn fullscreen_peeks_are_drawn_in_their_own_style() {
     assert_eq!(peek_resize(ResizeStyle::Stretch), PeekResize::Stretch);
+    assert_eq!(peek_resize(ResizeStyle::Zoom), PeekResize::Zoom);
     assert_eq!(peek_resize(ResizeStyle::Fill), PeekResize::Fill);
   }
 
