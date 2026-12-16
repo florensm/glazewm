@@ -168,10 +168,10 @@ const Builder = (() => {
       ]),
       animation('window_resize', 'Resizing', { duration_ms: 150, easing: 'cubic_bezier(0.2, 0.0, 0.0, 1.0)' }, [
         { key: 'threshold_px', kind: 'num', min: 0, max: 100, step: 1, def: 10, np: true },
-        { key: 'style', kind: 'enum', options: ['fill', 'stretch'], def: 'fill', np: true },
+        { key: 'style', kind: 'enum', options: ['fill', 'stretch', 'zoom'], def: 'fill', np: true },
       ]),
       animation('window_fullscreen', 'Fullscreen', { duration_ms: 250, easing: 'cubic_bezier(0.2, 0.0, 0.0, 1.0)' }, [
-        { key: 'style', kind: 'enum', options: ['fill', 'stretch'], def: 'stretch', np: true },
+        { key: 'style', kind: 'enum', options: ['fill', 'stretch', 'zoom'], def: 'zoom', np: true },
       ]),
       animation('window_open', 'Opening', { duration_ms: 250, easing: 'cubic_bezier(0.05, 0.9, 0.1, 1.05)' }, [
         { key: 'style', kind: 'enum', options: OPEN_STYLES, def: 'zoom' },

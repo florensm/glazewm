@@ -114,6 +114,8 @@ impl Hold {
 pub enum PeekResize {
   /// Scaled (see [`Stretch`]).
   Stretch,
+  /// Scaled evenly on both axes, cut where it reaches past its frame.
+  Zoom,
   /// 1:1, cut at its tile, the rest of the tile in its edge color (see
   /// `WindowPeek::place_filled`).
   Fill,
@@ -394,7 +396,7 @@ impl Entry {
       && has_landed(&self.motion, self.transit.as_ref());
     let reached = stretch.is_some_and(|stretch| stretch.reached);
     let awaits_size = stretch.is_some_and(|stretch| {
-      stretch.filled && !stretch.deferred && !stretch.reached
+      stretch.is_filled() && !stretch.deferred && !stretch.reached
     });
 
     if is_done && awaits_size && self.hold == Hold::Free {
@@ -421,7 +423,7 @@ impl Entry {
 
     let peeks = peeks_of(&mut self.peek, &self.clip, self.trail.as_mut());
 
-    if stretch.filled || self.hold != Hold::Free {
+    if stretch.is_filled() || self.hold != Hold::Free {
       // Sent its target and yet to reach it, the window may be resized to
       // it at any time, so is sampled no larger, nor larger than any size
       // a grab sent it and it may apply first.
@@ -451,6 +453,7 @@ impl Entry {
         &self.motion.target_rect,
         rect,
         !stretch.reached,
+        stretch.is_uniform(),
         stretch.cover_at(now, rect),
         clip,
         self.opacity,
@@ -982,8 +985,7 @@ impl PeekView {
                 self.replaced_tiles.push(trail.peek);
               }
             }
-            if entry.stretch.as_ref().is_some_and(|stretch| stretch.filled)
-            {
+            if entry.stretch.as_ref().is_some_and(Stretch::is_filled) {
               landed.filled.push(*id);
             }
             entry.role = if ends_shown {

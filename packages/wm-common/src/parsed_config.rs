@@ -2515,8 +2515,9 @@ pub struct WindowFullscreenConfig {
   pub duration_ms: u32,
   pub easing: EasingFunction,
   /// How the window's content is shown while it grows or shrinks.
-  /// Defaults to `stretch`: `fill` would paint most of the monitor in the
-  /// window's edge color until the app has redrawn at its new size.
+  /// Defaults to `zoom`: `fill` would paint most of the monitor in the
+  /// window's edge color until the app has redrawn at its new size, and
+  /// `stretch` squashes a tile's content to the monitor's proportions.
   pub style: ResizeStyle,
 }
 
@@ -2526,7 +2527,7 @@ impl Default for WindowFullscreenConfig {
       enabled: true,
       duration_ms: 250,
       easing: EasingFunction::CubicBezier(0.2, 0.0, 0.0, 1.0),
-      style: ResizeStyle::Stretch,
+      style: ResizeStyle::Zoom,
     }
   }
 }
@@ -2549,6 +2550,10 @@ pub enum ResizeStyle {
   /// its scale eases, rather than steps, as the app's new content
   /// arrives.
   Stretch,
+  /// As `Stretch`, but scaled evenly on both axes, so the content keeps
+  /// its proportions, cut at the window's right and bottom edges where it
+  /// reaches past them.
+  Zoom,
 }
 
 /// Easing function for animations.

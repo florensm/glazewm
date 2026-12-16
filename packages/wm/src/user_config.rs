@@ -708,12 +708,17 @@ mod tests {
     UserConfig::validate(&config).expect("sample config should be valid");
   }
 
-  /// `window_resize.style` defaults to `fill` and accepts `stretch`.
+  /// `window_resize.style` defaults to `fill` and accepts `stretch` and
+  /// `zoom`; `window_fullscreen.style` defaults to `zoom`.
   #[test]
   fn resize_style_parses() {
     let config: ParsedConfig =
       serde_yaml::from_str("animations: {}").expect("empty should parse");
     assert_eq!(config.animations.window_resize.style, ResizeStyle::Fill);
+    assert_eq!(
+      config.animations.window_fullscreen.style,
+      ResizeStyle::Zoom
+    );
 
     let config: ParsedConfig = serde_yaml::from_str(
       "animations:
@@ -726,6 +731,15 @@ mod tests {
       config.animations.window_resize.style,
       ResizeStyle::Stretch
     );
+
+    let config: ParsedConfig = serde_yaml::from_str(
+      "animations:
+  window_resize:
+    style: 'zoom'
+",
+    )
+    .expect("zoom should parse");
+    assert_eq!(config.animations.window_resize.style, ResizeStyle::Zoom);
   }
 
   /// Configs written before the `style` -> `type` key rename must keep

@@ -42,8 +42,8 @@ impl AnimationManager {
     let grab_fills = grab.enabled
       && grab.resize
       && grab.draw == wm_common::GrabDraw::Peeks;
-    let fills = (resize.enabled && resize.style != ResizeStyle::Stretch)
-      || grab_fills;
+    let fills =
+      (resize.enabled && resize.style == ResizeStyle::Fill) || grab_fills;
     if fills && self.cached_edge_color(hwnd.0).is_none() {
       self.pending_edge_samples.insert(hwnd.0);
     }
@@ -133,6 +133,10 @@ mod tests {
     assert!(!queues(
       |parsed| parsed.animations.window_resize.style =
         ResizeStyle::Stretch,
+      false
+    ));
+    assert!(!queues(
+      |parsed| parsed.animations.window_resize.style = ResizeStyle::Zoom,
       false
     ));
   }
