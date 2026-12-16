@@ -14,7 +14,8 @@ use windows::{
 };
 
 use super::{
-  composition::with_composition_thread, window_capture::WindowCapture,
+  composition::with_composition_thread,
+  window_capture::{CaptureAlpha, WindowCapture},
 };
 
 /// A window's capture on a sprite rooted on a window of the WM's own.
@@ -30,7 +31,7 @@ impl TurnedVisual {
   /// Starts capturing `source` onto a hidden sprite rooted on `hwnd`,
   /// which must have been created with `WS_EX_NOREDIRECTIONBITMAP`.
   pub(crate) fn create(hwnd: HWND, source: HWND) -> crate::Result<Self> {
-    let capture = WindowCapture::start(source)?;
+    let capture = WindowCapture::start(source, CaptureAlpha::Opaque)?;
     let surface = capture.surface().clone();
     let hwnd = hwnd.0;
 
@@ -85,7 +86,7 @@ impl TurnedVisual {
 }
 
 /// A row-major matrix, multiplying row vectors, as composition takes it.
-fn to_matrix4x4(m: &[[f32; 4]; 4]) -> Matrix4x4 {
+pub(super) fn to_matrix4x4(m: &[[f32; 4]; 4]) -> Matrix4x4 {
   Matrix4x4 {
     M11: m[0][0],
     M12: m[0][1],

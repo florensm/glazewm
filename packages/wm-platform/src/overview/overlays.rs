@@ -4,13 +4,11 @@
 
 use windows::Win32::Foundation::{HWND, RECT};
 
-use crate::{
-  dwm_thumbnail::Thumbnail,
-  overview::{
-    chrome::{draw_slices, SliceLook, SLICE_MIDDLE},
-    layout::{Mark, RectF},
-    thumbnails::{to_opacity, to_win32, Picture},
-  },
+use crate::overview::{
+  chrome::{draw_slices, SliceLook, SLICE_MIDDLE},
+  layout::{Mark, RectF},
+  thumbnail::{Thumbnail, Tilt},
+  thumbnails::{to_opacity, to_win32, Picture},
 };
 
 /// A rounded ring of any size, from one picture of it: its corners shown
@@ -54,6 +52,13 @@ impl NineSlice {
   /// Hands its thumbnails over to `retired`, still registered.
   pub fn retire(&mut self, retired: &mut Vec<Thumbnail>) {
     retired.append(&mut self.parts);
+  }
+
+  /// Turns its parts as `tilt` says from their next placing on.
+  pub fn set_tilt(&mut self, tilt: Option<Tilt>) {
+    for part in &mut self.parts {
+      part.set_tilt(tilt);
+    }
   }
 
   /// Shows it over `rect`, its corners `corner_scale` times the size they

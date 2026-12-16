@@ -6,11 +6,11 @@ use std::time::Instant;
 use windows::Win32::Foundation::HWND;
 
 use super::{
+  card_tilt,
   scenes::{scene_window_shown, SHELF_LABEL},
   to_f32_size, PlaceContext, Screen,
 };
 use crate::{
-  dwm_thumbnail::Thumbnail,
   overview::{
     chrome::{
       card_radius, close_size, draw_close, draw_label, draw_note,
@@ -21,6 +21,7 @@ use crate::{
     layout::{grid_name_place, CardMetrics, RectF, LABEL_GAP},
     overlays::{Highlight, Tag},
     state::{Mode, Toward},
+    thumbnail::Thumbnail,
     thumbnails::Picture,
   },
   OverviewLayout, OverviewLayoutMode, OverviewStackDirection,
@@ -661,6 +662,11 @@ impl Screen {
       .then(|| ((), view.inset(px(SCREEN_RING_GAP)), 1.0));
 
     let label_rects = self.label_rects(context);
+    // The hovered card's glow turns with it as it leans.
+    let hover_tilt = hover_target.and_then(|(index, rect, _)| {
+      let card = self.cards.get(index)?;
+      card_tilt(card, &rect, context.lean_degrees, &view)
+    });
 
     let Some(overlays) = &mut self.overlays else {
       return false;
@@ -674,6 +680,7 @@ impl Screen {
     is_gliding |= overlays.workspace_ring.mark.follow(ring_target, now);
     overlays.workspace_ring.place(&view, chrome);
     is_gliding |= overlays.hover_ring.mark.follow(hover_target, now);
+    overlays.hover_ring.slices.set_tilt(hover_tilt);
     overlays.hover_ring.place(&view, chrome);
     is_gliding |= overlays.window_ring.mark.follow(window_target, now);
     overlays.window_ring.place(&view, chrome);

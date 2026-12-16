@@ -2,12 +2,12 @@
 //! full-screen window per monitor, with every card, window, highlight and
 //! hint on them composited by DWM.
 //!
-//! Each picture is drawn once into a cloaked layered window, and shown on
-//! the overview as a DWM thumbnail of that window; window previews are
-//! thumbnails too. An animation frame therefore draws nothing: it only
-//! moves and scales thumbnails. Selection and hover are highlights moved
-//! over the cards rather than drawn into them, so going through the
-//! workspaces redraws nothing either.
+//! Each picture is drawn once into a composition surface, and shown on the
+//! overview as a thumbnail of it; window previews are thumbnails of live
+//! captures (see `thumbnail`). An animation frame therefore draws
+//! nothing: it only moves, scales and turns thumbnails. Selection and
+//! hover are highlights moved over the cards rather than drawn into them,
+//! so going through the workspaces redraws nothing either.
 //!
 //! One `Interaction` spans every monitor's screen, so the keyboard,
 //! searches and dragged windows go from one screen to the next; each
@@ -78,7 +78,6 @@ use self::{
   stats::MotionStats,
 };
 use crate::{
-  dwm_thumbnail::Thumbnail,
   overview::{
     chrome::{picture_rect, CardPicture, SearchControls},
     effects::Entrance,
@@ -93,6 +92,7 @@ use crate::{
       SearchField, ShortcutGroup, WmFocus,
     },
     tab_bars::CardTabBar,
+    thumbnail::{self, Thumbnail, Tilt},
     thumbnails::{Picture, Preview},
   },
   platform_impl::{self, composition::OverviewBackdrop},
@@ -123,6 +123,10 @@ const WM_ICON_READY: u32 = WM_APP + 5;
 /// Posted with a `Box<OverviewInput>` in `WPARAM`: a keybinding of the
 /// WM's pressed while the overview has the keyboard.
 const WM_OVERVIEW_INPUT: u32 = WM_APP + 6;
+
+/// Longest an open waits for the captures of the windows it zooms out of
+/// to show their first frame. Those that take longer fade in as they come.
+const FIRST_FRAMES_WAIT: Duration = Duration::from_millis(200);
 
 /// How long the zoom into a pick waits for the WM to carry it out before
 /// starting regardless, a safety net for a pick it never answers.
@@ -531,7 +535,7 @@ struct KeptCard {
 }
 
 /// Most cards' pictures kept between opens: up to a strip wide each, and
-/// twice over with DWM's copy.
+/// twice over with the GPU's copy.
 const MAX_KEPT_CARDS: usize = 12;
 
 /// A workspace's card.
@@ -539,6 +543,9 @@ struct Card {
   cx: Spring,
   cy: Spring,
   scale: Spring,
+  /// How far it leans toward the cursor, from -1 to 1 across and down.
+  lean_x: Spring,
+  lean_y: Spring,
   alpha: Glide,
 
   /// How far it has faded in since its thumbnails were registered, which
@@ -570,9 +577,26 @@ impl Card {
   /// Moves within about `settle_ms` from now on, with `bounce`; it fades
   /// at the pace it is aimed with.
   fn retune(&mut self, settle_ms: f32, bounce: f32) {
-    for spring in [&mut self.cx, &mut self.cy, &mut self.scale] {
+    for spring in [
+      &mut self.cx,
+      &mut self.cy,
+      &mut self.scale,
+      &mut self.lean_x,
+      &mut self.lean_y,
+    ] {
       spring.retune(settle_ms);
       spring.set_bounce(bounce);
+    }
+  }
+
+  /// Turns everything on it as `tilt` says, or lays it flat for `None`.
+  fn set_tilt(&mut self, tilt: Option<Tilt>) {
+    self.picture.set_tilt(tilt);
+    for bar in &mut self.tab_bars {
+      bar.picture.set_tilt(tilt);
+    }
+    for preview in &mut self.previews {
+      preview.set_tilt(tilt);
     }
   }
 
@@ -623,6 +647,8 @@ struct PlaceContext {
   lifted: Option<usize>,
   /// Cards popping in on open, and how long ago it opened, while they do.
   entrance: Option<(Entrance, f32)>,
+  /// How far a card leaning all the way turns toward the cursor.
+  lean_degrees: f32,
 }
 
 impl PlaceContext {
@@ -636,6 +662,30 @@ impl PlaceContext {
     }
   }
 }
+
+/// How card `card`, shown at `rect`, turns as it leans toward the cursor
+/// as far as `degrees` at most, if it does.
+fn card_tilt(
+  card: &Card,
+  rect: &RectF,
+  degrees: f32,
+  view: &RectF,
+) -> Option<Tilt> {
+  let toward = (card.lean_x.value, card.lean_y.value);
+  (degrees > 0.0 && (toward.0.abs() > 1e-3 || toward.1.abs() > 1e-3)).then(
+    || {
+      thumbnail::lean_tilt(
+        rect.center(),
+        toward,
+        degrees,
+        view.w * LEAN_VIEW_DISTANCE,
+      )
+    },
+  )
+}
+
+/// How far in front of a leaning card it is seen from, in screen widths.
+const LEAN_VIEW_DISTANCE: f32 = 1.3;
 
 /// Places card `index`'s thumbnails where its animation has it now.
 fn place_card(card: &mut Card, index: usize, context: &PlaceContext) {
@@ -651,6 +701,7 @@ fn place_card(card: &mut Card, index: usize, context: &PlaceContext) {
     zoom_card,
     lifted,
     entrance,
+    lean_degrees,
   } = context;
   let (appear, pop) = entrance
     .map_or((1.0, 1.0), |(entrance, elapsed)| {
@@ -663,6 +714,7 @@ fn place_card(card: &mut Card, index: usize, context: &PlaceContext) {
   let rect = camera.apply(&placement.rect(&metrics));
   let is_visible = rect.intersect(view).is_some();
   let shows_windows = is_visible && *lifted != Some(index);
+  card.set_tilt(card_tilt(card, &rect, *lean_degrees, view));
 
   // Only the zoomed card has windows on screen to zoom from or into. It
   // shows at full strength while it does, so its windows can't dim in or
@@ -944,8 +996,11 @@ struct Screen {
 
 impl Drop for Screen {
   fn drop(&mut self) {
-    // Its thumbnails and backdrop go before the window they are on.
+    // Its thumbnails, their tree and its backdrop go before the window
+    // they are on.
     self.unregister_thumbnails();
+    self.retired.clear();
+    thumbnail::forget_host(self.hwnd);
     self.backdrop = None;
 
     // SAFETY: Created in `Screen::new` on this thread and destroyed once.
@@ -1136,6 +1191,8 @@ impl Overview {
       );
     }
     times.step("screens");
+    self.show_screens();
+    times.step("show");
     self.frame = Some(frame);
     self.after_layout();
     self.last_tick = Instant::now();
@@ -1194,6 +1251,20 @@ impl Overview {
     self.first_frame = Some(opening);
     self.ticks_since_open = 0;
     self.start_motion("open", opening);
+  }
+
+  /// Shows every screen, once the captures of the windows they zoom out
+  /// of show, or [`FIRST_FRAMES_WAIT`] passed.
+  fn show_screens(&self) {
+    let missing = thumbnail::wait_for_first_frames(FIRST_FRAMES_WAIT);
+    if missing > 0 {
+      tracing::debug!(
+        "Overview opens with {missing} windows not captured yet."
+      );
+    }
+    for screen in &self.screens {
+      screen.show();
+    }
   }
 
   /// Starts timing a motion from `at`, if profiling, logging the one

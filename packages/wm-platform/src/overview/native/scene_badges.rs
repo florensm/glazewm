@@ -6,13 +6,13 @@
 use windows::Win32::Foundation::HWND;
 
 use crate::{
-  dwm_thumbnail::Thumbnail,
   overview::{
     chrome::{
       draw_icon_badge, draw_note, draw_tag, note_size, tag_size,
       TagPicture, ICON_BADGE,
     },
     layout::RectF,
+    thumbnail::Thumbnail,
     thumbnails::Picture,
   },
   OverviewStyle,

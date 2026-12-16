@@ -97,17 +97,6 @@ impl Surface {
     }
   }
 
-  /// Shows the surface as the whole of layered `window`, moving the
-  /// window's top-left corner to `position` on screen.
-  pub fn show_on(
-    &self,
-    window: HWND,
-    position: POINT,
-  ) -> windows::core::Result<()> {
-    let whole = Rect::from_xy(0, 0, self.width, self.height);
-    self.show_part_on(window, &whole, position)
-  }
-
   /// Shows `part` of the surface, in its own coordinates, as the whole of
   /// layered `window`, moving the window's top-left corner to `position`
   /// on screen.

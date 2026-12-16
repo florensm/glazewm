@@ -9,7 +9,8 @@ The `flip`, `door` and `spin` styles of `window_open`, `window_close` and
 `window_minimize` draw the window from a live `Windows.Graphics.Capture`
 capture, on a composition sprite turned by a 4x4 matrix
 (`TurnedStandIn`). Every build carries it, test builds included. Every
-other animation, and the overview, still draws with DWM thumbnails.
+other animation still draws with DWM thumbnails; the overview draws from
+captures too, since [ADR-0003](0003-overview-draws-from-captures.md).
 
 ## Why
 

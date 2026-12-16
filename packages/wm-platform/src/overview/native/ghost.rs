@@ -10,11 +10,11 @@ use windows::Win32::Foundation::{HWND, RECT};
 
 use super::Screen;
 use crate::{
-  dwm_thumbnail::Thumbnail,
   overview::{
     chrome::{draw_ghost, GHOST_SIZE},
     effects::stretch,
     layout::{cover_crop, RectF, Spring, Tile},
+    thumbnail::Thumbnail,
     thumbnails::{to_opacity, to_win32, Picture, Preview},
   },
   OverviewEffects, OverviewStyle,

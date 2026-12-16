@@ -1,30 +1,21 @@
-//! The DWM thumbnails the window overview is made of: live previews of
-//! windows, and pictures drawn into cloaked windows of its own.
+//! The thumbnails the window overview is made of: live previews of
+//! windows, and pictures it draws (see `thumbnail`).
 
-use std::sync::OnceLock;
+use std::{cell::RefCell, rc::Rc};
 
-use windows::{
-  core::w,
-  Win32::{
-    Foundation::{BOOL, HWND, POINT, RECT},
-    Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_CLOAK},
-    UI::WindowsAndMessaging::{
-      DestroyWindow, ShowWindow, SW_SHOWNOACTIVATE, WS_EX_LAYERED,
-      WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
-    },
-  },
-};
+use windows::Win32::Foundation::{HWND, RECT};
 
 use crate::{
   companion::Companion,
-  dwm_thumbnail::Thumbnail,
   overview::{
     chrome::{draw_placeholder, PLACEHOLDER_SIZE},
     layout::{RectF, Tile},
+    thumbnail::{Thumbnail, Tilt},
   },
+  platform_impl::overview_visuals::Painting,
   surface::Surface,
   window_class, OverviewOverlay, OverviewOverlayKind, OverviewStyle,
-  OverviewWindow, Rect,
+  OverviewWindow,
 };
 
 /// Shown for a window whose frame can't be read, e.g. one being
@@ -36,53 +27,22 @@ pub(crate) const FALLBACK_FRAME: RECT = RECT {
   bottom: 1000,
 };
 
-/// Creates a cloaked layered window to draw a picture into: DWM keeps
-/// composing it, so the overview can show it as a thumbnail.
-fn create_picture_window() -> Option<HWND> {
-  static REGISTERED: OnceLock<()> = OnceLock::new();
-  window_class::ensure_class_registered(
-    &REGISTERED,
-    w!("GlazeWM_OverviewPicture"),
-    window_class::default_wnd_proc,
-  );
-
-  let hwnd = window_class::create_popup(
-    w!("GlazeWM_OverviewPicture"),
-    WS_EX_LAYERED
-      | WS_EX_TRANSPARENT
-      | WS_EX_TOOLWINDOW
-      | WS_EX_NOACTIVATE,
-    &Rect::from_xy(0, 0, 1, 1),
-    "overview picture",
-  )
-  .ok()?;
-
-  // SAFETY: `hwnd` was just created, and the attribute matches its
-  // documented `BOOL` size.
-  unsafe {
-    let cloak = BOOL::from(true);
-    let _ = DwmSetWindowAttribute(
-      hwnd,
-      DWMWA_CLOAK,
-      std::ptr::from_ref(&cloak).cast(),
-      u32::try_from(std::mem::size_of::<BOOL>()).unwrap_or(4),
-    );
-    ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-    Some(hwnd)
-  }
-}
-
-/// A picture drawn into a cloaked window, shown as a thumbnail.
+/// A picture the overview draws, shown as a thumbnail.
 pub(crate) struct Picture {
-  window: HWND,
+  painting: Rc<RefCell<Painting>>,
   surface: Option<Surface>,
   thumbnail: Option<Thumbnail>,
 }
 
 impl Picture {
   pub fn new() -> Option<Self> {
+    let painting = Painting::create()
+      .inspect_err(|err| {
+        tracing::warn!("Failed to make an overview picture: {err}");
+      })
+      .ok()?;
     Some(Self {
-      window: create_picture_window()?,
+      painting: Rc::new(RefCell::new(painting)),
       surface: None,
       thumbnail: None,
     })
@@ -111,14 +71,18 @@ impl Picture {
     };
     draw(surface);
 
-    if let Err(err) = surface.show_on(self.window, POINT::default()) {
+    let (width, height) = (surface.width, surface.height);
+    let pixels = surface.pixels().to_vec();
+    if let Err(err) =
+      self.painting.borrow_mut().draw(width, height, pixels)
+    {
       tracing::warn!("Failed to draw an overview picture: {err}");
     }
   }
 
-  /// Frees the picture's pixels, and the copy DWM keeps of its window's,
-  /// until it is drawn again. Its window stays, as creating one is what
-  /// reusing a picture saves.
+  /// Frees the picture's pixels, and the copy on the GPU, until it is
+  /// drawn again. Its painting stays, as making one is what reusing a
+  /// picture saves.
   pub fn release(&mut self) {
     if self.surface.is_some() {
       self.draw((1, 1), |_| {});
@@ -133,7 +97,7 @@ impl Picture {
   /// A thumbnail of it on `host` for the caller to place, e.g. one of
   /// several showing parts of it.
   pub fn thumbnail_on(&self, host: HWND) -> Option<Thumbnail> {
-    Thumbnail::register(host, self.window)
+    Thumbnail::of_painting(host, &self.painting)
   }
 
   pub fn unregister(&mut self) {
@@ -155,6 +119,13 @@ impl Picture {
     }
   }
 
+  /// Turns it as `tilt` says from its next placing on.
+  pub fn set_tilt(&mut self, tilt: Option<Tilt>) {
+    if let Some(thumbnail) = &mut self.thumbnail {
+      thumbnail.set_tilt(tilt);
+    }
+  }
+
   /// Shows the whole picture at `dest` on the overview, cut to `clip`.
   pub fn place(&mut self, dest: &RectF, clip: &RectF, opacity: f32) {
     let (width, height) = self.size();
@@ -169,17 +140,6 @@ impl Picture {
         &to_win32(clip),
         to_opacity(opacity),
       );
-    }
-  }
-}
-
-impl Drop for Picture {
-  fn drop(&mut self) {
-    self.thumbnail = None;
-
-    // SAFETY: Created in `new` on this thread and destroyed once.
-    unsafe {
-      let _ = DestroyWindow(self.window);
     }
   }
 }
@@ -444,7 +404,7 @@ impl Preview {
 
     for overlay in &mut self.overlays {
       overlay.thumbnail =
-        Thumbnail::register(host, HWND(overlay.overlay.hwnd));
+        Thumbnail::register_see_through(host, HWND(overlay.overlay.hwnd));
     }
 
     let source = self.companion.map_or(HWND(self.hwnd), Companion::hwnd);
@@ -473,6 +433,21 @@ impl Preview {
     }
     if let Some(placeholder) = &mut self.placeholder {
       placeholder.picture.hide();
+    }
+  }
+
+  /// Turns it, its overlays and placeholder as `tilt` says from their
+  /// next placing on.
+  pub fn set_tilt(&mut self, tilt: Option<Tilt>) {
+    let overlays = self
+      .overlays
+      .iter_mut()
+      .filter_map(|overlay| overlay.thumbnail.as_mut());
+    for thumbnail in self.thumbnail.iter_mut().chain(overlays) {
+      thumbnail.set_tilt(tilt);
+    }
+    if let Some(placeholder) = &mut self.placeholder {
+      placeholder.picture.set_tilt(tilt);
     }
   }
 

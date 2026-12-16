@@ -10,12 +10,12 @@ use windows::Win32::Foundation::HWND;
 
 use super::{overlays::RING_RADIUS, PlaceContext, Screen};
 use crate::{
-  dwm_thumbnail::Thumbnail,
   overview::{
     chrome::{with_alpha, SliceLook},
     effects::{pulse, Ripple},
     layout::{CardMetrics, RectF},
     overlays::{Highlight, NineSlice},
+    thumbnail::Thumbnail,
   },
   OverviewEffects, OverviewOnScreen, OverviewStyle, ParticleEdges,
   ParticleEffects, ParticleSource,

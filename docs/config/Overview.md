@@ -434,7 +434,9 @@ and may change. All are off but `window_lift` and `dim`.
   the windows zoomed into as it closes. `"none"`, a [particle style](Animations.md#particles), or
   a list of them. Default: `"none"`.
 - `jelly`: a card wobbles as a window lands on it. Default: `false`.
-- `lean`: how far a hovered card leans toward the cursor. Default: `0`.
+- `lean`: how far a hovered card leans toward the cursor, in logical pixels. It also turns in 3D
+  to face the cursor, ¾° for each pixel, up to 12°: `8` shifts it 8 px and turns it 6°.
+  Default: `0`.
 - `squash`: how much a dragged window stretches with its speed, `0` to `1`. Default: `0`.
 - `trail`: fading outlines trailing a dragged window, `0` to `8`. Default: `0`.
 

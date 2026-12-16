@@ -90,8 +90,8 @@ impl DrawBudget {
 }
 
 /// Longest a frame spends registering what an open left for later. Each
-/// registration is a round trip to DWM; at least one step is taken a
-/// frame, however long it takes.
+/// registration is a round trip to the composition thread; at least one
+/// step is taken a frame, however long it takes.
 pub(super) const REGISTRATION_BUDGET: Duration = Duration::from_millis(2);
 
 /// A step of registering a screen's thumbnails.
@@ -108,8 +108,8 @@ pub(super) enum Registration {
   Top,
 }
 
-/// Every step of registering a screen's thumbnails, bottom to top, as
-/// DWM stacks a host's thumbnails in the order they're registered.
+/// Every step of registering a screen's thumbnails, bottom to top, as a
+/// host's thumbnails stack in the order they're registered.
 ///
 /// `scenes` holds each scene's window count, when the layout has scenes:
 /// under the cards, or over them in a list (`is_list`), as they lift off

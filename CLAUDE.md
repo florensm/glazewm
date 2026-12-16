@@ -43,7 +43,9 @@ in the glossary at the top of `wm/src/animation/mod.rs`. Feature docs (full refe
 `packages/wm-platform/src/` (every Windows API call):
 
 - `overview/`: the overview's model, state, layout and look; `settings.rs` is the settings
-  panel's model and layout; `native/` is its runtime (thread, screens, cards).
+  panel's model and layout; `native/` is its runtime (thread, screens, cards); `thumbnail.rs`
+  its thumbnails, captured windows and pictures as composition visuals
+  (`platform_impl/windows/overview_visuals.rs`).
 - `listeners/`: keyboard, mouse, window, display and grab input. `overlays/`: border, backdrop,
   drop indicator windows. `tab_bar/`: stack tab bar window, layout, painting.
 - `window_peek.rs`, `peek_surface.rs`, `native_surrogate.rs`, `workspace_surrogate.rs`,

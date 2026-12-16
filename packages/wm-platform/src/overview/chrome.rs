@@ -1,7 +1,7 @@
 //! The overview's pictures: each workspace card, its highlights, labels
 //! and tags, the search field and the window being dragged. They are drawn
-//! into bitmaps once and composited by DWM as thumbnails, scaled to
-//! wherever they are on each frame.
+//! into bitmaps once and composited as thumbnails, scaled to wherever
+//! they are on each frame.
 //!
 //! A card is drawn over its windows' previews: where a preview goes the
 //! card is cut out, and titles and borders sit on top of the preview's

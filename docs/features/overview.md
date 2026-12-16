@@ -654,16 +654,26 @@ on the WM. The WM thread posts it what
 to show, and gets the user's picks back through its event loop, which
 carries them out through the regular commands (`focus`, `move`, `close`).
 
-Everything on screen is composited by DWM, so a frame of the animation only
-moves things around and never redraws pixels:
+Everything on screen is a composition visual on the screen's window,
+composited by DWM, so a frame of the animation only moves things around
+and never redraws pixels. They are called thumbnails below, as they keep a
+DWM thumbnail's model (registered on a window, the last on top, placed by
+a source rect, a destination and a clip), but they can turn in 3D, which
+DWM thumbnails can't:
 
-- The window previews are DWM thumbnails of the real windows (or of their
-  companion overlay, e.g. a recolored copy drawn by a theming tool, as during
-  animations).
-- Under the preview of each window on screen are thumbnails of its own
-  backdrop and border overlays, placed and scaled as the window is, and
-  every preview takes its window's `transparency`, which DWM's thumbnails
-  don't carry. Those of the workspace zoomed out of or into ride with
+- The window previews are live `Windows.Graphics.Capture` captures of the
+  real windows (or of their companion overlay, e.g. a recolored copy drawn
+  by a theming tool, as during animations), drawn into composition
+  surfaces on the composition thread as each frame comes. A capture is
+  shared by every preview of its window, starts as the preview registers
+  and stops once the last goes, so nothing is captured while the overview
+  is closed. Its corners are rounded as DWM rounds the window's. An open
+  waits up to 200 ms for the first frames of the windows it zooms out of,
+  so the zoom sets off from them; any later fades in as it comes.
+- Under the preview of each window on screen are captures of its own
+  backdrop and border overlays, their alpha kept, placed and scaled as
+  the window is, and every preview takes its window's `transparency`,
+  which captures don't carry. Those of the workspace zoomed out of or into ride with
   its windows throughout, as on the desktop. The other workspaces' hide
   while a zoom moves everything, sparing DWM their thumbnails in motion,
   and fade in once it rests, but for the focused window's: a pick
@@ -673,7 +683,7 @@ moves things around and never redraws pixels:
   composes for no thumbnail; cloaked instead, they showed in previews as
   small, stale boxes.
 - The card backgrounds, captions, borders, labels and the search are drawn
-  once into hidden layered windows, and shown as thumbnails of those, so
+  once into composition surfaces, and shown as thumbnails of those, so
   they scale with their card. Their text is laid out and rasterized by
   DirectWrite (grayscale, since the pictures are translucent). Cards keep
   their pictures from one open to the next (up to 12), so an open draws
@@ -685,8 +695,8 @@ moves things around and never redraws pixels:
   otherwise only again when windows come, go or move. On open, only the
   shown workspace's previews, which are what zooms, register before the
   first frame. The rest follow from the next on, about 2 ms of
-  registering a frame, bottom to top, as DWM stacks thumbnails in the
-  order they're registered: the other scenes' windows, the cards, then
+  registering a frame, bottom to top, as thumbnails stack in the order
+  they're registered: the other scenes' windows, the cards, then
   the highlights and the search. Each window and card fades in over
   `highlight_ms` as it comes. A pick or cancel registers what's
   left at once, as the zoom may land on it. A window's title
@@ -722,6 +732,11 @@ frame, so it moves alike at any refresh rate, and even a short
 `animation.switch_ms` can't blow up; a bouncier spring dies away as fast,
 only swinging past its target on the way. None of it draws anything: it
 moves and scales the same thumbnails as before.
+
+A hovered card leaning toward the cursor (`effects.lean`) also turns in
+3D to face it, on springs as it moves: everything on the card, and its
+hover glow, turns by the same matrix about the card's center, seen in
+perspective from 1.3 screen widths away.
 
 Scene windows and cards' fades move at the pace of whatever sent them,
 taken as their target changes: a search's (`animation.search_easing`),

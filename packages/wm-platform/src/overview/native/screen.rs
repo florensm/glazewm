@@ -32,7 +32,6 @@ use super::{
   MAX_KEPT_CARDS,
 };
 use crate::{
-  dwm_thumbnail::Thumbnail,
   overview::{
     chrome::{
       draw_card, draw_plain_card, draw_search, draw_settings, draw_sheet,
@@ -48,6 +47,7 @@ use crate::{
     scene::SceneWindow,
     settings::{SettingsLayout, SETTINGS_MARGIN},
     state::{Control, Hit, ScreenFocus, Toward},
+    thumbnail::Thumbnail,
     thumbnails::{Picture, Preview},
   },
   platform_impl::composition::OverviewBackdrop,
@@ -123,6 +123,11 @@ const SCROLL_OVERSHOOT: f32 = 0.2;
 /// How much a card grows under the cursor, shrinks while held down, and
 /// grows as where a window would drop.
 const HOVER_LIFT: f32 = 1.03;
+
+/// How far a hovered card turns toward the cursor for each logical pixel
+/// its style's `lean` shifts it, in degrees, and at most.
+const LEAN_DEGREES_PER_PIXEL: f32 = 0.75;
+const MAX_LEAN_DEGREES: f32 = 12.0;
 const PRESS_SINK: f32 = 0.96;
 const DROP_LIFT: f32 = 1.06;
 
@@ -322,7 +327,19 @@ impl Screen {
     self.refresh_pictures(true);
     times.step("pictures");
     self.is_gliding = self.place();
+    tracing::debug!("Overview screen set up: {}.", times.summary());
 
+    // Open at once, so settled already.
+    if self.zoom.is_none() {
+      self.celebrate_open();
+    }
+
+    self.is_dirty = true;
+  }
+
+  /// Shows the screen opened last, over every other window on its
+  /// monitor.
+  pub(super) fn show(&self) {
     let rect = self.area.to_rect();
     // SAFETY: `self.hwnd` is the screen's window, on this thread.
     unsafe {
@@ -338,15 +355,6 @@ impl Screen {
         tracing::warn!("Failed to show the overview: {err}");
       }
     }
-    times.step("show");
-    tracing::debug!("Overview screen opened: {}.", times.summary());
-
-    // Open at once, so settled already.
-    if self.zoom.is_none() {
-      self.celebrate_open();
-    }
-
-    self.is_dirty = true;
   }
 
   /// Starts the open's zoom and entrance at `at`, the overview's first
@@ -500,7 +508,7 @@ impl Screen {
     }
     // Spare pictures would only sit in memory until the next open, to be
     // paged back in when it does: up to a strip wide each, twice over
-    // with DWM's copy.
+    // with the GPU's copy.
     for picture in &mut self.spare {
       picture.release();
     }
@@ -648,10 +656,12 @@ impl Screen {
   /// `landing` lacks a thumbnail for: a window new to it, or one whose
   /// overlays changed.
   ///
-  /// Registering every thumbnail, a round trip to DWM each, held the zoom
-  /// into a pick back by 70-125 ms on a slow GPU. The rest keeps its
-  /// place in the stacking: the picked window was raised over it on the
-  /// pick, and the marks, labels and search fade out with the close.
+  /// Registering every thumbnail, a round trip to DWM each when they were
+  /// DWM thumbnails, held the zoom into a pick back by 70-125 ms on a slow
+  /// GPU; each is a round trip to the composition thread now. The rest
+  /// keeps its place in the stacking: the picked window was raised over
+  /// it on the pick, and the marks, labels and search fade out with the
+  /// close.
   fn register_landing(&mut self, landing: usize) {
     let host = self.hwnd;
     // As in `register_thumbnails`, what's replaced stays up until its
@@ -703,9 +713,10 @@ impl Screen {
   /// or both, the scene over the card it lifts off). The rest follows from
   /// the next frame on, a few steps a frame (see `tick`), each fading in
   /// as it comes, so neither the first frame nor any after waits on a
-  /// round trip to DWM per thumbnail. Its thumbnails then sit under the
-  /// rest, other scenes' windows included, which only meet it sliding in;
-  /// a list's shown scene rises over the cards once they are registered.
+  /// round trip to the composition thread per thumbnail. Its thumbnails
+  /// then sit under the rest, other scenes' windows included, which only
+  /// meet it sliding in; a list's shown scene rises over the cards once
+  /// they are registered.
   fn register_shown_first(&mut self) {
     let retired = self.retire_thumbnails();
     self.retired.extend(retired);
@@ -1117,13 +1128,16 @@ impl Screen {
     {
       let lift = lift(index);
       let scale = target.scale * lift;
-      let (dx, dy) = pointer
+      // Toward the cursor, from -1 to 1 across and down: it shifts that
+      // far times `lean`, and turns to face the cursor in 3D.
+      let toward = pointer
         .filter(|_| lift == HOVER_LIFT && lean > 0.0)
         .map_or((0.0, 0.0), |pointer| {
           let size =
             (card.metrics.width * scale, card.metrics.height * scale);
-          lean_toward((target.cx, target.cy), size, pointer, lean)
+          lean_toward((target.cx, target.cy), size, pointer, 1.0)
         });
+      let (dx, dy) = (toward.0 * lean, toward.1 * lean);
       let mut opacity = if dims(index) {
         target.opacity * dim
       } else {
@@ -1137,6 +1151,8 @@ impl Screen {
         (&mut card.cx, target.cx + dx),
         (&mut card.cy, target.cy + dy),
         (&mut card.scale, scale),
+        (&mut card.lean_x, toward.0),
+        (&mut card.lean_y, toward.1),
       ] {
         spring.aim(value, snap);
       }
@@ -1925,7 +1941,13 @@ impl Screen {
   /// Stops the cards and the shown workspace's area where they are now.
   fn hold(&mut self) {
     for card in &mut self.cards {
-      for spring in [&mut card.cx, &mut card.cy, &mut card.scale] {
+      for spring in [
+        &mut card.cx,
+        &mut card.cy,
+        &mut card.scale,
+        &mut card.lean_x,
+        &mut card.lean_y,
+      ] {
         spring.snap(spring.value);
       }
     }
@@ -1956,6 +1978,10 @@ impl Screen {
       view: self.view(),
       zoom_card: self.zoom.map(|(zoom, _)| zoom.card),
       lifted: self.lifted_card(),
+      lean_degrees: self.style().map_or(0.0, |style| {
+        (style.effects.lean.max(0.0) * LEAN_DEGREES_PER_PIXEL)
+          .min(MAX_LEAN_DEGREES)
+      }),
     }
   }
 
@@ -1974,6 +2000,8 @@ impl Screen {
       is_moving |= card.cx.step(dt);
       is_moving |= card.cy.step(dt);
       is_moving |= card.scale.step(dt);
+      is_moving |= card.lean_x.step(dt);
+      is_moving |= card.lean_y.step(dt);
       is_moving |= card.alpha.step(dt);
       is_moving |= card.arrival.step(dt);
     }

@@ -14,4 +14,5 @@ pub(crate) mod scene;
 pub(crate) mod settings;
 pub(crate) mod state;
 pub(crate) mod tab_bars;
+pub(crate) mod thumbnail;
 pub(crate) mod thumbnails;

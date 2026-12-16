@@ -195,6 +195,8 @@ impl Screen {
         cx: Spring::new(0.0, settle_ms, 0.25).with_bounce(bounce),
         cy: Spring::new(0.0, settle_ms, 0.25).with_bounce(bounce),
         scale: Spring::new(1.0, settle_ms, 0.001).with_bounce(bounce),
+        lean_x: Spring::new(0.0, settle_ms, 0.002).with_bounce(bounce),
+        lean_y: Spring::new(0.0, settle_ms, 0.002).with_bounce(bounce),
         alpha: Glide::steady(1.0, 0.002),
         arrival: Spring::new(1.0, 0.0, 0.002),
         metrics,
