@@ -149,13 +149,13 @@ mod tests {
     UserConfig::from_parsed(ParsedConfig {
       stack: StackConfig {
         auto_stack: vec![AutoStackRuleConfig {
-          name: "details".to_string(),
+          name: "reports".to_string(),
           match_window: vec![WindowMatchConfig {
             window_process: Some(MatchType::Equals {
               equals: "MyApp".to_string(),
             }),
             window_title: Some(MatchType::Regex {
-              regex: "^Details for".to_string(),
+              regex: "^Report".to_string(),
             }),
             ..WindowMatchConfig::default()
           }],
@@ -171,7 +171,7 @@ mod tests {
     })
   }
 
-  /// A "details" stack with a window titled `tab_title`, next to a window
+  /// A "reports" stack with a window titled `tab_title`, next to a window
   /// titled `other_title`.
   fn setup(
     tab_title: &str,
@@ -192,7 +192,7 @@ mod tests {
       .title(other_title.to_string())
       .call();
     let stack = StackContainer::mock()
-      .name("details".to_string())
+      .name("reports".to_string())
       .tiling_containers(vec![tab.clone().into()])
       .call();
     let workspace = Workspace::mock()
@@ -209,7 +209,7 @@ mod tests {
 
   #[test]
   fn a_tab_whose_title_matches_its_stack_settles_there() {
-    let (mut state, _, stack, tab, _) = setup("Details for 1", "");
+    let (mut state, _, stack, tab, _) = setup("Report 1", "");
 
     auto_stack_managed_window(
       tab.clone().into(),
@@ -226,7 +226,7 @@ mod tests {
   #[test]
   fn a_window_joining_its_stack_snaps_in() {
     let (mut state, _, stack, _, other) =
-      setup("Details for 1", "Details for 2");
+      setup("Report 1", "Report 2");
 
     auto_stack_managed_window(
       other.clone().into(),
@@ -242,7 +242,7 @@ mod tests {
 
   #[test]
   fn a_window_still_untitled_stays_where_it_is() {
-    let (mut state, workspace, _, _, other) = setup("Details for 1", "");
+    let (mut state, workspace, _, _, other) = setup("Report 1", "");
 
     auto_stack_managed_window(
       other.clone().into(),

@@ -819,9 +819,9 @@ mod tests {
     wm_state::WmState,
   };
 
-  fn details_rule(workspace: Option<&str>) -> AutoStackRuleConfig {
+  fn reports_rule(workspace: Option<&str>) -> AutoStackRuleConfig {
     AutoStackRuleConfig {
-      name: "details".to_string(),
+      name: "reports".to_string(),
       match_window: vec![],
       exclude: vec![],
       workspace: workspace.map(ToString::to_string),
@@ -839,7 +839,7 @@ mod tests {
   fn joins_the_named_stack_on_another_workspace() {
     let stacked = TilingWindow::mock().call();
     let stack = StackContainer::mock()
-      .name("details".to_string())
+      .name("reports".to_string())
       .tiling_containers(vec![stacked.into()])
       .call();
     let first = Workspace::mock().name("1".to_string()).call();
@@ -854,7 +854,7 @@ mod tests {
     set_focused_descendant(&first.into(), None);
 
     let placement =
-      auto_stack_placement(&details_rule(None), &mut state, &config())
+      auto_stack_placement(&reports_rule(None), &mut state, &config())
         .unwrap();
 
     assert_eq!(placement.parent.id(), stack.id());
@@ -876,14 +876,14 @@ mod tests {
     set_focused_descendant(&first.into(), None);
 
     let placement = auto_stack_placement(
-      &details_rule(Some("2")),
+      &reports_rule(Some("2")),
       &mut state,
       &config(),
     )
     .unwrap();
 
     let stack = placement.created_stack.unwrap();
-    assert_eq!(stack.name().as_deref(), Some("details"));
+    assert_eq!(stack.name().as_deref(), Some("reports"));
     assert_eq!(stack.parent().unwrap().id(), second.id());
     assert_eq!(placement.parent.id(), stack.id());
 
@@ -902,7 +902,7 @@ mod tests {
     set_focused_descendant(&focused.into(), None);
 
     let placement =
-      auto_stack_placement(&details_rule(None), &mut state, &config())
+      auto_stack_placement(&reports_rule(None), &mut state, &config())
         .unwrap();
 
     let stack = placement.created_stack.unwrap();
@@ -956,19 +956,19 @@ mod tests {
         .title(title.to_string())
         .call()
     };
-    let original = window("MyApp", "Details for item 42");
+    let original = window("MyApp", "Report 42");
 
     assert!(is_duplicate(
       &original,
-      &window("MyApp", "Details for item 42")
+      &window("MyApp", "Report 42")
     ));
     assert!(!is_duplicate(
       &original,
-      &window("MyApp", "Details for item 43")
+      &window("MyApp", "Report 43")
     ));
     assert!(!is_duplicate(
       &original,
-      &window("notepad", "Details for item 42")
+      &window("notepad", "Report 42")
     ));
     assert!(!is_duplicate(&window("MyApp", ""), &window("MyApp", "")));
   }

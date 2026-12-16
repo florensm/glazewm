@@ -207,15 +207,15 @@ mod tests {
   use super::{decide, AutoStackDecision, WindowTraits};
   use crate::models::NativeWindowProperties;
 
-  fn details_rule() -> AutoStackRuleConfig {
+  fn reports_rule() -> AutoStackRuleConfig {
     AutoStackRuleConfig {
-      name: "details".to_string(),
+      name: "reports".to_string(),
       match_window: vec![WindowMatchConfig {
         window_process: Some(MatchType::Equals {
           equals: "MyApp".to_string(),
         }),
         window_title: Some(MatchType::Regex {
-          regex: "^Details for".to_string(),
+          regex: "^Report".to_string(),
         }),
         ..WindowMatchConfig::default()
       }],
@@ -241,8 +241,8 @@ mod tests {
 
   #[test]
   fn matching_window_joins() {
-    let rules = [details_rule()];
-    let props = window("MyApp", "Details for item 42");
+    let rules = [reports_rule()];
+    let props = window("MyApp", "Report 42");
 
     assert_eq!(
       decide(&rules, &props, WindowTraits::default()),
@@ -252,13 +252,13 @@ mod tests {
 
   #[test]
   fn other_titles_and_processes_are_skipped() {
-    let rules = [details_rule()];
+    let rules = [reports_rule()];
 
     for props in [
       window("MyApp", "MyApp"),
       window("MyApp", "Item 42"),
       window("MyApp", ""),
-      window("notepad", "Details for item 42"),
+      window("notepad", "Report 42"),
     ] {
       assert_eq!(
         decide(&rules, &props, WindowTraits::default()),
@@ -269,8 +269,8 @@ mod tests {
 
   #[test]
   fn excluded_window_is_skipped() {
-    let rules = [details_rule()];
-    let props = window("MyApp", "Details for item 42 (read-only)");
+    let rules = [reports_rule()];
+    let props = window("MyApp", "Report 42 (read-only)");
 
     assert_eq!(
       decide(&rules, &props, WindowTraits::default()),
@@ -280,8 +280,8 @@ mod tests {
 
   #[test]
   fn dialogs_tool_and_owned_windows_are_skipped() {
-    let rules = [details_rule()];
-    let props = window("MyApp", "Details for item 42");
+    let rules = [reports_rule()];
+    let props = window("MyApp", "Report 42");
 
     for traits in [
       WindowTraits {
@@ -308,9 +308,9 @@ mod tests {
   fn owned_window_joins_when_allowed() {
     let rules = [AutoStackRuleConfig {
       allow_owned: true,
-      ..details_rule()
+      ..reports_rule()
     }];
-    let props = window("MyApp", "Details for item 42");
+    let props = window("MyApp", "Report 42");
     let traits = WindowTraits {
       has_owner: true,
       ..WindowTraits::default()

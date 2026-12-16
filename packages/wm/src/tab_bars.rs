@@ -810,7 +810,7 @@ mod tests {
     let config = StackConfig {
       tab_title_overrides: vec![
         TabTitleOverride {
-          regex: "^Details for item ".to_string(),
+          regex: "^Report ".to_string(),
           replace: String::new(),
         },
         TabTitleOverride {
@@ -828,7 +828,7 @@ mod tests {
     let settings = TabBarSettings::from_config(&config);
 
     assert_eq!(
-      settings.tab_title("Details for item 4711 — ACME — MyApp"),
+      settings.tab_title("Report 4711 — ACME — MyApp"),
       "4711"
     );
   }
