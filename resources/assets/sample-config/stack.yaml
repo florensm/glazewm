@@ -43,30 +43,3 @@ stack:
 
   # Popups of apps with stacked windows open floating.
   float_owned_popups: true
-
-  # Put matching windows into a named stack as they open.
-  auto_stack: []
-  # auto_stack:
-  #   - name: "browsers"
-  #     match:
-  #       - window_process: { equals: "firefox" }
-  #         # Also `window_class` and `window_title`.
-  #     exclude:
-  #       - window_title: { includes: "Picture-in-Picture" }
-  #     # Where to create the stack if it doesn't exist yet. Defaults to
-  #     # where the window would open.
-  #     workspace: "2"
-  #     # Let owned windows (usually dialogs) join too.
-  #     allow_owned: false
-  #     # Keys sent to each window as it joins.
-  #     send_keys_on_join: ["ctrl+t"]
-  #     # Close older tabs with the joining window's title.
-  #     duplicates: "close_older"
-  #     # Let a still untitled window this big join right away.
-  #     join_untitled:
-  #       min_width: "800px"
-  #       min_height: "500px"
-
-  # How long a window that might still match an `auto_stack` rule is held
-  # back while it has no title, in ms.
-  auto_stack_title_timeout_ms: 1500

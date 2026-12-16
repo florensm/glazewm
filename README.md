@@ -50,7 +50,7 @@ examples. The same pages are in [`docs/config`](docs/config/README.md):
 | [Animations](docs/config/Animations.md): every animation, easings, particles | `animations.yaml` |
 | [Window effects](docs/config/Window-Effects.md): borders, corners, transparency, blur | `window_effects.yaml` |
 | [Window rules](docs/config/Window-Rules.md): per-app rules | `window_rules.yaml` |
-| [Stacks](docs/config/Stacks.md): tab bars, auto-stacking | `stack.yaml` |
+| [Stacks](docs/config/Stacks.md): tab bars | `stack.yaml` |
 | [Overview](docs/config/Overview.md): layouts, look, motion, hot corner | `overview.yaml` |
 | [Colors](docs/config/Colors.md): hex, Windows accent, palette files | |
 

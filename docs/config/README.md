@@ -15,7 +15,7 @@ option by option.
 | [Animations](Animations.md) | `animations.yaml` | Every animation, easings, particles |
 | [Window effects](Window-Effects.md) | `window_effects.yaml` | Borders, glow, corners, transparency, blur |
 | [Window rules](Window-Rules.md) | `window_rules.yaml` | Per-app rules |
-| [Stacks](Stacks.md) | `stack.yaml` | Tab bars, auto-stacking |
+| [Stacks](Stacks.md) | `stack.yaml` | Tab bars |
 | [Overview](Overview.md) | `overview.yaml` | The overview |
 | [Colors](Colors.md) | | Hex, accent and palette-file colors |
 

@@ -258,9 +258,6 @@ pub fn float_out_of_stack(
     }
   };
 
-  // A window taken out of a stack is never auto-stacked again.
-  state.auto_stack.mark_settled(window.native().id());
-
   let other_tabs = other_stack_tabs(window);
 
   let non_tiling: NonTilingWindow = match window {

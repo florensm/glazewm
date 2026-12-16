@@ -4,10 +4,7 @@ use wm_common::{WindowRuleEvent, WmEvent};
 
 use crate::{
   commands::{
-    window::{
-      auto_stack_managed_window, is_auto_stacked, is_placement_command,
-      run_window_rules_except,
-    },
+    window::run_window_rules,
     workspace::{set_layout, sort_workspaces},
   },
   traits::{CommonGetters, TilingSizeGetters, WindowGetters},
@@ -35,26 +32,10 @@ pub fn reload_config(
   // the rule takes effect.
   state.stay_interactive.unmark_all();
 
-  // Re-run auto-stack and window rules on all active windows. Windows in
-  // a stack from an auto-stack rule keep their placement, as on manage.
+  // Re-run window rules on all active windows.
   for window in state.windows() {
     window.set_done_window_rules(Vec::new());
-    auto_stack_managed_window(window.clone(), false, state, config)?;
-
-    // The window may have been replaced while joining its stack.
-    let Some(window) = state.window_from_native(&window.native()) else {
-      continue;
-    };
-
-    let is_auto_stacked = is_auto_stacked(&window, state);
-
-    run_window_rules_except(
-      window,
-      &WindowRuleEvent::Manage,
-      |command| is_auto_stacked && is_placement_command(command),
-      state,
-      config,
-    )?;
+    run_window_rules(window, &WindowRuleEvent::Manage, state, config)?;
   }
 
   update_workspace_configs(state, config)?;

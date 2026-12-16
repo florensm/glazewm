@@ -1,6 +1,6 @@
 # Stacks
 
-Options in `stack.yaml`: the tab bar of stacks, where new windows go, and auto-stacking. See
+Options in `stack.yaml`: the tab bar of stacks and where new windows go. See
 [Stacks](../stacks.md) for how stacks behave and their commands.
 
 ```yaml
@@ -173,109 +173,4 @@ Popups of an app that has windows in a stack open floating, rather than tiled. D
 ```yaml
 stack:
   float_owned_popups: true
-```
-
-## Auto stack
-
-Rules that put matching windows into a named stack as they open. There is one stack per name,
-across all workspaces; a matching window joins it wherever it opens. Default: none.
-
-```yaml
-stack:
-  auto_stack:
-    - name: "browsers"
-      match:
-        - window_process: { regex: "firefox|chrome|msedge" }
-      exclude:
-        - window_title: { includes: "Picture-in-Picture" }
-      workspace: "2"
-```
-
-Dialogs, tool windows and, unless `allow_owned` is set, owned windows never join. A window you
-take out of its stack is never pulled back in.
-
-### Name
-
-The stack's name, also usable with `move-to-stack --name <name>`.
-
-### Match
-
-Windows that join, written as in [window rules](Window-Rules.md#match): any entry can match;
-within an entry, all keys must.
-
-### Exclude
-
-Windows that never join, even if they match. Same form as `match`. Default: none.
-
-```yaml
-stack:
-  auto_stack:
-    - name: "terminals"
-      match:
-        - window_process: { equals: "WindowsTerminal" }
-      exclude:
-        - window_title: { includes: "Administrator" }
-```
-
-### Workspace
-
-Where to make the stack if it doesn't exist yet. Default: wherever the window would open.
-
-### Allow owned
-
-Let windows that have an owner window join. These are usually dialogs. Default: `false`.
-
-### Send keys on join
-
-Keys pressed once in each window after it joins, written like [bindings](Keybindings.md#bindings),
-e.g. to open a new tab in it. Only for windows opened while the WM runs. Default: none.
-
-```yaml
-stack:
-  auto_stack:
-    - name: "notes"
-      match:
-        - window_process: { equals: "Obsidian" }
-      send_keys_on_join: ["ctrl+p"]
-```
-
-### Duplicates
-
-- `keep`: keep tabs with the same title as the joining window. Default.
-- `close_older`: close them, as if their close button was clicked.
-
-```yaml
-stack:
-  auto_stack:
-    - name: "docs"
-      match:
-        - window_process: { equals: "AcroRd32" }
-      duplicates: "close_older"
-```
-
-### Join untitled
-
-Some apps show a window before giving it a title. A matching window with no title yet is held
-back until it gets one; with `join_untitled`, a window at least this big joins right away instead
-(lengths; `%` is of its monitor). If the title it gets doesn't match, it leaves again.
-
-```yaml
-stack:
-  auto_stack:
-    - name: "browsers"
-      match:
-        - window_process: { equals: "firefox" }
-      join_untitled:
-        min_width: "800px"
-        min_height: "500px"
-```
-
-## Auto stack title timeout
-
-How long, in milliseconds, a matching window without a title is held back before it is placed
-normally. Default: `1500`.
-
-```yaml
-stack:
-  auto_stack_title_timeout_ms: 1500
 ```

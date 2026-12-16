@@ -57,9 +57,6 @@ pub(crate) fn remove_from_tiling_stack(
     .filter(|c| c.id() != window.id())
     .collect();
 
-  // A window taken out of a stack is never auto-stacked again.
-  state.auto_stack.mark_settled(window.native().id());
-
   // Remove the window from the stack.
   stack
     .borrow_children_mut()
