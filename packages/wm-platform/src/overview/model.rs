@@ -337,6 +337,10 @@ pub enum OverviewWorkspaces {
 
   /// The same, side by side.
   Horizontal,
+
+  /// Every workspace at the same size in a grid in the middle; a search
+  /// lifts the selected one's windows over the whole grid.
+  Grid,
 }
 
 impl OverviewWorkspaces {
@@ -344,7 +348,7 @@ impl OverviewWorkspaces {
   /// row of previews beside the selected one.
   #[must_use]
   pub fn is_list(self) -> bool {
-    matches!(self, Self::Vertical | Self::Horizontal)
+    matches!(self, Self::Vertical | Self::Horizontal | Self::Grid)
   }
 
   /// Edge its row of previews sits along; the top for a list, or with
@@ -355,9 +359,11 @@ impl OverviewWorkspaces {
       Self::Bottom => OverviewRowSide::Bottom,
       Self::Left => OverviewRowSide::Left,
       Self::Right => OverviewRowSide::Right,
-      Self::Top | Self::Hidden | Self::Vertical | Self::Horizontal => {
-        OverviewRowSide::Top
-      }
+      Self::Top
+      | Self::Hidden
+      | Self::Vertical
+      | Self::Horizontal
+      | Self::Grid => OverviewRowSide::Top,
     }
   }
 
@@ -610,6 +616,10 @@ pub struct OverviewLayout {
   /// Their scale against the selected one, from 0.7 to 1.
   pub unselected_scale: f32,
 
+  /// Columns of a grid of workspaces, from 1 to 12; 0 picks however many
+  /// show them largest.
+  pub grid_columns: u32,
+
   pub arrange: OverviewExposeArrange,
 
   /// Space between spread windows, in logical pixels.
@@ -740,6 +750,14 @@ impl OverviewLayout {
     clamped(self.unselected_scale, (0.7, 1.0), 1.0)
   }
 
+  /// `grid_columns`, at most 12; `None` to pick them by the room.
+  #[must_use]
+  pub fn clamped_grid_columns(&self) -> Option<usize> {
+    usize::try_from(self.grid_columns.min(12))
+      .ok()
+      .filter(|columns| *columns > 0)
+  }
+
   /// `max_size`, within 0.6 to 1.
   #[must_use]
   pub fn clamped_max_size(&self) -> f32 {
@@ -773,6 +791,7 @@ impl Default for OverviewLayout {
       workspace_names: OverviewStackNames::default(),
       unselected_opacity: 1.0,
       unselected_scale: 1.0,
+      grid_columns: 0,
       arrange: OverviewExposeArrange::default(),
       window_gap: 24.0,
       max_size: 0.94,
@@ -1289,6 +1308,26 @@ impl OverviewLayoutMode {
   #[must_use]
   pub fn is_list(self) -> bool {
     self.layout.workspaces.is_list()
+  }
+
+  /// Whether the workspaces wait in a grid.
+  #[must_use]
+  pub fn is_grid(self) -> bool {
+    self.layout.workspaces == OverviewWorkspaces::Grid
+  }
+
+  /// This layout as it shows while `is_searching`: a grid's laid-out
+  /// windows lift off the selected card as spread ones do, so the search
+  /// shows its matches in a scene, as its `search_style` has it.
+  #[must_use]
+  pub fn shown(self, is_searching: bool) -> Self {
+    if is_searching && self.is_grid() {
+      let mut shown = self;
+      shown.layout.windows = OverviewWindows::Spread;
+      shown
+    } else {
+      self
+    }
   }
 
   /// Whether its scene spreads the windows out rather than showing them

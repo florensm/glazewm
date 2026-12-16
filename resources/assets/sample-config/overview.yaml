@@ -17,7 +17,8 @@ overview:
     expose:
       # 'top', 'bottom', 'left' or 'right': small previews along that
       # edge. 'hidden': none. 'vertical' or 'horizontal': every
-      # workspace the same size, scrolled through.
+      # workspace the same size, scrolled through. 'grid': every
+      # workspace the same size, in a grid in the middle.
       workspaces: "top"
       # 'spread' (side by side, to find one) or 'normal' (as on screen).
       windows: "spread"
@@ -36,6 +37,15 @@ overview:
     #   workspaces: "vertical"
     #   windows: "normal"
     #   zoom: 0.5
+    #
+    # Or every workspace in a grid, as laid out; typing a search lifts
+    # the selected one's windows into the whole grid. 'grid_columns': 0
+    # picks the columns that show them largest.
+    # grid:
+    #   workspaces: "grid"
+    #   windows: "normal"
+    #   grid_columns: 0
+    #   search_style: "shelf"
 
   # Opening the overview by resting the cursor in a corner: 'top_left',
   # 'top_right', 'bottom_left' or 'bottom_right', after `delay_ms`.

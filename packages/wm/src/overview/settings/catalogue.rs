@@ -218,8 +218,24 @@ fn needs_edge(layout: &OverviewLayout) -> Option<&'static str> {
 
 fn needs_list(layout: &OverviewLayout) -> Option<&'static str> {
   (!layout.workspaces.is_list()).then_some(
-    "Only with the workspaces in a vertical or horizontal list.",
+    "Only with the workspaces in a vertical or horizontal list, or a \
+     grid.",
   )
+}
+
+/// Inert unless the workspaces scroll past in a vertical or horizontal
+/// list, whose selected one shows at a size of its own.
+fn needs_stack(layout: &OverviewLayout) -> Option<&'static str> {
+  (!layout.workspaces.is_list()
+    || layout.workspaces == OverviewWorkspaces::Grid)
+    .then_some(
+      "Only with the workspaces in a vertical or horizontal list.",
+    )
+}
+
+fn needs_grid(layout: &OverviewLayout) -> Option<&'static str> {
+  (layout.workspaces != OverviewWorkspaces::Grid)
+    .then_some("Only with the workspaces in a grid.")
 }
 
 /// Inert while the selected workspace's windows stay on its card: in a
@@ -306,11 +322,13 @@ pub(super) static LAYOUT: &[Setting<OverviewLayout>] = &[
       "\"hidden\"",
       "\"vertical\"",
       "\"horizontal\"",
+      "\"grid\"",
     ]),
     field!(workspaces),
     never,
-    "Where the workspaces go: previews along an edge, hidden, or a \
-     vertical or horizontal list of them all at one size.",
+    "Where the workspaces go: previews along an edge, hidden, a \
+     vertical or horizontal list of them all at one size, or a grid of \
+     them in the middle.",
   ),
   setting(
     "windows",
@@ -368,7 +386,7 @@ pub(super) static LAYOUT: &[Setting<OverviewLayout>] = &[
     Group::Layout,
     number(0.2, 0.9, 0.05, Unit::None),
     field!(zoom),
-    needs_list,
+    needs_stack,
     "How large the selected workspace shows, as a part of the screen's \
      width.",
   ),
@@ -403,6 +421,15 @@ pub(super) static LAYOUT: &[Setting<OverviewLayout>] = &[
     field!(unselected_scale),
     needs_list,
     "Size of the workspaces but the selected one, against it.",
+  ),
+  setting(
+    "grid_columns",
+    Group::Layout,
+    number(0.0, 12.0, 1.0, Unit::None),
+    field!(grid_columns),
+    needs_grid,
+    "Columns of the grid; 0 picks however many show the workspaces \
+     largest.",
   ),
   setting(
     "arrange",

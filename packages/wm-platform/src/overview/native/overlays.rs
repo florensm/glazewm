@@ -18,13 +18,14 @@ use crate::{
       LabelPicture, SliceLook, TagPicture, CLOSE_BUTTON,
     },
     glide::GlideRect,
-    layout::{CardMetrics, RectF, LABEL_GAP},
+    layout::{grid_name_place, CardMetrics, RectF, LABEL_GAP},
     overlays::{Highlight, Tag},
     state::{Mode, Toward},
     thumbnails::Picture,
   },
   OverviewLayout, OverviewLayoutMode, OverviewStackDirection,
   OverviewStackNames, OverviewStyle, OverviewWindowHighlightStyle,
+  OverviewWorkspaces,
 };
 
 /// Corner radius a workspace's highlight is drawn with, and its gap to
@@ -767,8 +768,12 @@ impl Screen {
 }
 
 /// Where a list shows its names: `beside` a card is above it in a
-/// horizontal list, where its neighbour is beside it.
+/// horizontal list, where its neighbour is beside it, and below it in a
+/// grid.
 fn stack_name_place(layout: &OverviewLayout) -> OverviewStackNames {
+  if layout.workspaces == OverviewWorkspaces::Grid {
+    return grid_name_place(layout);
+  }
   match (layout.workspace_names, layout.workspaces.direction()) {
     (OverviewStackNames::Beside, OverviewStackDirection::Horizontal) => {
       OverviewStackNames::Above
