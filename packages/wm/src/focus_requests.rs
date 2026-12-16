@@ -51,6 +51,12 @@ impl FocusRequests {
     true
   }
 
+  /// Whether a request for `window` still waits for its focus event.
+  pub fn is_pending(&mut self, window: WindowId, now: Instant) -> bool {
+    self.prune(now);
+    self.pending.iter().any(|(id, _)| *id == window)
+  }
+
   fn prune(&mut self, now: Instant) {
     self
       .pending
@@ -71,6 +77,18 @@ mod tests {
     assert!(!requests.take(WindowId(2), now));
     assert!(requests.take(WindowId(1), now));
     assert!(!requests.take(WindowId(1), now));
+  }
+
+  #[test]
+  fn a_pending_request_stays_until_taken() {
+    let now = Instant::now();
+    let mut requests = FocusRequests::default();
+    requests.record(WindowId(1), now);
+
+    assert!(requests.is_pending(WindowId(1), now));
+    assert!(!requests.is_pending(WindowId(2), now));
+    assert!(requests.take(WindowId(1), now));
+    assert!(!requests.is_pending(WindowId(1), now));
   }
 
   /// The echo of a request clears older ones, whose events won't come.

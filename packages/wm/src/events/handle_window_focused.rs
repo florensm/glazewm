@@ -60,6 +60,27 @@ pub fn handle_window_focused(
     }
   }
 
+  // The owner of the window the WM is focusing, before that window's own
+  // focus event: Windows activates the owner of an active window that is
+  // hidden, e.g. a stack's tab left as another of its app's tabs is
+  // shown, when the new tab's activation hasn't landed yet. Not the user
+  // picking the owner: focus goes to the WM's target again.
+  if let Ok(target) = focused_container.as_window_container() {
+    let native_target = target.native();
+    let is_owner_of_target =
+      native_target.owner_window_id() == Some(native_window.id());
+
+    if is_owner_of_target
+      && state
+        .focus_requests
+        .is_pending(native_target.id(), std::time::Instant::now())
+    {
+      info!("Focus went to the owner of {target}, focusing it again.");
+      state.pending_sync.queue_focus_change();
+      return Ok(());
+    }
+  }
+
   // Ignore the focus event if window is being hidden by the WM.
   if let Some(window) = &found_window {
     if window.display_state() == DisplayState::Hiding {
