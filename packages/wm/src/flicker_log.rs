@@ -10,8 +10,9 @@
 //! durations it reports are bounded by the samples around them.
 
 use std::{
-  collections::{HashMap, HashSet, VecDeque},
+  collections::{hash_map::RandomState, HashMap, HashSet, VecDeque},
   fmt::Write as _,
+  hash::BuildHasher,
   sync::OnceLock,
   time::{Duration, Instant},
 };
@@ -56,8 +57,11 @@ const HANDLED_HISTORY: usize = 256;
 /// How far before an exposure's first sample its triggers are listed.
 const TRIGGER_LOOKBACK: Duration = Duration::from_millis(500);
 
-/// Longest window title written to the log, in characters.
-const MAX_TITLE_CHARS: usize = 40;
+/// Words, and characters, of a window title written to the log: enough
+/// to recognize a window, short of the rest, which can be private (a
+/// person's name, a reference number).
+const TITLE_WORDS: usize = 2;
+const TITLE_CHARS: usize = 20;
 
 /// Longest list of WM commands written to the log, in characters.
 const MAX_COMMANDS_CHARS: usize = 80;
@@ -474,6 +478,35 @@ impl Tracker {
   }
 }
 
+/// `title` as logged: its first [`TITLE_WORDS`] words, at most
+/// [`TITLE_CHARS`] characters, then, if it goes on, `…` and a tag of the
+/// whole title, so windows whose titles start alike stay told apart.
+///
+/// The tag is keyed at random per run: it matches within one log only,
+/// and can't be matched against guessed titles.
+fn short_title(title: &str) -> String {
+  static TAG_KEY: OnceLock<RandomState> = OnceLock::new();
+  let tag_key = TAG_KEY.get_or_init(RandomState::new);
+  cut_title(title, |title| tag_key.hash_one(title))
+}
+
+/// [`short_title`], tagging a cut title by the low 16 bits of `hash` of
+/// it, too few to tell which of many guesses it was.
+fn cut_title(title: &str, hash: impl Fn(&str) -> u64) -> String {
+  let mut words = title.split_whitespace();
+  let first = words
+    .by_ref()
+    .take(TITLE_WORDS)
+    .collect::<Vec<_>>()
+    .join(" ");
+  let mut short = first.chars().take(TITLE_CHARS).collect::<String>();
+
+  if short.len() < first.len() || words.next().is_some() {
+    let _ = write!(short, "… #{:04x}", hash(title) & 0xffff);
+  }
+  short
+}
+
 /// The window, where the WM has it, and the triggers shortly before
 /// `now`.
 fn describe(
@@ -482,11 +515,7 @@ fn describe(
   now: Instant,
 ) -> String {
   let native = window.native();
-  let title = native
-    .title()
-    .chars()
-    .take(MAX_TITLE_CHARS)
-    .collect::<String>();
+  let title = short_title(&native.title());
 
   let mut text = format!(
     "{} {:#x} \"{title}\", {:?}, {:?}",
@@ -726,9 +755,9 @@ mod tests {
   use wm_platform::CompanionCoverage;
 
   use super::{
-    handled_before_last, Exposure, ExposureKind, FlickerLog, Report,
-    FAST_INTERVAL, HANDLED_HISTORY, IDLE_INTERVAL, PERSISTENT_AFTER,
-    TRIGGER_HISTORY,
+    cut_title, handled_before_last, Exposure, ExposureKind, FlickerLog,
+    Report, FAST_INTERVAL, HANDLED_HISTORY, IDLE_INTERVAL,
+    PERSISTENT_AFTER, TRIGGER_HISTORY,
   };
 
   const UNCOLORED: Exposure = Exposure {
@@ -922,5 +951,31 @@ mod tests {
       handled_before_last(&log.handled_at, start),
       (HANDLED_HISTORY - 1, true)
     );
+  }
+
+  /// A stand-in for the random tag key: the title's length.
+  fn by_length(title: &str) -> u64 {
+    title.len() as u64
+  }
+
+  #[test]
+  fn titles_are_logged_by_their_first_words_and_a_tag() {
+    assert_eq!(cut_title("one two three", by_length), "one two… #000d");
+    assert_eq!(cut_title("one two", by_length), "one two");
+    assert_eq!(cut_title("", by_length), "");
+    assert_eq!(
+      cut_title(&format!("{} two", "x".repeat(40)), by_length),
+      format!("{}… #002c", "x".repeat(20))
+    );
+  }
+
+  #[test]
+  fn titles_starting_alike_are_told_apart() {
+    let byte_sum = |title: &str| title.bytes().map(u64::from).sum::<u64>();
+    let first = cut_title("Weekly report for team one", byte_sum);
+    let second = cut_title("Weekly report for team two", byte_sum);
+
+    assert!(first.starts_with("Weekly report… #"));
+    assert_ne!(first, second);
   }
 }
