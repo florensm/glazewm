@@ -153,10 +153,22 @@ pub struct ProvisionalJoin {
   pub skipped_commands: Vec<InvokeCommand>,
 }
 
-/// A window held back, cloaked and unmanaged, until its title is known.
+/// How a held window is kept off screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HeldBy {
+  /// Cloaked.
+  Cloak,
+
+  /// Hidden outright, as the shell can't cloak it (e.g. a window another
+  /// window owns). Its app may show it again.
+  Hiding,
+}
+
+/// A window held back, off screen and unmanaged, until its title is known.
 struct HeldWindow {
   native: NativeWindow,
   deadline: Instant,
+  held_by: HeldBy,
 }
 
 /// How long after joining a new window gets its `send_keys_on_join`, so
@@ -216,20 +228,38 @@ impl AutoStackState {
   ///
   /// A window that is already held keeps its original deadline, so title
   /// changes can't keep it hidden forever.
-  pub fn hold(&mut self, native: &NativeWindow, timeout: Duration) {
+  pub fn hold(
+    &mut self,
+    native: &NativeWindow,
+    timeout: Duration,
+    held_by: HeldBy,
+  ) {
     self.held.entry(native.id()).or_insert_with(|| HeldWindow {
       native: native.clone(),
       deadline: Instant::now() + timeout,
+      held_by,
     });
   }
 
-  /// Stops holding the window, returning it if it was held.
-  pub fn release(&mut self, id: WindowId) -> Option<NativeWindow> {
-    self.held.remove(&id).map(|held| held.native)
+  /// Stops holding the window, returning it and how it was kept off
+  /// screen if it was held.
+  pub fn release(
+    &mut self,
+    id: WindowId,
+  ) -> Option<(NativeWindow, HeldBy)> {
+    self
+      .held
+      .remove(&id)
+      .map(|held| (held.native, held.held_by))
   }
 
   pub fn is_held(&self, id: WindowId) -> bool {
     self.held.contains_key(&id)
+  }
+
+  /// How the window is kept off screen, if it is held.
+  pub fn held_by(&self, id: WindowId) -> Option<HeldBy> {
+    self.held.get(&id).map(|held| held.held_by)
   }
 
   /// Earliest deadline of the held windows and pending key presses.
@@ -285,9 +315,14 @@ impl AutoStackState {
       .collect()
   }
 
-  /// Releases and returns every held window.
-  pub fn release_all(&mut self) -> Vec<NativeWindow> {
-    self.held.drain().map(|(_, held)| held.native).collect()
+  /// Releases and returns every held window, with how it was kept off
+  /// screen.
+  pub fn release_all(&mut self) -> Vec<(NativeWindow, HeldBy)> {
+    self
+      .held
+      .drain()
+      .map(|(_, held)| (held.native, held.held_by))
+      .collect()
   }
 
   pub fn is_settled(&self, id: WindowId) -> bool {

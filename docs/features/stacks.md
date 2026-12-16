@@ -145,7 +145,8 @@ the window, so the popup would otherwise stay invisible.
 - Some apps (often WPF) show a window before giving it a title. A window
   with an empty title whose process and class match a rule is held back,
   hidden, until it gets a title or `auto_stack_title_timeout_ms` passes.
-  It is then stacked or placed normally.
+  It is then stacked or placed normally. One the shell can't cloak (e.g.
+  a window another window owns) is hidden outright meanwhile.
 - With `join_untitled`, such a window instead joins the stack right away
   if it's at least `min_width` by `min_height`, and smaller ones are held
   back as above. Its `send_keys_on_join` and `duplicates` wait for its

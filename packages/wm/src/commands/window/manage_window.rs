@@ -1,14 +1,14 @@
 use anyhow::Context;
 use tracing::info;
 use wm_common::{
-  AutoStackRuleConfig, DuplicateTabs, InvokeCommand, WindowRuleEvent,
-  WindowState, WmEvent,
+  AutoStackRuleConfig, DisplayState, DuplicateTabs, InvokeCommand,
+  WindowRuleEvent, WindowState, WmEvent,
 };
 use wm_platform::{NativeWindow, RectDelta};
 
 use crate::{
   auto_stack::{
-    decide, joins_untitled, AutoStackDecision, ProvisionalJoin,
+    decide, joins_untitled, AutoStackDecision, HeldBy, ProvisionalJoin,
     WindowTraits,
   },
   commands::{
@@ -60,13 +60,15 @@ fn manage_window_inner(
   state: &mut WmState,
   config: &mut UserConfig,
 ) -> anyhow::Result<()> {
-  let is_held = state.auto_stack.is_held(native_window.id());
+  let held_by = state.auto_stack.held_by(native_window.id());
 
   let Some(mut native_properties) =
-    check_is_manageable(&native_window, is_held, config).unwrap_or(None)
+    check_is_manageable(&native_window, held_by, config).unwrap_or(None)
   else {
-    if state.auto_stack.release(native_window.id()).is_some() {
-      uncloak_held_window(&native_window);
+    if let Some((native, held_by)) =
+      state.auto_stack.release(native_window.id())
+    {
+      show_held_window(&native, held_by);
     }
 
     return Ok(());
@@ -90,7 +92,10 @@ fn manage_window_inner(
 
   let auto_stack_rule = auto_stacking.rule().cloned();
 
-  state.auto_stack.release(native_window.id());
+  let was_hidden_outright = state
+    .auto_stack
+    .release(native_window.id())
+    .is_some_and(|(_, held_by)| held_by == HeldBy::Hiding);
 
   // Cloak as early as possible to minimise the visible flash before the
   // window is repositioned and animated. Non-tiling windows are uncloaked
@@ -99,7 +104,7 @@ fn manage_window_inner(
   //
   // Held by a guard so that every early return between here and a
   // successful hand-off undoes the cloak. See `CloakGuard`.
-  let cloak_guard = CloakGuard::cloak(&native_window);
+  let cloak_guard = CloakGuard::cloak(&native_window, was_hidden_outright);
 
   native_properties.measure_min_width(&native_window);
 
@@ -150,6 +155,12 @@ fn manage_window_inner(
       return Ok(());
     }
   };
+
+  // `platform_sync` shows it where it goes. Until then a hide event of
+  // its own hiding, which can arrive late, must not unmanage it.
+  if was_hidden_outright {
+    window.set_display_state(DisplayState::Showing);
+  }
 
   if let AutoStacking::Join(rule) = &auto_stacking {
     on_auto_stacked(&window, rule, is_new, state);
@@ -505,31 +516,54 @@ fn is_popup_of_stacked_app(
     })
 }
 
-/// Holds `native_window` back, cloaked, until it gets a title.
+/// Holds `native_window` back, off screen, until it gets a title.
+///
+/// Cloaked, or hidden outright if the shell can't cloak it: left on
+/// screen, it showed where its app put it while held, and moved into its
+/// stack once it got its title.
 fn hold_window(
   native_window: &NativeWindow,
   state: &mut WmState,
   config: &UserConfig,
 ) {
-  if !state.auto_stack.is_held(native_window.id()) {
-    info!(
-      "Holding untitled window back for auto-stacking: {:?}",
-      native_window.id()
-    );
+  use wm_platform::WS_VISIBLE;
 
-    let _ = native_window.set_cloaked(true);
+  let held_by = state
+    .auto_stack
+    .held_by(native_window.id())
+    .unwrap_or_else(|| {
+      info!(
+        "Holding untitled window back for auto-stacking: {:?}",
+        native_window.id()
+      );
+
+      if native_window.cloak_if_viewed().unwrap_or(false) {
+        HeldBy::Cloak
+      } else {
+        HeldBy::Hiding
+      }
+    });
+
+  // Also once its app shows it again, as it can a window hidden outright.
+  if held_by == HeldBy::Hiding
+    && native_window.has_window_style(WS_VISIBLE)
+  {
+    let _ = native_window.hide();
   }
 
   let timeout = std::time::Duration::from_millis(
     config.value.stack.auto_stack_title_timeout_ms,
   );
 
-  state.auto_stack.hold(native_window, timeout);
+  state.auto_stack.hold(native_window, timeout, held_by);
 }
 
-/// Undoes the cloak of a window that was held back and won't be managed.
-pub fn uncloak_held_window(native_window: &NativeWindow) {
-  let _ = native_window.set_cloaked(false);
+/// Puts a window that was held back and won't be managed back on screen.
+pub fn show_held_window(native_window: &NativeWindow, held_by: HeldBy) {
+  let _ = match held_by {
+    HeldBy::Cloak => native_window.set_cloaked(false),
+    HeldBy::Hiding => native_window.show(),
+  };
 }
 
 /// Records that `window` joined its stack by `rule`. A window that just
@@ -712,15 +746,21 @@ struct CloakGuard {
   /// The cloaked window, taken once the cloak becomes someone else's
   /// responsibility.
   window: Option<NativeWindow>,
+
+  /// Whether the window was hidden outright while held, and is shown
+  /// again too on drop.
+  was_hidden: bool,
 }
 
 impl CloakGuard {
-  /// Cloaks `window` and returns a guard that uncloaks it on drop.
-  fn cloak(window: &NativeWindow) -> Self {
+  /// Cloaks `window` and returns a guard that uncloaks it on drop, and
+  /// shows it if it `was_hidden` outright.
+  fn cloak(window: &NativeWindow, was_hidden: bool) -> Self {
     let _ = window.set_cloaked(true);
 
     Self {
       window: Some(window.clone()),
+      was_hidden,
     }
   }
 
@@ -741,6 +781,9 @@ impl Drop for CloakGuard {
       );
 
       let _ = window.set_cloaked(false);
+      if self.was_hidden {
+        let _ = window.show();
+      }
     }
   }
 }
@@ -754,16 +797,18 @@ impl Drop for CloakGuard {
 /// properties were retrieved successfully.
 fn check_is_manageable(
   native_window: &NativeWindow,
-  is_held: bool,
+  held_by: Option<HeldBy>,
   config: &UserConfig,
 ) -> anyhow::Result<Option<NativeWindowProperties>> {
-  // A held window is cloaked by the WM itself, which `is_visible` would
-  // report as hidden.
-  let is_visible = if is_held {
-    use wm_platform::WS_VISIBLE;
-    native_window.has_window_style(WS_VISIBLE)
-  } else {
-    native_window.is_visible()
+  // A held window is kept off screen by the WM itself, which `is_visible`
+  // would report as hidden.
+  let is_visible = match held_by {
+    None => native_window.is_visible(),
+    Some(HeldBy::Cloak) => {
+      use wm_platform::WS_VISIBLE;
+      native_window.has_window_style(WS_VISIBLE)
+    }
+    Some(HeldBy::Hiding) => true,
   };
 
   if !is_visible {

@@ -794,9 +794,9 @@ impl Drop for WmState {
   fn drop(&mut self) {
     self.animation_manager.drop_all_stand_ins();
 
-    // Windows held back for auto-stacking are cloaked but not managed.
-    for native_window in self.auto_stack.release_all() {
-      let _ = native_window.set_cloaked(false);
+    // Windows held back for auto-stacking are off screen but not managed.
+    for (native_window, held_by) in self.auto_stack.release_all() {
+      crate::commands::window::show_held_window(&native_window, held_by);
     }
 
     // Closing windows are cloaked and out of the tree. Those whose app
