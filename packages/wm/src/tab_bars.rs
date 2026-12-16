@@ -827,10 +827,7 @@ mod tests {
 
     let settings = TabBarSettings::from_config(&config);
 
-    assert_eq!(
-      settings.tab_title("Report 4711 — ACME — MyApp"),
-      "4711"
-    );
+    assert_eq!(settings.tab_title("Report 4711 — ACME — MyApp"), "4711");
   }
 
   #[test]

@@ -958,18 +958,9 @@ mod tests {
     };
     let original = window("MyApp", "Report 42");
 
-    assert!(is_duplicate(
-      &original,
-      &window("MyApp", "Report 42")
-    ));
-    assert!(!is_duplicate(
-      &original,
-      &window("MyApp", "Report 43")
-    ));
-    assert!(!is_duplicate(
-      &original,
-      &window("notepad", "Report 42")
-    ));
+    assert!(is_duplicate(&original, &window("MyApp", "Report 42")));
+    assert!(!is_duplicate(&original, &window("MyApp", "Report 43")));
+    assert!(!is_duplicate(&original, &window("notepad", "Report 42")));
     assert!(!is_duplicate(&window("MyApp", ""), &window("MyApp", "")));
   }
 }

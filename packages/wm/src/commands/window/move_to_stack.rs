@@ -225,8 +225,7 @@ mod tests {
 
   #[test]
   fn a_window_joining_its_stack_snaps_in() {
-    let (mut state, _, stack, _, other) =
-      setup("Report 1", "Report 2");
+    let (mut state, _, stack, _, other) = setup("Report 1", "Report 2");
 
     auto_stack_managed_window(
       other.clone().into(),

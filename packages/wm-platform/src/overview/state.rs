@@ -2423,7 +2423,8 @@ fn home_special(workspaces: &[OverviewWorkspace]) -> Option<usize> {
 /// showing it if any does, else on the first.
 ///
 /// Letters in order only count while no window holds the query as typed:
-/// beside real matches they are noise ("tea" finding "Ticket details").
+/// beside real matches they are noise ("tea" finding "Timesheet
+/// calendar").
 fn find_matches(
   query: &str,
   workspaces: &[OverviewWorkspace],
@@ -4018,8 +4019,8 @@ mod tests {
     let workspaces = vec![OverviewWorkspace {
       is_displayed: true,
       windows: vec![
-        at(1, "Chat | Microsoft Teams"),
-        at(2, "Ticket details"),
+        at(1, "Team chat"),
+        at(2, "Timesheet calendar"),
         at(3, "Visual Studio Code"),
       ],
       ..card("1")
@@ -4031,7 +4032,11 @@ mod tests {
         .collect::<Vec<_>>()
     };
 
-    assert_eq!(found("tea"), [1], "the loose \"ticket details\" drops");
+    assert_eq!(
+      found("tea"),
+      [1],
+      "the loose \"timesheet calendar\" drops"
+    );
     assert_eq!(found("vsc"), [3], "loose, with nothing exact");
 
     // What the screens show matches what the search counts.
