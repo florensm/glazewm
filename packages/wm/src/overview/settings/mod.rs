@@ -797,7 +797,7 @@ mod tests {
       .iter()
       .map(|group| group.title.as_str())
       .collect::<Vec<_>>();
-    assert_eq!(titles, ["Cards", "Overview", "Look"]);
+    assert_eq!(titles, ["Cards", "Motion", "Overview", "Look"]);
     assert_eq!(shown.row_count(), SETTINGS.len());
     assert_eq!(row_value(&shown, "margin"), ("32 px".to_string(), false));
     assert_eq!(row_value(&shown, "lean").0, "6\u{b0}");

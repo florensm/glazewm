@@ -11,9 +11,14 @@ overview:
   gap: 40
   margin: 64
   dim: 0.45
-  duration_ms: 380
+  selection_dim: 0.28
+  show_labels: true
   label_size: 15
   lean: 6
+  transition: "zoom"
+  easing: "smooth"
+  duration_ms: 380
+  close_duration_ms: null
   hot_corner:
     corner: "none"
     delay_ms: 300
@@ -40,6 +45,11 @@ How the workspaces' cards are laid out.
   beside the front one turns it to the front (a click on the front one picks it).
 - `coverflow`: a row, the selected card flat in the middle and the rest turned toward it, moved
   as the carousel.
+- `fan`: a hand of cards fanned out from below the screen, the selected one upright and
+  raised, moved as the carousel.
+- `stack`: a deck going back into the distance, the selected card in front and those after it
+  behind and above it, fainter the further back; those before it are gone past. Moved as the
+  carousel.
 
 ```yaml
 overview:
@@ -58,21 +68,57 @@ largest. The other layouts ignore it.
 
 ### Dim
 
-How dark the wallpaper behind the cards turns, `0` (not at all) to `1` (black). Default: `0.45`.
+- `dim`: how dark the wallpaper behind the cards turns, `0` (not at all) to `1` (black).
+  Default: `0.45`.
+- `selection_dim`: how dark the other cards on its screen turn while one is selected, `0` (not
+  at all) to `0.8`. Default: `0.28`.
 
-### Duration
+### Labels
 
-`duration_ms`: length of the zoom out of the desktop on open and into the pick on close, `0`
-(instant) to `1500`. Default: `380`.
-
-### Label size
-
-`label_size`: height of a workspace's name under its card, `8` to `40`. Default: `15`.
+- `show_labels`: whether each card has its workspace's name under it. Default: `true`.
+- `label_size`: height of the name, `8` to `40`. Default: `15`.
 
 ### Lean
 
 How far the card under the cursor leans toward it, in degrees, `0` (not at all) to `15`.
 Default: `6`.
+
+## Motion
+
+### Transition
+
+How the overview comes in over the desktop and goes again.
+
+- `zoom` (default): the desktop shrinks into its card, and the picked card grows back into the
+  desktop.
+- `fade`: the cards fade in where they rest, growing a little, over the desktop.
+- `rise`: the cards rise from below as they fade in, and sink as they go.
+- `none`: at once.
+
+### Easing
+
+The curve every motion eases along: the transition, and the turns of the carousel, coverflow,
+fan and stack.
+
+- `smooth` (default): a soft start and a long, gentle settle.
+- `snappy`: most of the way at once, then settling.
+- `gentle`: slow at both ends.
+- `linear`: even speed throughout.
+- A cubic Bézier's `[x1, y1, x2, y2]`, as in CSS, e.g. `[0.3, 0, 0.2, 1]`. `y`s past `0` or `1`
+  overshoot and come back.
+
+```yaml
+overview:
+  transition: "rise"
+  easing: [0.2, 1.3, 0.3, 1]
+```
+
+### Duration
+
+- `duration_ms`: length of the opening and of moves within the overview, `0` (instant) to
+  `1500`. Default: `380`.
+- `close_duration_ms`: length of the closing, `0` to `1500`; unset (default) for
+  `duration_ms`.
 
 ## Hot corner
 

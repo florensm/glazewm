@@ -337,14 +337,15 @@ impl Card {
     Ok(())
   }
 
-  /// Dims it if `is_shaded`, as while another card is selected, and
-  /// draws window `selected`'s border as the WM does a focused window's.
+  /// Dims it by `shade`, from 0 to 1, as while another card is selected,
+  /// and draws window `selected`'s border as the WM does a focused
+  /// window's.
   pub fn mark(
     &mut self,
-    is_shaded: bool,
+    shade: f32,
     selected: Option<isize>,
   ) -> crate::Result<()> {
-    self.props.set_shaded(is_shaded)?;
+    self.props.set_shade(shade)?;
     self.windows.iter_mut().try_for_each(|window| {
       let is_selected = selected == Some(window.hwnd());
       window.set_selected(is_selected)
@@ -448,7 +449,8 @@ impl Card {
     };
     // Thumbnails only move and scale: a turned, bent or lifted card hides
     // them.
-    let is_flat = pose.rot_x == 0.0
+    let is_flat = pose.roll == 0.0
+      && pose.rot_x == 0.0
       && pose.rot_y == 0.0
       && pose.z == 0.0
       && pose.orbit == 0.0

@@ -22,10 +22,23 @@ hides once the real windows sit where the card's pictures end.
 - `carousel`: a ring turning about the upright axis, the selected card in front, each card bent
   to the ring. Cards round the back fade out rather than turning through the front.
 - `coverflow`: a row, the selected card flat in the middle and the rest turned toward it.
+- `fan`: a hand of cards about a point below the screen, each turned in the screen's plane
+  (`roll`), the selected one upright and raised. Cards that would leave the screen's sides are
+  hidden.
+- `stack`: a deck going back, the selected card in front, those after it behind, above and
+  fainter, those before it gone past the viewer.
 
-In `carousel` and `coverflow`, a click on a side card turns it to the front; a click on the
-front one picks it. Cards out of sight (round the back of the carousel, far along the
-coverflow) are left out of drawing once each motion ends.
+In `carousel`, `coverflow`, `fan` and `stack`, a click on a side card turns it to the front; a
+click on the front one picks it. Cards out of sight (round the back of the carousel, far along
+the coverflow, fan or stack) are left out of drawing once each motion ends.
+
+## Transitions
+
+`transition` sets how the overview comes in and goes. `zoom` takes the desktop into its card
+and back; `fade` and `rise` leave the desktop where it is and bring the cards and dimmed
+wallpaper in over it, fading, growing or rising, and take them away the same way. `none` is
+instant. Every motion eases along `easing`, a preset or a cubic Bézier; the opening and moves
+within the overview take `duration_ms`, the closing `close_duration_ms` if set.
 
 ## Usage
 

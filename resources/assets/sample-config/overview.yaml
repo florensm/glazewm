@@ -2,20 +2,31 @@
 # zoomed out of the desktop. Every option is in docs/config/Overview.md.
 # F2 in the open overview changes them while you watch, and saves them here.
 overview:
-  # 'grid', 'curve' (rows on a curved wall), 'carousel' (a turning ring)
-  # or 'coverflow' (a row turned toward the selected card).
+  # 'grid', 'curve' (rows on a curved wall), 'carousel' (a turning ring),
+  # 'coverflow' (a row turned toward the selected card), 'fan' (a hand of
+  # cards) or 'stack' (a deck going back).
   layout: "grid"
   # Columns of 'grid' and 'curve'; 0 picks them.
   grid_columns: 0
   gap: 40
   margin: 64
-  # How dark the wallpaper turns, from 0 to 1.
+  # How dark the wallpaper turns, from 0 to 1, and the other cards while
+  # one is selected.
   dim: 0.45
-  # Length of the zoom in and out; 0 is instant.
-  duration_ms: 380
+  selection_dim: 0.28
+  show_labels: true
   label_size: 15
   # How far the card under the cursor leans toward it, in degrees.
   lean: 6
+
+  # How it comes in and goes: 'zoom', 'fade', 'rise' or 'none'.
+  transition: "zoom"
+  # 'smooth', 'snappy', 'gentle', 'linear', or a curve's [x1, y1, x2, y2].
+  easing: "smooth"
+  # Length of the opening and of moves; 0 is instant.
+  duration_ms: 380
+  # Length of the closing; unset for duration_ms.
+  # close_duration_ms: 250
 
   # Opening the overview by resting the cursor in a corner: 'top_left',
   # 'top_right', 'bottom_left' or 'bottom_right', after `delay_ms`.
@@ -26,7 +37,7 @@ overview:
   look:
     # Rounding of the cards; 0 for square corners.
     corner_radius: 14
-    # Rings and highlights. Defaults to the focused window's border
+    # Highlights of the settings panel and search. Defaults to the focused window's border
     # color; "accent" is your Windows accent color.
     # colors:
     #   accent: "accent"

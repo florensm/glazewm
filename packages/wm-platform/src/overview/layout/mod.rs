@@ -8,7 +8,9 @@
 mod carousel;
 mod coverflow;
 mod curve;
+mod fan;
 mod grid;
+mod stack;
 
 use super::{
   math::{self, Matrix},
@@ -30,14 +32,16 @@ pub(super) const STRIPS: usize = 12;
 pub(super) type Area = (f32, f32, f32, f32);
 
 /// One card's place: its middle (`x`, `y`, `z`, in screen pixels, positive
-/// `z` toward the viewer), its scale, turns in degrees, its turn about the
-/// carousel's axis, how far it is bent, and its opacity.
+/// `z` toward the viewer), its scale, turns in degrees (`roll` clockwise
+/// in the screen's plane), its turn about the carousel's axis, how far it
+/// is bent, and its opacity.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Pose {
   pub x: f32,
   pub y: f32,
   pub z: f32,
   pub scale: f32,
+  pub roll: f32,
   pub rot_x: f32,
   pub rot_y: f32,
 
@@ -65,6 +69,7 @@ impl Pose {
       y: center.1,
       z: 0.0,
       scale,
+      roll: 0.0,
       rot_x: 0.0,
       rot_y: 0.0,
       orbit: 0.0,
@@ -156,7 +161,11 @@ impl Room {
 /// Room a card's name takes under it, in logical pixels: its line and the
 /// space above it.
 pub(super) fn label_height(style: &OverviewCards) -> f32 {
-  style.clamped_label_size() * 2.0
+  if style.show_labels {
+    style.clamped_label_size() * 2.0
+  } else {
+    0.0
+  }
 }
 
 /// The cards' poses in a layout.
@@ -182,6 +191,8 @@ pub(super) fn arrange(
     OverviewLayout::Curve => curve::arrange(room, count, columns),
     OverviewLayout::Carousel => carousel::arrange(room, count, front),
     OverviewLayout::Coverflow => coverflow::arrange(room, count, front),
+    OverviewLayout::Fan => fan::arrange(room, count, front),
+    OverviewLayout::Stack => stack::arrange(room, count, front),
   }
 }
 
@@ -214,6 +225,7 @@ pub(super) fn card_matrix(pose: &Pose, room: &Room) -> Matrix {
   let steps = [
     math::translate(-width / 2.0, -height / 2.0, 0.0),
     math::scale(pose.scale, pose.scale, 1.0),
+    math::rotate_z(pose.roll),
     math::rotate_x(pose.rot_x),
     math::rotate_y(pose.rot_y),
     math::translate(pose.x, pose.y, pose.z),

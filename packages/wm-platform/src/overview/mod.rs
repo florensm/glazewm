@@ -444,7 +444,7 @@ impl Overview {
         .sync_screens(&frame, false, Stage::Real)
         .and_then(|()| {
           self.screens.iter_mut().try_for_each(|screen| {
-            screen.go(None, Stage::Real, Timing::zoom(0))
+            screen.go(None, Stage::Real, Timing::instant())
           })
         });
     if let Err(err) = shown {
@@ -592,8 +592,9 @@ impl Overview {
     let Some(frame) = &self.frame else {
       return false;
     };
-    let duration =
-      Timing::zoom(frame.style.cards.clamped_duration_ms()).duration;
+    let duration = Duration::from_millis(u64::from(
+      frame.style.cards.transition_ms(self.is_closing),
+    ));
     // SAFETY: The timer is on the thread's own control window.
     !duration.is_zero()
       && unsafe { SetTimer(self.control, timer, millis(duration), None) }
@@ -606,7 +607,9 @@ impl Overview {
     let Some(frame) = &self.frame else {
       return;
     };
-    let timing = Timing::zoom(frame.style.cards.clamped_duration_ms());
+    let cards = &frame.style.cards;
+    let timing =
+      Timing::new(cards.transition_ms(to == Stage::Real), cards.easing);
     for screen in &mut self.screens {
       if let Err(err) = screen.go(from, to, timing) {
         tracing::warn!("Failed to move an overview screen: {err}");

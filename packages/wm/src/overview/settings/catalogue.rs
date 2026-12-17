@@ -42,16 +42,19 @@ pub(super) struct Setting<T: 'static> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Group {
   Cards,
+  Motion,
   Overview,
   Look,
 }
 
 impl Group {
-  pub const ALL: [Self; 3] = [Self::Cards, Self::Overview, Self::Look];
+  pub const ALL: [Self; 4] =
+    [Self::Cards, Self::Motion, Self::Overview, Self::Look];
 
   pub fn title(self) -> &'static str {
     match self {
       Self::Cards => "Cards",
+      Self::Motion => "Motion",
       Self::Overview => "Overview",
       Self::Look => "Look",
     }
@@ -187,11 +190,19 @@ pub(super) static SETTINGS: &[Setting<OverviewConfig>] = &[
   setting(
     "layout",
     Group::Cards,
-    choice(&["\"grid\"", "\"curve\"", "\"carousel\"", "\"coverflow\""]),
+    choice(&[
+      "\"grid\"",
+      "\"curve\"",
+      "\"carousel\"",
+      "\"coverflow\"",
+      "\"fan\"",
+      "\"stack\"",
+    ]),
     field!(layout),
     never,
     "How the workspaces' cards are laid out: rows, rows on a curved wall, \
-     a turning ring, or a row turned toward the selected card.",
+     a turning ring, a row turned toward the selected card, a hand of \
+     cards, or a deck going back.",
   ),
   setting(
     "grid_columns",
@@ -226,19 +237,66 @@ pub(super) static SETTINGS: &[Setting<OverviewConfig>] = &[
     "How dark the wallpaper behind the cards turns.",
   ),
   setting(
-    "duration_ms",
+    "selection_dim",
     Group::Cards,
+    number(0.0, 0.8, 0.02, Unit::None),
+    field!(selection_dim),
+    never,
+    "How dark the other cards turn while one is selected; 0 for not at \
+     all.",
+  ),
+  setting(
+    "transition",
+    Group::Motion,
+    choice(&["\"zoom\"", "\"fade\"", "\"rise\"", "\"none\""]),
+    field!(transition),
+    never,
+    "How the overview comes in and goes: the desktop zooming into its \
+     card, the cards fading in or rising from below, or at once.",
+  ),
+  setting(
+    "easing",
+    Group::Motion,
+    choice(&["\"smooth\"", "\"snappy\"", "\"gentle\"", "\"linear\""]),
+    field!(easing),
+    never,
+    "The curve motions ease along: a soft start and long settle, most of \
+     the way at once, slow at both ends, or even. The config also takes a \
+     curve's [x1, y1, x2, y2].",
+  ),
+  setting(
+    "duration_ms",
+    Group::Motion,
     number(0.0, 1500.0, 20.0, Unit::Milliseconds),
     field!(duration_ms),
     never,
-    "Length of the zoom in and out; 0 for none.",
+    "Length of the opening and of moves within the overview; 0 for none.",
+  ),
+  setting(
+    "close_duration_ms",
+    Group::Motion,
+    Kind::Choice {
+      options: &["null", "120", "200", "280", "380", "500", "700"],
+      unset: "as opening",
+    },
+    field!(close_duration_ms),
+    never,
+    "Length of the closing, in milliseconds; unset for the opening's.",
+  ),
+  setting(
+    "show_labels",
+    Group::Cards,
+    choice(&["true", "false"]),
+    field!(show_labels),
+    never,
+    "Whether each card has its workspace's name under it.",
   ),
   setting(
     "label_size",
     Group::Cards,
     number(8.0, 40.0, 1.0, Unit::Pixels),
     field!(label_size),
-    never,
+    |overview| (!overview.show_labels).then_some("Only with show_labels."),
     "Height of a workspace's name under its card.",
   ),
   setting(

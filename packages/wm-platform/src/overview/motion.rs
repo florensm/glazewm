@@ -23,7 +23,10 @@ use windows::{
   },
 };
 
-use super::layout::{view_matrix, Pose, Room, STRIPS};
+use super::{
+  layout::{view_matrix, Pose, Room, STRIPS},
+  style::OverviewEasing,
+};
 use crate::platform_impl::{
   composition::with_composition_thread, turned_visual::to_matrix4x4,
 };
@@ -31,6 +34,7 @@ use crate::platform_impl::{
 /// A card's transform from its pose after its first step, putting its
 /// middle at the origin: `layout::card_matrix`, step by step.
 const CARD_POSE: &str = "Matrix4x4.CreateScale(Vector3(p.Scale, p.Scale, 1)) \
+  * Matrix4x4.CreateFromAxisAngle(Vector3(0, 0, 1), ToRadians(p.Roll)) \
   * Matrix4x4.CreateFromAxisAngle(Vector3(1, 0, 0), ToRadians(p.RotX + p.LeanX)) \
   * Matrix4x4.CreateFromAxisAngle(Vector3(0, 1, 0), ToRadians(p.RotY + p.LeanY)) \
   * Matrix4x4.CreateTranslation(p.Center) \
@@ -99,14 +103,6 @@ const SHADE_SPRING: SpringFeel = SpringFeel {
   period: Duration::from_millis(30),
 };
 
-/// How dark a card turns while another is selected, from 0 to 1.
-const SHADE: f32 = 0.28;
-
-/// The curve every zoom eases along: a soft start, so the busy first
-/// frames of an open move little, then a long, gentle settle.
-pub(super) const ZOOM_CURVE: CubicBezier =
-  CubicBezier(0.25, 0.1, 0.0, 1.0);
-
 /// How long a motion takes, and the curve it eases along.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Timing {
@@ -115,11 +111,18 @@ pub(super) struct Timing {
 }
 
 impl Timing {
-  pub fn zoom(duration_ms: u32) -> Self {
+  /// `duration_ms` long, along `easing`.
+  pub fn new(duration_ms: u32, easing: OverviewEasing) -> Self {
+    let [x1, y1, x2, y2] = easing.points();
     Self {
       duration: Duration::from_millis(u64::from(duration_ms)),
-      curve: ZOOM_CURVE,
+      curve: CubicBezier(x1, y1, x2, y2),
     }
+  }
+
+  /// Taking no time.
+  pub fn instant() -> Self {
+    Self::new(0, OverviewEasing::default())
   }
 }
 
@@ -182,6 +185,7 @@ impl CardProps {
     props.InsertVector3(h!("Center"), Vector3::default())?;
     props.InsertVector3(h!("Origin"), Vector3::default())?;
     props.InsertScalar(h!("Scale"), 1.0)?;
+    props.InsertScalar(h!("Roll"), 0.0)?;
     props.InsertScalar(h!("RotX"), 0.0)?;
     props.InsertScalar(h!("RotY"), 0.0)?;
     props.InsertScalar(h!("Orbit"), 0.0)?;
@@ -245,8 +249,8 @@ impl CardProps {
   }
 
   /// Dims the card, as while another is selected, or brings it back.
-  pub fn set_shaded(&self, is_shaded: bool) -> crate::Result<()> {
-    self.shade.aim(if is_shaded { SHADE } else { 0.0 })
+  pub fn set_shade(&self, shade: f32) -> crate::Result<()> {
+    self.shade.aim(shade.clamp(0.0, 1.0))
   }
 
   /// Places a strip of a bent card by its pose, the strip's middle `k`
@@ -549,9 +553,10 @@ impl Motion {
 }
 
 /// A target's scalar properties, by name.
-fn scalars(target: &CardTarget) -> [(&'static str, f32); 8] {
+fn scalars(target: &CardTarget) -> [(&'static str, f32); 9] {
   [
     ("Scale", target.pose.scale),
+    ("Roll", target.pose.roll),
     ("RotX", target.pose.rot_x),
     ("RotY", target.pose.rot_y),
     ("Orbit", target.pose.orbit),
@@ -606,7 +611,7 @@ impl Track {
       from: pose,
       to: pose,
       start: Instant::now(),
-      timing: Timing::zoom(0),
+      timing: Timing::instant(),
     }
   }
 
@@ -640,6 +645,7 @@ impl Track {
       y: lerp(from.y, to.y),
       z: lerp(from.z, to.z),
       scale: lerp(from.scale, to.scale),
+      roll: lerp(from.roll, to.roll),
       rot_x: lerp(from.rot_x, to.rot_x),
       rot_y: lerp(from.rot_y, to.rot_y),
       orbit: lerp(from.orbit, to.orbit),
@@ -654,12 +660,19 @@ impl Track {
 mod tests {
   use std::time::{Duration, Instant};
 
-  use super::{CubicBezier, Timing, Track, ZOOM_CURVE};
-  use crate::overview::layout::Pose;
+  use super::{CubicBezier, Timing, Track};
+  use crate::{
+    overview::layout::Pose, OverviewEasing, OverviewEasingPreset,
+  };
+
+  fn preset(preset: OverviewEasingPreset) -> CubicBezier {
+    Timing::new(0, OverviewEasing::Preset(preset)).curve
+  }
 
   #[test]
   fn curves_run_from_start_to_end() {
-    for curve in [ZOOM_CURVE, CubicBezier(0.42, 0.0, 0.58, 1.0)] {
+    use OverviewEasingPreset::{Gentle, Linear, Smooth, Snappy};
+    for curve in [Smooth, Snappy, Gentle, Linear].map(preset) {
       assert!(curve.at(0.0).abs() < 1e-3);
       assert!((curve.at(1.0) - 1.0).abs() < 1e-3);
       // Never backwards.
@@ -681,15 +694,21 @@ mod tests {
   }
 
   #[test]
-  fn the_zoom_curve_gets_most_of_the_way_early() {
-    assert!(ZOOM_CURVE.at(0.3) > 0.7);
+  fn snappy_gets_most_of_the_way_early_and_smooth_starts_softer() {
+    let (smooth, snappy) = (
+      preset(OverviewEasingPreset::Smooth),
+      preset(OverviewEasingPreset::Snappy),
+    );
+    assert!(snappy.at(0.3) > 0.7);
+    assert!(smooth.at(0.05) < snappy.at(0.05));
   }
 
   #[test]
   fn a_track_goes_from_its_start_to_its_end() {
     let (from, to) =
       (Pose::real((100.0, 100.0)), Pose::flat((0.0, 0.0), 0.5));
-    let track = Track::new(from, to, Timing::zoom(400));
+    let track =
+      Track::new(from, to, Timing::new(400, OverviewEasing::default()));
     let start = track.pose(track.start);
     assert!(
       (start.x - from.x).abs() < 1e-3 && (start.scale - 1.0).abs() < 1e-3

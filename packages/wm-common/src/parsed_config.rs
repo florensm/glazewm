@@ -4,8 +4,8 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use wm_platform::{
   BackdropOverlayParams, BorderGlow, BorderOverlayParams, Color,
   CornerStyle, GrabModifier, Key, Keybinding, LengthUnit, LengthValue,
-  OpacityValue, OverviewCards, OverviewLayout, ParticleEffects,
-  ParticleLook, RectDelta,
+  OpacityValue, OverviewCards, OverviewEasing, OverviewLayout,
+  OverviewTransition, ParticleEffects, ParticleLook, RectDelta,
 };
 
 use crate::{app_command::InvokeCommand, Layout};
@@ -661,17 +661,35 @@ pub struct OverviewConfig {
   /// How dark the wallpaper behind the cards turns, from 0 to 1.
   pub dim: f32,
 
-  /// Length of the zoom in and out, in milliseconds, from 0 (instant) to
-  /// 1500.
+  /// Length of the opening and of moves within the overview, in
+  /// milliseconds, from 0 (instant) to 1500.
   pub duration_ms: u32,
+
+  /// Length of the closing, in milliseconds; unset for `duration_ms`.
+  pub close_duration_ms: Option<u32>,
+
+  /// How the overview comes in over the desktop and goes again: `zoom`,
+  /// `fade`, `rise` or `none`.
+  pub transition: OverviewTransition,
+
+  /// The curve its motions ease along: `smooth`, `snappy`, `gentle`,
+  /// `linear`, or a cubic Bézier's `[x1, y1, x2, y2]`.
+  pub easing: OverviewEasing,
 
   /// Height of a workspace's name under its card, in logical pixels, from
   /// 8 to 40.
   pub label_size: f32,
 
+  /// Whether each card has its workspace's name under it.
+  pub show_labels: bool,
+
   /// How far the card under the cursor leans toward it, in degrees, from
   /// 0 (not at all) to 15.
   pub lean: f32,
+
+  /// How dark the other cards turn while one is selected, from 0 (not at
+  /// all) to 0.8.
+  pub selection_dim: f32,
 
   /// Opening the overview by resting the cursor in a corner.
   pub hot_corner: OverviewHotCornerConfig,
@@ -690,8 +708,13 @@ impl Default for OverviewConfig {
       margin: cards.margin,
       dim: cards.dim,
       duration_ms: cards.duration_ms,
+      close_duration_ms: cards.close_duration_ms,
+      transition: cards.transition,
+      easing: cards.easing,
       label_size: cards.label_size,
+      show_labels: cards.show_labels,
       lean: cards.lean,
+      selection_dim: cards.selection_dim,
       hot_corner: OverviewHotCornerConfig::default(),
       look: OverviewLookConfig::default(),
     }
@@ -709,8 +732,13 @@ impl OverviewConfig {
       margin: self.margin,
       dim: self.dim,
       duration_ms: self.duration_ms,
+      close_duration_ms: self.close_duration_ms,
+      transition: self.transition,
+      easing: self.easing,
       label_size: self.label_size,
       lean: self.lean,
+      selection_dim: self.selection_dim,
+      show_labels: self.show_labels,
     }
   }
 }
@@ -2780,10 +2808,10 @@ mod tests {
     rgba, BackdropEffectConfig, BorderEffectConfig, BorderGlow,
     BorderGlowConfig, Color, EasingFunction, GapsConfig, GeneralConfig,
     GrabAndMoveConfig, GrabDraw, GrabModifier, HotCorner, LengthValue,
-    OverviewConfig, OverviewLayout, ParticlesConfig,
-    ScrollingLayoutConfig, SpringParams, WindowEffectConfig,
-    WindowEffectsConfig, WorkspaceSwitchAnimationConfig,
-    WorkspaceSwitchStyle,
+    OverviewConfig, OverviewEasing, OverviewLayout, OverviewTransition,
+    ParticlesConfig, ScrollingLayoutConfig, SpringParams,
+    WindowEffectConfig, WindowEffectsConfig,
+    WorkspaceSwitchAnimationConfig, WorkspaceSwitchStyle,
   };
 
   /// Grabbing is on by default, and only `alt` and `win` are modifiers.
@@ -3007,6 +3035,10 @@ mod tests {
         "layout": "carousel",
         "grid_columns": 3,
         "lean": 4,
+        "transition": "rise",
+        "easing": [0.3, 0.0, 0.2, 1.0],
+        "close_duration_ms": 200,
+        "show_labels": false,
         "hot_corner": { "corner": "top_left" },
         "look": { "colors": { "text": "#ffffffff" } },
       }))
@@ -3016,6 +3048,10 @@ mod tests {
     assert_eq!(cards.layout, OverviewLayout::Carousel);
     assert_eq!(cards.grid_columns, 3);
     assert!((cards.lean - 4.0).abs() < f32::EPSILON);
+    assert_eq!(cards.transition, OverviewTransition::Rise);
+    assert_eq!(cards.easing, OverviewEasing::Custom([0.3, 0.0, 0.2, 1.0]));
+    assert_eq!(cards.transition_ms(true), 200);
+    assert!(!cards.show_labels);
     assert_eq!(config.hot_corner.corner, HotCorner::TopLeft);
     assert_eq!(config.look.colors.text, rgba(0xffff_ffff));
 

@@ -78,7 +78,10 @@ pub use overview::{
     OverviewSettingGroup, OverviewSettingId, OverviewSettingRow,
     OverviewSettings, OverviewSettingsAction, OverviewSettingsNote,
   },
-  style::{OverviewCards, OverviewLayout},
+  style::{
+    OverviewCards, OverviewEasing, OverviewEasingPreset, OverviewLayout,
+    OverviewTransition,
+  },
   NativeOverview,
 };
 pub use particles::{

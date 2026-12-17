@@ -30,7 +30,7 @@ use super::{
   screen_proc,
   search_box::{SearchBox, SearchLook},
   settings_panel::SettingsPanel,
-  style::OverviewCards,
+  style::{OverviewCards, OverviewTransition},
 };
 use crate::{
   overview::settings::{SettingsFocus, SettingsPart},
@@ -58,6 +58,29 @@ const SHADE: Color = Color {
 /// How large the cards not zoomed into are at the real desktop, as they
 /// fade.
 const AWAY_SCALE: f32 = 0.92;
+
+/// How far below their place cards rise from, as a part of the screen's
+/// height.
+const RISE: f32 = 0.08;
+
+/// Where a card resting at `pose` is at the real desktop, faded out, as
+/// `transition` brings it in and takes it away.
+fn away(pose: Pose, transition: OverviewTransition, room: &Room) -> Pose {
+  let faded = Pose {
+    opacity: 0.0,
+    ..pose
+  };
+  match transition {
+    OverviewTransition::Rise => Pose {
+      y: pose.y + RISE * room.size.1,
+      ..faded
+    },
+    _ => Pose {
+      scale: pose.scale * AWAY_SCALE,
+      ..faded
+    },
+  }
+}
 
 /// Opacity below which a card is out of sight.
 const UNSEEN: f32 = 0.01;
@@ -322,7 +345,9 @@ impl Screen {
     to: Stage,
   ) -> crate::Result<Motion> {
     // The card zoomed into or out of goes over those fading.
-    if to == Stage::Real || from == Some(Stage::Real) {
+    if self.arrangement.transition == OverviewTransition::Zoom
+      && (to == Stage::Real || from == Some(Stage::Real))
+    {
       if let Some(card) = self.displayed.and_then(|i| self.cards.get(i)) {
         card.raise()?;
       }
@@ -449,9 +474,10 @@ impl Screen {
     selected: Option<usize>,
     window: Option<isize>,
   ) -> crate::Result<()> {
+    let dim = self.arrangement.clamped_selection_dim();
     for (index, card) in self.cards.iter_mut().enumerate() {
       let is_shaded = selected.is_some_and(|selected| selected != index);
-      card.mark(is_shaded, window)?;
+      card.mark(if is_shaded { dim } else { 0.0 }, window)?;
     }
     Ok(())
   }
@@ -547,23 +573,29 @@ impl Screen {
       pose: arranged,
       radius: look.radius,
       label_gap: look.label_gap(),
-      label_opacity: 1.0,
+      label_opacity: if self.arrangement.show_labels {
+        1.0
+      } else {
+        0.0
+      },
     };
+    let transition = self.arrangement.transition;
 
     Some(match stage {
       Stage::Open => open,
-      Stage::Real if self.displayed == Some(index) => CardTarget {
-        pose: Pose::real(self.real_center(look)),
-        radius: 0.0,
-        label_opacity: 0.0,
-        ..open
-      },
+      Stage::Real
+        if transition == OverviewTransition::Zoom
+          && self.displayed == Some(index) =>
+      {
+        CardTarget {
+          pose: Pose::real(self.real_center(look)),
+          radius: 0.0,
+          label_opacity: 0.0,
+          ..open
+        }
+      }
       Stage::Real => CardTarget {
-        pose: Pose {
-          scale: arranged.scale * AWAY_SCALE,
-          opacity: 0.0,
-          ..arranged
-        },
+        pose: away(arranged, transition, &look.room),
         label_opacity: 0.0,
         ..open
       },

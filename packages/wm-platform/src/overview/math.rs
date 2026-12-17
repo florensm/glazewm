@@ -50,6 +50,17 @@ pub(crate) fn rotate_x(degrees: f32) -> Matrix {
   ]
 }
 
+/// A positive angle turns clockwise on screen, whose `y` points down.
+pub(crate) fn rotate_z(degrees: f32) -> Matrix {
+  let (sin, cos) = degrees.to_radians().sin_cos();
+  [
+    [cos, sin, 0.0, 0.0],
+    [-sin, cos, 0.0, 0.0],
+    [0.0, 0.0, 1.0, 0.0],
+    [0.0, 0.0, 0.0, 1.0],
+  ]
+}
+
 /// A positive angle turns the front to face right.
 pub(crate) fn rotate_y(degrees: f32) -> Matrix {
   let (sin, cos) = degrees.to_radians().sin_cos();

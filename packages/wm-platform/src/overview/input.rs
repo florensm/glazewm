@@ -339,6 +339,7 @@ mod tests {
     assert_eq!(point_on_card(&flat, &ROOM, (100.0, 100.0)), None);
 
     let turned = Pose {
+      roll: 8.0,
       rot_y: 12.0,
       rot_x: -6.0,
       ..flat

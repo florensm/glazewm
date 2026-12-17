@@ -110,10 +110,10 @@ impl Overview {
       selection.screen,
       self.card_index(selection.screen, &selection.workspace),
     );
-    let timing = self
-      .frame
-      .as_ref()
-      .map(|frame| Timing::zoom(frame.style.cards.clamped_duration_ms()));
+    let timing = self.frame.as_ref().map(|frame| {
+      let cards = &frame.style.cards;
+      Timing::new(cards.clamped_duration_ms(), cards.easing)
+    });
     let (Some(index), Some(timing)) = (index, timing) else {
       return;
     };
