@@ -17,8 +17,8 @@ use windows::{
   Foundation::Numerics::Vector3,
   Win32::Foundation::{HWND, RECT},
   UI::Composition::{
-    CompositionBorderMode, CompositionSurfaceBrush, ContainerVisual,
-    SpriteVisual, Visual,
+    CompositionSurfaceBrush, ContainerVisual, InsetClip, SpriteVisual,
+    Visual,
   },
 };
 
@@ -36,6 +36,10 @@ use crate::{
   platform_impl::composition::with_composition_thread, text::Fonts, Color,
   OverviewWorkspace, Rect,
 };
+
+/// How far each strip of a bent card reaches under its neighbours, in the
+/// card's pixels, so no hairline shows between them.
+const SEAM: f32 = 0.75;
 
 /// How a screen's cards look, alike for each.
 pub(super) struct CardLook {
@@ -218,9 +222,6 @@ impl Card {
           .map(|index| {
             let strip = compositor.CreateContainerVisual()?;
             strip.SetClip(&compositor.CreateInsetClip()?)?;
-            // Softened, neighbouring strips' shared edges would each be
-            // half see-through, letting a hairline of what is behind show.
-            strip.SetBorderMode(CompositionBorderMode::Hard)?;
             #[allow(clippy::cast_precision_loss)]
             let k = (index as f32 + 0.5) / STRIPS as f32 - 0.5;
             props.bind_strip(&compositor, &strip.cast()?, k)?;
@@ -271,6 +272,12 @@ impl Card {
       #[allow(clippy::cast_precision_loss)]
       let left = index as f32 * strip_width;
       strip.SetSize(size(strip_width.min(width - left), height))?;
+      // Antialiased, neighbouring strips' shared edges would each be half
+      // see-through, letting a hairline of what is behind show. Each
+      // reaches under its neighbours instead; the card's own edges stay.
+      let clip = strip.Clip()?.cast::<InsetClip>()?;
+      clip.SetLeftInset(if index == 0 { 0.0 } else { -SEAM })?;
+      clip.SetRightInset(if index + 1 == STRIPS { 0.0 } else { -SEAM })?;
       face.shift(left)?;
     }
     Ok(())

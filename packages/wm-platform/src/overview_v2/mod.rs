@@ -724,8 +724,9 @@ impl Overview {
 
     if is_inactive && !is_to_own && self.frame.is_some() && !self.is_done {
       tracing::debug!("Overview v2 lost the foreground; closing.");
-      self.close();
+      // Told first, so closing also stops the wait for the WM to hide it.
       self.finish(OverviewAction::Deactivated);
+      self.close();
     }
   }
 
