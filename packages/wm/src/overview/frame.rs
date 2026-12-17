@@ -3,13 +3,15 @@
 use uuid::Uuid;
 use wm_common::{EffectSet, Layout, WindowState, WorkspaceConfig};
 use wm_platform::{
-  OverviewFrame, OverviewScreen, OverviewStyle, OverviewWindow,
-  OverviewWorkspace, Rect,
+  BorderOverlayParams, Color, OverviewBorder, OverviewFrame,
+  OverviewScreen, OverviewStyle, OverviewWindow, OverviewWorkspace, Rect,
 };
 
 use super::OpenOverview;
 use crate::{
-  commands::general::{corner_scale, surrogate_effects_for},
+  commands::general::{
+    border_hidden_for_fullscreen, corner_scale, surrogate_effects_for,
+  },
   models::{
     is_inactive_stack_child, Container, Monitor, WindowContainer,
     Workspace, WorkspaceTarget,
@@ -89,7 +91,9 @@ fn overview_screen(
     .workspaces()
     .iter()
     .filter(|workspace| !workspace.is_special())
-    .map(|workspace| workspace_card(workspace, area, displayed, looks))
+    .map(|workspace| {
+      workspace_card(workspace, area, displayed, looks, config)
+    })
     .collect::<Vec<_>>();
 
   workspaces.extend(new_workspace(state, monitor, area, config));
@@ -113,6 +117,7 @@ fn workspace_card(
   area: &Rect,
   displayed: Option<Uuid>,
   looks: &WindowLooks,
+  config: &UserConfig,
 ) -> OverviewWorkspace {
   let workspace_config = workspace.config();
 
@@ -125,7 +130,7 @@ fn workspace_card(
     content_rect: content_rect(workspace, area),
     windows: overview_windows(workspace)
       .iter()
-      .map(|window| overview_window(window, looks))
+      .map(|window| overview_window(window, looks, config))
       .collect(),
   }
 }
@@ -157,7 +162,8 @@ fn special_workspace(
   };
 
   // Shown as on its own monitor, moved onto this one.
-  let mut card = workspace_card(&workspace, &own_area, displayed, looks);
+  let mut card =
+    workspace_card(&workspace, &own_area, displayed, looks, config);
   translate_card(
     &mut card,
     area.x() - own_area.x(),
@@ -228,15 +234,22 @@ fn digit_workspaces(state: &WmState, config: &UserConfig) -> Vec<String> {
     .collect()
 }
 
-/// How opaque the WM draws windows, resolved once per frame: the focused
+/// How the WM draws windows, resolved once per frame: the focused
 /// window, urgent ones and the others, at each monitor's DPI scale (see
 /// `corner_scale`).
 struct WindowLooks {
   focused_id: Option<Uuid>,
   /// At 100% scaling, by effect set: the focused, urgent and other one.
-  unscaled: [u8; 3],
+  unscaled: [WindowLook; 3],
   /// At each other monitor scale, by effect set.
-  scaled: Vec<(EffectSet, f32, u8)>,
+  scaled: Vec<(EffectSet, f32, WindowLook)>,
+}
+
+/// The effects the WM gives a window of an effect set.
+#[derive(Clone, Copy)]
+struct WindowLook {
+  opacity: u8,
+  border: Option<OverviewBorder>,
 }
 
 const LOOK_SETS: [EffectSet; 3] =
@@ -245,7 +258,14 @@ const LOOK_SETS: [EffectSet; 3] =
 impl WindowLooks {
   #[allow(clippy::float_cmp)]
   fn new(state: &WmState, config: &UserConfig) -> Self {
-    let look = |set, scale| surrogate_effects_for(set, scale, config).0;
+    let look = |set, scale| {
+      let (opacity, _, overlays) =
+        surrogate_effects_for(set, scale, config);
+      WindowLook {
+        opacity,
+        border: overlays.border.and_then(overview_border),
+      }
+    };
 
     let mut scales: Vec<f32> = Vec::new();
     for monitor in state.monitors() {
@@ -267,11 +287,10 @@ impl WindowLooks {
     }
   }
 
-  /// `window`'s opacity; unscaled for a scale not resolved, e.g. a
-  /// monitor added since.
+  /// `window`'s look in effect set `set`; unscaled for a scale not
+  /// resolved, e.g. a monitor added since.
   #[allow(clippy::float_cmp)]
-  fn of(&self, window: &WindowContainer) -> u8 {
-    let set = window.effect_set(self.focused_id == Some(window.id()));
+  fn of(&self, window: &WindowContainer, set: EffectSet) -> WindowLook {
     let scale = corner_scale(window);
 
     self
@@ -286,16 +305,38 @@ impl WindowLooks {
           EffectSet::Urgent => self.unscaled[1],
           EffectSet::Other => self.unscaled[2],
         },
-        |(_, _, opacity)| *opacity,
+        |(_, _, look)| *look,
       )
   }
+}
+
+/// A border as the WM's overlay draws it with `params`, if it shows.
+fn overview_border(params: BorderOverlayParams) -> Option<OverviewBorder> {
+  let opacity = params.opacity.clamp(0.0, 1.0);
+  #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+  let alpha = (f32::from(params.color.a) * opacity).round() as u8;
+
+  (params.width > 0.0 && alpha > 0).then_some(OverviewBorder {
+    color: Color {
+      a: alpha,
+      ..params.color
+    },
+    width: params.width,
+    overlap: params.overlap.max(0.0),
+    corner_radius: params.corner_radius.max(0.0),
+  })
 }
 
 fn overview_window(
   window: &WindowContainer,
   looks: &WindowLooks,
+  config: &UserConfig,
 ) -> OverviewWindow {
   let properties = window.native_properties();
+  let is_focused = looks.focused_id == Some(window.id());
+  let has_border = !border_hidden_for_fullscreen(window, config);
+  let border_of =
+    |set| looks.of(window, set).border.filter(|_| has_border);
 
   OverviewWindow {
     hwnd: window.native().id().0,
@@ -306,7 +347,9 @@ fn overview_window(
     rect: window.to_rect().unwrap_or(properties.frame),
     is_minimized: window.state() == WindowState::Minimized,
     is_hidden_tab: is_inactive_stack_child(window),
-    opacity: looks.of(window),
+    opacity: looks.of(window, window.effect_set(is_focused)).opacity,
+    border: border_of(window.effect_set(false)),
+    selected_border: border_of(EffectSet::Focused),
   }
 }
 
@@ -588,6 +631,54 @@ mod tests {
       .collect::<Vec<_>>();
 
     assert_eq!(opacities, [("focused", 255), ("other", 128)]);
+  }
+
+  #[test]
+  fn windows_carry_the_borders_their_overlays_draw() {
+    use wm_common::BorderColorSource;
+    use wm_platform::LengthValue;
+
+    use crate::{
+      commands::container::set_focused_descendant, models::Monitor,
+      wm_state::WmState,
+    };
+
+    let config = mock_config_with(|value| {
+      let effects = &mut value.window_effects;
+      for (border, color) in [
+        (&mut effects.focused_window.border, "#ff0000"),
+        (&mut effects.other_windows.border, "#00ff00"),
+      ] {
+        border.enabled = true;
+        border.color = BorderColorSource::Value(color.to_string());
+        border.width = LengthValue::from_px(2);
+      }
+    });
+    let (focused, other) = (tiling("focused"), tiling("other"));
+    let first = Workspace::mock()
+      .name("1".to_string())
+      .tiling_containers(vec![focused.clone().into(), other.into()])
+      .call();
+    let state =
+      WmState::mock(vec![Monitor::mock().workspaces(vec![first]).call()]);
+    set_focused_descendant(&focused.into(), None);
+
+    let screens = frame(&state, &config).screens;
+    let windows = &screens[0].workspaces[0].windows;
+    let colors = |border: Option<wm_platform::OverviewBorder>| {
+      border.map(|border| (border.color.r, border.color.g, border.width))
+    };
+
+    // Each window's own look, and the focused look for when it's picked.
+    for window in windows {
+      let own = if window.title == "focused" {
+        (255, 0, 2.0)
+      } else {
+        (0, 255, 2.0)
+      };
+      assert_eq!(colors(window.border), Some(own));
+      assert_eq!(colors(window.selected_border), Some((255, 0, 2.0)));
+    }
   }
 
   #[test]

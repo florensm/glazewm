@@ -16,7 +16,6 @@ mod math;
 pub(crate) mod model;
 mod motion;
 mod picking;
-mod ring;
 mod screen;
 mod search;
 mod search_box;

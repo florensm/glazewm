@@ -35,6 +35,9 @@ After the last workspace, a **+** card stands for a new one: the workspace
 
 The card under the cursor leans toward it, and the window under it is selected.
 
+Windows show the borders the WM gives them on the desktop: the selected one the focused
+window's, the rest their own. While a card is selected, the others on its screen dim a little.
+
 ## Keyboard
 
 Typing searches, so the overview's keys are ones that type nothing, and `alt` chords.

@@ -59,13 +59,6 @@ const SHADE: Color = Color {
 /// fade.
 const AWAY_SCALE: f32 = 0.92;
 
-/// Width of the ring around what is selected, in logical pixels.
-const RING_WIDTH: f32 = 3.0;
-
-/// Corner radius of a window's ring, in logical pixels, as Windows 11
-/// rounds windows.
-const WINDOW_RADIUS: f32 = 8.0;
-
 /// Opacity below which a card is out of sight.
 const UNSEEN: f32 = 0.01;
 
@@ -450,25 +443,16 @@ impl Screen {
     self.arranged.columns
   }
 
-  /// Rings card `selected`, and its window `window`, unringing the rest.
+  /// Marks card `selected`, dimming the others, and window `window`,
+  /// which takes a focused window's border; nothing for `None`.
   pub(super) fn mark(
-    &self,
+    &mut self,
     selected: Option<usize>,
     window: Option<isize>,
   ) -> crate::Result<()> {
-    let Some(look) = &self.look else {
-      return Ok(());
-    };
-    for (index, (card, pose)) in
-      self.cards.iter().zip(&self.arranged.poses).enumerate()
-    {
-      let is_selected = selected == Some(index);
-      card.mark(
-        is_selected,
-        window.filter(|_| is_selected),
-        look,
-        pose.scale,
-      )?;
+    for (index, card) in self.cards.iter_mut().enumerate() {
+      let is_shaded = selected.is_some_and(|selected| selected != index);
+      card.mark(is_shaded, window)?;
     }
     Ok(())
   }
@@ -713,9 +697,6 @@ fn card_look(screen: &OverviewScreen, style: &OverviewStyle) -> CardLook {
     radius: style.corner_radius * scale_factor,
     label_size: style.cards.clamped_label_size() * scale_factor,
     text: style.text,
-    accent: style.accent,
-    ring: RING_WIDTH * scale_factor,
-    window_radius: WINDOW_RADIUS * scale_factor,
   }
 }
 

@@ -1,6 +1,6 @@
 //! What a card shows, in its own pixels: its wallpaper, its workspace's
-//! windows, a "+" for a workspace not active yet, and the rings marking
-//! what is selected, clipped to rounded corners.
+//! windows, a "+" for a workspace not active yet, and a shade dimming it
+//! while another card is selected, clipped to rounded corners.
 //!
 //! A flat card has one face. A bent card has one per strip, each cut to
 //! its slice and turned a little more than the last; they share every
@@ -8,18 +8,23 @@
 
 use windows::{
   core::ComInterface,
-  Foundation::Numerics::Vector3,
+  Foundation::Numerics::{Vector2, Vector3},
   UI::Composition::{
     CompositionRoundedRectangleGeometry, CompositionSurfaceBrush,
     Compositor, ContainerVisual, SpriteVisual,
   },
 };
 
-use super::{
-  motion::{size, CardProps},
-  ring::{Ring, RingPlace},
+use super::motion::{size, CardProps};
+use crate::{platform_impl::composition::to_ui_color, Color};
+
+/// What dims a card while another is selected.
+const SHADE: Color = Color {
+  r: 0,
+  g: 0,
+  b: 0,
+  a: 255,
 };
-use crate::Color;
 
 pub(super) struct Face {
   /// Clipped to the card's rounded corners.
@@ -31,11 +36,6 @@ pub(super) struct Face {
   /// says.
   content: ContainerVisual,
   plus: SpriteVisual,
-
-  /// Around the card while selected, and around its window under the
-  /// cursor.
-  ring: Ring,
-  window_ring: Ring,
 }
 
 impl Face {
@@ -58,14 +58,19 @@ impl Face {
     props.bind_content(compositor, &content.cast()?)?;
     let plus = compositor.CreateSpriteVisual()?;
     plus.SetIsVisible(false)?;
+    let shade = compositor.CreateSpriteVisual()?;
+    shade.SetRelativeSizeAdjustment(Vector2 { X: 1.0, Y: 1.0 })?;
+    shade.SetBrush(
+      &compositor.CreateColorBrushWithColor(to_ui_color(SHADE))?,
+    )?;
+    props.bind_shade(compositor, &shade.cast()?)?;
     let children = root.Children()?;
     children.InsertAtTop(&wallpaper_sprite)?;
     children.InsertAtTop(&content)?;
     children.InsertAtTop(&plus)?;
+    children.InsertAtTop(&shade)?;
 
     parent.Children()?.InsertAtTop(&root)?;
-    let ring = Ring::create(compositor, &root)?;
-    let window_ring = Ring::create(compositor, &content)?;
     let wallpaper = wallpaper_sprite;
     Ok(Self {
       root,
@@ -73,8 +78,6 @@ impl Face {
       wallpaper,
       content,
       plus,
-      ring,
-      window_ring,
     })
   }
 
@@ -101,11 +104,6 @@ impl Face {
     Ok(())
   }
 
-  /// Draws the window ring over windows just added.
-  pub fn raise_window_ring(&self) -> crate::Result<()> {
-    self.window_ring.raise()
-  }
-
   /// Shows `plus`, its brush, size and offset, in the middle of a
   /// workspace not active yet, its wallpaper faded; or neither.
   pub fn show_plus(
@@ -123,17 +121,5 @@ impl Face {
       self.plus.SetOffset(offset)?;
     }
     Ok(())
-  }
-
-  /// Rings the card at `card` and a window at `window`, in `color`; each
-  /// hidden for `None`.
-  pub fn mark(
-    &self,
-    card: Option<&RingPlace>,
-    window: Option<&RingPlace>,
-    color: Color,
-  ) -> crate::Result<()> {
-    self.ring.show(card, color)?;
-    self.window_ring.show(window, color)
   }
 }

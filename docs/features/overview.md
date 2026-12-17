@@ -41,6 +41,15 @@ coverflow) are left out of drawing once each motion ends.
   card, it moves there. A workspace not active yet (the **+** card) just takes it. Dropped off
   every card, it stays where it was.
 
+### Selection
+
+Each window shows its border as the WM's border overlay draws it (`window_effects`), scaled
+with the card: the selected window the focused window's border, the others the border they have
+unfocused (urgent or other). The cards not selected on the selection's screen dim a little.
+On close, the marks go but the border of the window focused then, so the zoom lands on the
+desktop as it looks. A fullscreen window's border is left out with
+`hide_border_on_fullscreen`, as on the desktop.
+
 ### Keyboard
 
 - Arrows: the card that way, in rows for `grid` and `curve`, along the row or ring otherwise.
@@ -136,12 +145,12 @@ The thread only reacts to messages, input and frames; nothing is stepped per fra
 - **Instant open.** The card zoomed out of shows DWM thumbnails of its windows at their real
   places until their captures land, so the first frame needs no capture.
 - **Bent cards** (`curve`, `carousel`) are 12 strips, each holding its own copy of the card's
-  face (wallpaper, windows, rings) clipped to its slice and turned about the upright axis
+  face (wallpaper, windows, borders) clipped to its slice and turned about the upright axis
   only, all sharing the same captures: a bent card draws as much as a flat one. Each strip
   spans the straight line between its two ends on the arc, and its clip reaches 0.75 px under
   its neighbours, so the antialiased edges fall on the card rather than on what's behind.
   Hit-testing goes through the same strip math as the drawing.
-- **One hop per card.** A card's faces, strips and rings are built in a single call onto the
+- **One hop per card.** A card's faces and strips are built in a single call onto the
   composition thread.
 - **Text** (names, the search box, the settings panel) is laid out by DirectWrite and drawn
   into composition surfaces.

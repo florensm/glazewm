@@ -117,6 +117,30 @@ pub struct OverviewWindow {
   /// Opacity its `transparency` effect gives it, from 0 to 255; DWM's
   /// thumbnails of it don't carry it.
   pub opacity: u8,
+
+  /// Its border as the WM draws it while it isn't focused, if it has one.
+  pub border: Option<OverviewBorder>,
+
+  /// Its border as the WM draws it while focused, which it takes while
+  /// selected.
+  pub selected_border: Option<OverviewBorder>,
+}
+
+/// A window's border, as the WM's border overlay draws it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OverviewBorder {
+  /// Its color, the overlay's opacity taken in.
+  pub color: Color,
+
+  /// How far it reaches past the window's edge, in physical pixels.
+  pub width: f32,
+
+  /// How far it also reaches in under the window's edge, in physical
+  /// pixels.
+  pub overlap: f32,
+
+  /// Corner radius of its outer edge, in physical pixels.
+  pub corner_radius: f32,
 }
 
 impl OverviewWindow {
@@ -134,7 +158,7 @@ impl OverviewWindow {
 /// Look of the overview.
 #[derive(Clone, Debug, PartialEq)]
 pub struct OverviewStyle {
-  /// Selection and highlights.
+  /// Highlights of the settings panel and search.
   pub accent: Color,
 
   /// Background of the settings panel.

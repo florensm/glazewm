@@ -1,16 +1,18 @@
 //! One window on a card: its live capture, where it sits on its
 //! workspace, faded in as the capture's first frame lands, or shown by a
-//! DWM thumbnail until then.
+//! DWM thumbnail until then; and its border, as the WM draws it.
 
 use std::rc::Rc;
 
 use windows::{
-  core::{h, HSTRING},
+  core::{h, ComInterface, HSTRING},
   Foundation::Numerics::{Vector2, Vector3},
   Win32::Foundation::{HWND, RECT},
   UI::Composition::{
-    CompositionPropertySet, CompositionSurfaceBrush, Compositor,
-    ContainerVisual, SpriteVisual,
+    CompositionColorBrush, CompositionPropertySet,
+    CompositionRoundedRectangleGeometry, CompositionSpriteShape,
+    CompositionSurfaceBrush, Compositor, ContainerVisual, ShapeVisual,
+    SpriteVisual,
   },
 };
 
@@ -21,7 +23,7 @@ use super::{
 use crate::{
   dwm_thumbnail::{clip_rects, Look, Thumbnail},
   platform_impl::composition::{to_ui_color, with_composition_thread},
-  window_class, Color, Rect,
+  window_class, Color, OverviewBorder, Rect,
 };
 
 /// How opaque a window stays on its card while dragged off it.
@@ -45,16 +47,27 @@ const MISS_SPRING: SpringFeel = SpringFeel {
   period: std::time::Duration::from_millis(30),
 };
 
-/// A window's visual on a card: a sprite on each of its faces' content,
-/// all reading one set of properties.
+/// A window's visual on a card: a sprite and its border on each of its
+/// faces' content, all reading one set of properties.
 pub(super) struct WindowVisual {
   hwnd: isize,
 
-  /// Its sprite on each face, and the face's content it is on.
-  copies: Vec<(SpriteVisual, ContainerVisual)>,
+  /// Its copy on each face.
+  copies: Vec<WindowCopy>,
 
-  /// `Alpha`, `Lift` and `Miss`, which every copy's opacity reads.
+  /// `Alpha`, `Lift`, `Miss` and `Stand`, which every copy's opacity
+  /// reads.
   props: CompositionPropertySet,
+
+  /// Every copy's border's color.
+  border_brush: CompositionColorBrush,
+
+  /// Its border while not selected, and while selected.
+  borders: [Option<OverviewBorder>; 2],
+  is_selected: bool,
+
+  /// Whether its thumbnail shows it, which its border then shows with.
+  is_standing_in: bool,
 
   /// Kept running while shown.
   feed: Rc<Feed>,
@@ -70,6 +83,16 @@ pub(super) struct WindowVisual {
   miss: Spring,
 }
 
+/// A window's sprite and border on one face, and the face's content they
+/// are on.
+struct WindowCopy {
+  sprite: SpriteVisual,
+  border: ShapeVisual,
+  shape: CompositionSpriteShape,
+  geometry: CompositionRoundedRectangleGeometry,
+  parent: ContainerVisual,
+}
+
 impl WindowVisual {
   /// A visual of `feed`, window `hwnd`'s capture, for each of `parents`,
   /// not yet added to them. Until the capture's first frame, a DWM
@@ -80,14 +103,16 @@ impl WindowVisual {
     parents: &[ContainerVisual],
     thumbnail_on: Option<HWND>,
   ) -> crate::Result<Self> {
-    let (props, miss) = with_composition_thread(move |compositor, _| {
-      let props = compositor.CreatePropertySet()?;
-      props.InsertScalar(h!("Alpha"), 1.0)?;
-      props.InsertScalar(h!("Lift"), 1.0)?;
-      let miss =
-        Spring::bind(&compositor, &props, "Miss", MISS_SPRING, 0.01)?;
-      Ok((props, miss))
-    })?;
+    let (props, miss, border_brush) =
+      with_composition_thread(move |compositor, _| {
+        let props = compositor.CreatePropertySet()?;
+        props.InsertScalar(h!("Alpha"), 1.0)?;
+        props.InsertScalar(h!("Lift"), 1.0)?;
+        props.InsertScalar(h!("Stand"), 0.0)?;
+        let miss =
+          Spring::bind(&compositor, &props, "Miss", MISS_SPRING, 0.01)?;
+        Ok((props, miss, compositor.CreateColorBrush()?))
+      })?;
 
     // Hidden until placed.
     let thumbnail =
@@ -99,6 +124,10 @@ impl WindowVisual {
       hwnd,
       copies: Vec::new(),
       props,
+      border_brush,
+      borders: [None; 2],
+      is_selected: false,
+      is_standing_in: false,
       feed,
       rect: Rect::from_xy(0, 0, 0, 0),
       alpha: 1.0,
@@ -116,21 +145,48 @@ impl WindowVisual {
     parents: &[ContainerVisual],
   ) -> crate::Result<()> {
     self.detach();
-    let (brush, ready, props) = (
+    let (brush, ready, props, border_brush) = (
       self.feed.brush().clone(),
       self.feed.ready().clone(),
       self.props.clone(),
+      self.border_brush.clone(),
     );
-    let count = parents.len();
-    let sprites = with_composition_thread(move |compositor, _| {
-      (0..count)
-        .map(|_| copy(&compositor, &brush, &ready, &props))
+    let parents = parents.to_vec();
+    self.copies = with_composition_thread(move |compositor, _| {
+      parents
+        .into_iter()
+        .map(|parent| {
+          copy(&compositor, &brush, &ready, &props, &border_brush, parent)
+        })
         .collect::<windows::core::Result<Vec<_>>>()
     })?;
-    self.copies =
-      sprites.into_iter().zip(parents.iter().cloned()).collect();
     let rect = self.rect.clone();
     self.place(&rect, self.alpha)
+  }
+
+  /// Takes `border` as its border while not selected, and
+  /// `selected_border` while selected, as the WM draws them.
+  pub fn set_borders(
+    &mut self,
+    border: Option<OverviewBorder>,
+    selected_border: Option<OverviewBorder>,
+  ) -> crate::Result<()> {
+    let borders = [border, selected_border];
+    if borders == self.borders {
+      return Ok(());
+    }
+    self.borders = borders;
+    self.draw_border()
+  }
+
+  /// Draws its border as the WM does for a focused window if
+  /// `is_selected`, else as for the others.
+  pub fn set_selected(&mut self, is_selected: bool) -> crate::Result<()> {
+    if is_selected == self.is_selected {
+      return Ok(());
+    }
+    self.is_selected = is_selected;
+    self.draw_border()
   }
 
   pub fn hwnd(&self) -> isize {
@@ -162,17 +218,59 @@ impl WindowVisual {
   /// Puts it at `rect`, in its card's content's pixels, `alpha` opaque.
   #[allow(clippy::cast_precision_loss)]
   pub fn place(&mut self, rect: &Rect, alpha: f32) -> crate::Result<()> {
+    let is_moved = *rect != self.rect;
     self.rect = rect.clone();
     self.alpha = alpha.clamp(0.0, 1.0);
-    for (sprite, _) in &self.copies {
-      sprite.SetOffset(Vector3 {
+    for copy in &self.copies {
+      copy.sprite.SetOffset(Vector3 {
         X: rect.x() as f32,
         Y: rect.y() as f32,
         Z: 0.0,
       })?;
-      sprite.SetSize(size(rect.width() as f32, rect.height() as f32))?;
+      copy
+        .sprite
+        .SetSize(size(rect.width() as f32, rect.height() as f32))?;
     }
     self.props.InsertScalar(h!("Alpha"), self.alpha)?;
+    if is_moved {
+      self.draw_border()?;
+    }
+    Ok(())
+  }
+
+  /// Draws every copy's border as its look has it now, or hides it.
+  #[allow(clippy::cast_precision_loss)]
+  fn draw_border(&self) -> crate::Result<()> {
+    let border = self.borders[usize::from(self.is_selected)];
+    let Some(border) = border else {
+      for copy in &self.copies {
+        copy.border.SetIsVisible(false)?;
+      }
+      return Ok(());
+    };
+
+    let place = BorderPlace::new(&border, &self.rect);
+    self.border_brush.SetColor(to_ui_color(border.color))?;
+    for copy in &self.copies {
+      copy.border.SetOffset(Vector3 {
+        X: place.offset.0,
+        Y: place.offset.1,
+        Z: 0.0,
+      })?;
+      copy.border.SetSize(size(place.size.0, place.size.1))?;
+      copy.shape.SetStrokeThickness(place.thickness)?;
+      copy.geometry.SetOffset(Vector2 {
+        X: place.inset,
+        Y: place.inset,
+      })?;
+      copy
+        .geometry
+        .SetSize(size(place.stroke.0, place.stroke.1))?;
+      copy
+        .geometry
+        .SetCornerRadius(size(place.radius, place.radius))?;
+      copy.border.SetIsVisible(true)?;
+    }
     Ok(())
   }
 
@@ -198,6 +296,7 @@ impl WindowVisual {
       // Shown at once: the thumbnail showed the window until now.
       self.feed.show_ready();
       self.thumbnail = None;
+      self.stand_in(false);
       return false;
     }
 
@@ -221,6 +320,7 @@ impl WindowVisual {
 
     let Some((source, dest)) = placed else {
       thumbnail.hide();
+      self.stand_in(false);
       return true;
     };
     let result = thumbnail.set(Look {
@@ -233,23 +333,40 @@ impl WindowVisual {
     if let Err(err) = result {
       tracing::debug!("Failed to place a thumbnail: {err}");
     }
+    self.stand_in(true);
     true
   }
 
+  /// Shows its border with its thumbnail while that stands in for the
+  /// capture, which hasn't a frame yet.
+  fn stand_in(&mut self, is_standing_in: bool) {
+    if is_standing_in == self.is_standing_in {
+      return;
+    }
+    self.is_standing_in = is_standing_in;
+    let stand = if is_standing_in { 1.0 } else { 0.0 };
+    if let Err(err) = self.props.InsertScalar(h!("Stand"), stand) {
+      tracing::debug!("Failed to show a window's border: {err}");
+    }
+  }
+
   /// Adds each copy on top of its parent's visuals, which must not hold
-  /// it.
+  /// it, its border over it.
   pub fn attach(&self) -> crate::Result<()> {
-    for (sprite, parent) in &self.copies {
-      parent.Children()?.InsertAtTop(sprite)?;
+    for copy in &self.copies {
+      let children = copy.parent.Children()?;
+      children.InsertAtTop(&copy.sprite)?;
+      children.InsertAtTop(&copy.border)?;
     }
     Ok(())
   }
 
   /// Takes every copy off its parent.
   fn detach(&mut self) {
-    for (sprite, parent) in self.copies.drain(..) {
-      if let Ok(children) = parent.Children() {
-        let _ = children.Remove(&sprite);
+    for copy in self.copies.drain(..) {
+      if let Ok(children) = copy.parent.Children() {
+        let _ = children.Remove(&copy.sprite);
+        let _ = children.Remove(&copy.border);
       }
     }
   }
@@ -261,26 +378,34 @@ impl Drop for WindowVisual {
   }
 }
 
-/// A sprite of `brush`, faded in by `ready` and by `props`' `Alpha`,
-/// `Lift` and `Miss`, a grey veil over it as `Miss` rises. Must run on the
-/// composition thread.
+/// A copy on `parent`, not yet added to it: a sprite of `brush` and its
+/// border, stroked with `border_brush`, hidden. The sprite fades in by
+/// `ready` and by `props`' `Alpha`, `Lift` and `Miss`, a grey veil over it
+/// as `Miss` rises; the border fades with it, or with `Stand` while a
+/// thumbnail shows the window. Must run on the composition thread.
 fn copy(
   compositor: &Compositor,
   brush: &CompositionSurfaceBrush,
   ready: &CompositionPropertySet,
   props: &CompositionPropertySet,
-) -> windows::core::Result<SpriteVisual> {
+  border_brush: &CompositionColorBrush,
+  parent: ContainerVisual,
+) -> windows::core::Result<WindowCopy> {
+  let fade = |visual: &windows::UI::Composition::Visual, shown: &str| {
+    let animation = compositor.CreateExpressionAnimationWithExpression(
+      &HSTRING::from(format!(
+        "{shown} * s.Alpha * s.Lift * (1 - s.Miss * {})",
+        1.0 - MISS_OPACITY
+      )),
+    )?;
+    animation.SetReferenceParameter(h!("f"), ready)?;
+    animation.SetReferenceParameter(h!("s"), props)?;
+    visual.StartAnimation(h!("Opacity"), &animation)
+  };
+
   let sprite = compositor.CreateSpriteVisual()?;
   sprite.SetBrush(brush)?;
-  let fade = compositor.CreateExpressionAnimationWithExpression(
-    &HSTRING::from(format!(
-      "f.Ready * s.Alpha * s.Lift * (1 - s.Miss * {})",
-      1.0 - MISS_OPACITY
-    )),
-  )?;
-  fade.SetReferenceParameter(h!("f"), ready)?;
-  fade.SetReferenceParameter(h!("s"), props)?;
-  sprite.StartAnimation(h!("Opacity"), &fade)?;
+  fade(&sprite.cast()?, "f.Ready")?;
 
   // Grey laid over a miss, washing its colors out.
   let veil = compositor.CreateSpriteVisual()?;
@@ -293,7 +418,70 @@ fn copy(
   wash.SetReferenceParameter(h!("s"), props)?;
   veil.StartAnimation(h!("Opacity"), &wash)?;
   sprite.Children()?.InsertAtTop(&veil)?;
-  Ok(sprite)
+
+  let geometry = compositor.CreateRoundedRectangleGeometry()?;
+  let shape = compositor.CreateSpriteShapeWithGeometry(&geometry)?;
+  shape.SetStrokeBrush(border_brush)?;
+  let border = compositor.CreateShapeVisual()?;
+  border.Shapes()?.Append(&shape)?;
+  border.SetIsVisible(false)?;
+  fade(&border.cast()?, "Max(f.Ready, s.Stand)")?;
+
+  Ok(WindowCopy {
+    sprite,
+    border,
+    shape,
+    geometry,
+    parent,
+  })
+}
+
+/// Where a window's border goes, in its card's content's pixels: a ring
+/// from `width` past the window's edge to `overlap` inside it, as the
+/// WM's border overlay draws it.
+#[derive(Debug, PartialEq)]
+struct BorderPlace {
+  /// The border visual's top-left and size: the ring's outer edge.
+  offset: (f32, f32),
+  size: (f32, f32),
+
+  /// The stroke's width, and its middle line's inset from the outer
+  /// edge, size and corner radius.
+  thickness: f32,
+  inset: f32,
+  stroke: (f32, f32),
+  radius: f32,
+}
+
+impl BorderPlace {
+  #[allow(clippy::cast_precision_loss)]
+  fn new(border: &OverviewBorder, rect: &Rect) -> Self {
+    let (x, y, width, height) = (
+      rect.x() as f32,
+      rect.y() as f32,
+      rect.width() as f32,
+      rect.height() as f32,
+    );
+    let outset = border.width;
+    let size = (width + 2.0 * outset, height + 2.0 * outset);
+    // Never past the window's middle.
+    let thickness = (border.width + border.overlap)
+      .min(outset + width.min(height) / 2.0)
+      .max(0.0);
+    let inset = thickness / 2.0;
+
+    Self {
+      offset: (x - outset, y - outset),
+      size,
+      thickness,
+      inset,
+      stroke: (
+        (size.0 - thickness).max(0.0),
+        (size.1 - thickness).max(0.0),
+      ),
+      radius: (border.corner_radius - inset).max(0.0),
+    }
+  }
 }
 
 /// `hwnd`'s visible frame, without its invisible resize borders, in the
@@ -308,4 +496,52 @@ fn visible_frame(hwnd: HWND) -> Option<RECT> {
   };
   (visible.right > visible.left && visible.bottom > visible.top)
     .then_some(visible)
+}
+
+#[cfg(test)]
+mod tests {
+  use super::BorderPlace;
+  use crate::{Color, OverviewBorder, Rect};
+
+  fn border(
+    width: f32,
+    overlap: f32,
+    corner_radius: f32,
+  ) -> OverviewBorder {
+    OverviewBorder {
+      color: Color {
+        r: 0,
+        g: 0,
+        b: 0,
+        a: 255,
+      },
+      width,
+      overlap,
+      corner_radius,
+    }
+  }
+
+  /// The ring reaches `width` past the window, and `overlap` inside it,
+  /// its stroke centered between the two.
+  #[test]
+  fn a_border_rings_its_window_as_the_overlay_does() {
+    let rect = Rect::from_xy(100, 50, 800, 600);
+    let place = BorderPlace::new(&border(2.0, 1.0, 8.0), &rect);
+
+    assert_eq!(place.offset, (98.0, 48.0));
+    assert_eq!(place.size, (804.0, 604.0));
+    assert!((place.thickness - 3.0).abs() < f32::EPSILON);
+    assert!((place.inset - 1.5).abs() < f32::EPSILON);
+    assert_eq!(place.stroke, (801.0, 601.0));
+    assert!((place.radius - 6.5).abs() < f32::EPSILON);
+  }
+
+  #[test]
+  fn a_border_never_reaches_past_a_tiny_windows_middle() {
+    let rect = Rect::from_xy(0, 0, 4, 4);
+    let place = BorderPlace::new(&border(2.0, 10.0, 0.0), &rect);
+
+    assert!((place.thickness - 4.0).abs() < f32::EPSILON);
+    assert_eq!(place.radius, 0.0);
+  }
 }

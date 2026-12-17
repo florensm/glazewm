@@ -127,27 +127,33 @@ impl Overview {
     }
   }
 
-  /// Rings the selection on its screen, and nothing on the others.
-  pub(super) fn mark(&self) {
-    for (index, screen) in self.screens.iter().enumerate() {
-      let (card, window) = match &self.selection {
+  /// Marks the selection on its screen, and nothing on the others.
+  pub(super) fn mark(&mut self) {
+    let selection = self.selection.clone();
+    let cards = (0..self.screens.len())
+      .map(|index| match &selection {
         Some(selection) if selection.screen == index => (
           self.card_index(index, &selection.workspace),
           selection.window,
         ),
         _ => (None, None),
-      };
+      })
+      .collect::<Vec<_>>();
+    for (screen, (card, window)) in self.screens.iter_mut().zip(cards) {
       if let Err(err) = screen.mark(card, window) {
-        tracing::debug!("Failed to ring the selection: {err}");
+        tracing::debug!("Failed to mark the selection: {err}");
       }
     }
   }
 
-  /// Takes every ring and lean away, e.g. as the overview closes.
-  pub(super) fn unmark(&self) {
-    for screen in &self.screens {
+  /// Takes every mark and lean away, e.g. as the overview closes, but
+  /// the focused window's border, which it keeps on the desktop.
+  pub(super) fn unmark(&mut self) {
+    let focused =
+      self.frame.as_ref().and_then(|frame| frame.focused_window);
+    for screen in &mut self.screens {
       if let Err(err) =
-        screen.mark(None, None).and_then(|()| screen.unlean())
+        screen.mark(None, focused).and_then(|()| screen.unlean())
       {
         tracing::debug!("Failed to clear a screen's marks: {err}");
       }

@@ -92,6 +92,16 @@ const LEAN_SPRING: SpringFeel = SpringFeel {
 /// Smallest change of lean, in degrees, worth retargeting its springs for.
 const LEAN_STEP: f32 = 0.2;
 
+/// How a card dims while another is selected, and back: without
+/// overshoot, in about a sixth of a second.
+const SHADE_SPRING: SpringFeel = SpringFeel {
+  damping: 1.0,
+  period: Duration::from_millis(30),
+};
+
+/// How dark a card turns while another is selected, from 0 to 1.
+const SHADE: f32 = 0.28;
+
 /// The curve every zoom eases along: quick off the mark, settling gently.
 pub(super) const ZOOM_CURVE: CubicBezier =
   CubicBezier(0.16, 1.0, 0.3, 1.0);
@@ -154,6 +164,9 @@ pub(super) struct CardProps {
   /// The card's lean toward the cursor about x and y, retargeted as it
   /// moves.
   lean: Arc<[Spring; 2]>,
+
+  /// How far it dims while another card is selected.
+  shade: Arc<Spring>,
 }
 
 impl CardProps {
@@ -188,6 +201,8 @@ impl CardProps {
       Spring::bind(compositor, &props, "LeanX", LEAN_SPRING, LEAN_STEP)?,
       Spring::bind(compositor, &props, "LeanY", LEAN_SPRING, LEAN_STEP)?,
     ];
+    let shade =
+      Spring::bind(compositor, &props, "Shade", SHADE_SPRING, 0.01)?;
 
     let bind = |target: &CompositionObject,
                 property: &HSTRING,
@@ -211,7 +226,26 @@ impl CardProps {
     Ok(Self {
       props,
       lean: Arc::new(lean),
+      shade: Arc::new(shade),
     })
+  }
+
+  /// Dims `shade` by the card's `Shade`. Must run on the composition
+  /// thread.
+  pub fn bind_shade(
+    &self,
+    compositor: &Compositor,
+    shade: &CompositionObject,
+  ) -> windows::core::Result<()> {
+    let animation =
+      compositor.CreateExpressionAnimationWithExpression(h!("p.Shade"))?;
+    animation.SetReferenceParameter(h!("p"), &self.props)?;
+    shade.StartAnimation(h!("Opacity"), &animation)
+  }
+
+  /// Dims the card, as while another is selected, or brings it back.
+  pub fn set_shaded(&self, is_shaded: bool) -> crate::Result<()> {
+    self.shade.aim(if is_shaded { SHADE } else { 0.0 })
   }
 
   /// Places a strip of a bent card by its pose, the strip's middle `k`

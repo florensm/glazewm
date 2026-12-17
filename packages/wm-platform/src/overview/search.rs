@@ -112,6 +112,8 @@ mod tests {
       is_minimized: false,
       is_hidden_tab: false,
       opacity: 255,
+      border: None,
+      selected_border: None,
     }
   }
 

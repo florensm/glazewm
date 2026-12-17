@@ -106,7 +106,8 @@ to Segoe UI where it isn't installed. Default: `"Segoe UI Variable Text"`.
 
 `accent` takes any [color](Colors.md); the rest take hex.
 
-- `accent`: the selection ring and highlights. Default: the focused window's border color.
+- `accent`: highlights of the settings panel and search. Default: the focused window's border
+  color.
 - `card`: the settings panel. Default: `"#1c1c20e6"`.
 - `surface`: behind a window without a picture yet, and the search box. Default: `"#2a2a30ff"`.
 - `text`: Default: `"#f2f2f5ff"`.

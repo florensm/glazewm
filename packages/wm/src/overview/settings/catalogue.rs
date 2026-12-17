@@ -321,8 +321,8 @@ pub(super) static SETTINGS: &[Setting<OverviewConfig>] = &[
     },
     field!(look.colors.accent),
     never,
-    "Rings and highlights: the focused window's border color, the \
-     Windows accent color, or any color.",
+    "Highlights of the settings panel and search: the focused window's \
+     border color, the Windows accent color, or any color.",
   ),
   setting(
     "look.colors.card",

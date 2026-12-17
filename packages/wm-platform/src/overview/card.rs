@@ -27,7 +27,6 @@ use super::{
   face::Face,
   layout::{strip_width, Area, Pose, Room, STRIPS},
   motion::{size, CardHandles, CardProps, Track},
-  ring::RingPlace,
   text::TextPicture,
   window_visual::WindowVisual,
 };
@@ -55,13 +54,6 @@ pub(super) struct CardLook {
   pub label_size: f32,
 
   pub text: Color,
-
-  /// Color of the ring around what is selected, and its width in pixels.
-  pub accent: Color,
-  pub ring: f32,
-
-  /// Corner radius of a window, in pixels.
-  pub window_radius: f32,
 }
 
 impl CardLook {
@@ -337,50 +329,25 @@ impl Card {
         &self.fit.local(&window.rect),
         f32::from(window.opacity) / 255.0,
       )?;
+      visual.set_borders(window.border, window.selected_border)?;
       visual.attach()?;
       self.windows.push(visual);
     }
-    self.faces.iter().try_for_each(Face::raise_window_ring)
+    Ok(())
   }
 
-  /// Rings the card if `is_selected`, and its window `window`, if it
-  /// shows it, as `look` has rings at the card's `scale`.
+  /// Dims it if `is_shaded`, as while another card is selected, and
+  /// draws window `selected`'s border as the WM does a focused window's.
   pub fn mark(
-    &self,
-    is_selected: bool,
-    window: Option<isize>,
-    look: &CardLook,
-    scale: f32,
+    &mut self,
+    is_shaded: bool,
+    selected: Option<isize>,
   ) -> crate::Result<()> {
-    let scale = scale.max(0.01);
-    let (width, height) = look.room.card;
-    let card = RingPlace {
-      rect: (0.0, 0.0, width, height),
-      thickness: look.ring / scale,
-      radius: look.radius / scale,
-    };
-    let content_scale = scale * self.fit.scale.max(0.01);
-    let window = window
-      .and_then(|hwnd| self.windows.iter().find(|w| w.hwnd() == hwnd))
-      .map(|window| {
-        let rect = window.rect();
-        #[allow(clippy::cast_precision_loss)]
-        RingPlace {
-          rect: (
-            rect.x() as f32,
-            rect.y() as f32,
-            rect.width() as f32,
-            rect.height() as f32,
-          ),
-          thickness: look.ring / content_scale,
-          radius: look.window_radius / content_scale,
-        }
-      });
-    let card = is_selected.then_some(&card);
-    self
-      .faces
-      .iter()
-      .try_for_each(|face| face.mark(card, window.as_ref(), look.accent))
+    self.props.set_shaded(is_shaded)?;
+    self.windows.iter_mut().try_for_each(|window| {
+      let is_selected = selected == Some(window.hwnd());
+      window.set_selected(is_selected)
+    })
   }
 
   /// Greys and fades its windows `matches` lacks, or brings every one
