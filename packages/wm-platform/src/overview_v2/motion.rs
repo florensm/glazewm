@@ -2,14 +2,22 @@
 //! each card's transform, clip and name, so moving a card is setting or
 //! animating a few properties and the compositor does the rest.
 
-use std::time::{Duration, Instant};
+use std::{
+  cell::Cell,
+  time::{Duration, Instant},
+};
 
 use windows::{
   core::{h, ComInterface, HSTRING},
-  Foundation::Numerics::{Vector2, Vector3},
+  Foundation::{
+    IReference,
+    Numerics::{Vector2, Vector3},
+    PropertyValue,
+  },
   UI::Composition::{
     CompositionEasingFunction, CompositionGeometry, CompositionObject,
-    CompositionPropertySet, Compositor, Visual,
+    CompositionPropertySet, Compositor,
+    SpringScalarNaturalMotionAnimation, Visual,
   },
 };
 
@@ -21,8 +29,8 @@ use crate::platform_impl::{
 /// A card's transform from its pose: `layout::card_matrix`, step by step.
 const CARD_TRANSFORM: &str = "Matrix4x4.CreateTranslation(p.Origin) \
   * Matrix4x4.CreateScale(Vector3(p.Scale, p.Scale, 1)) \
-  * Matrix4x4.CreateFromAxisAngle(Vector3(1, 0, 0), ToRadians(p.RotX)) \
-  * Matrix4x4.CreateFromAxisAngle(Vector3(0, 1, 0), ToRadians(p.RotY)) \
+  * Matrix4x4.CreateFromAxisAngle(Vector3(1, 0, 0), ToRadians(p.RotX + p.LeanX)) \
+  * Matrix4x4.CreateFromAxisAngle(Vector3(0, 1, 0), ToRadians(p.RotY + p.LeanY)) \
   * Matrix4x4.CreateTranslation(p.Center) \
   * p.View";
 
@@ -36,6 +44,14 @@ const LABEL_OFFSET: &str = "Vector3(\
   p.Center.X - this.Target.Size.X * 0.5, \
   p.Center.Y - p.Origin.Y * p.Scale + p.LabelGap, \
   0)";
+
+/// How the lean toward the cursor springs: barely overshooting, settling
+/// in about a fifth of a second.
+const LEAN_DAMPING: f32 = 0.85;
+const LEAN_PERIOD: Duration = Duration::from_millis(40);
+
+/// Smallest change of lean, in degrees, worth retargeting its springs for.
+const LEAN_STEP: f32 = 0.2;
 
 /// The curve every zoom eases along: quick off the mark, settling gently.
 pub(super) const ZOOM_CURVE: CubicBezier =
@@ -93,7 +109,16 @@ impl CubicBezier {
 /// A card's pose as properties of a property set, which its visuals'
 /// expressions read.
 #[derive(Clone)]
-pub(super) struct CardProps(CompositionPropertySet);
+pub(super) struct CardProps {
+  props: CompositionPropertySet,
+
+  /// Springs easing the card's lean toward the cursor about x and y,
+  /// retargeted as it moves.
+  lean: [SpringScalarNaturalMotionAnimation; 2],
+
+  /// The lean last aimed at.
+  leaning: Cell<(f32, f32)>,
+}
 
 impl CardProps {
   /// Its properties, and `card`, its `clip` geometry and its `label`
@@ -110,6 +135,8 @@ impl CardProps {
     props.InsertScalar(h!("Scale"), 1.0)?;
     props.InsertScalar(h!("RotX"), 0.0)?;
     props.InsertScalar(h!("RotY"), 0.0)?;
+    props.InsertScalar(h!("LeanX"), 0.0)?;
+    props.InsertScalar(h!("LeanY"), 0.0)?;
     props.InsertScalar(h!("Radius"), 0.0)?;
     props.InsertScalar(h!("LabelGap"), 0.0)?;
     props
@@ -128,12 +155,23 @@ impl CardProps {
     bind(&clip.cast()?, h!("CornerRadius"), CARD_CORNER)?;
     bind(&label.cast()?, h!("Offset"), LABEL_OFFSET)?;
 
-    Ok(Self(props))
+    let spring = || -> windows::core::Result<_> {
+      let spring = compositor.CreateSpringScalarAnimation()?;
+      spring.SetDampingRatio(LEAN_DAMPING)?;
+      spring.SetPeriod(LEAN_PERIOD.into())?;
+      Ok(spring)
+    };
+
+    Ok(Self {
+      props,
+      lean: [spring()?, spring()?],
+      leaning: Cell::new((0.0, 0.0)),
+    })
   }
 
   /// Sizes it for `room`'s cards and view.
   pub fn set_room(&self, room: &Room) -> windows::core::Result<()> {
-    self.0.InsertVector3(
+    self.props.InsertVector3(
       h!("Origin"),
       Vector3 {
         X: -room.card.0 / 2.0,
@@ -142,8 +180,40 @@ impl CardProps {
       },
     )?;
     self
-      .0
+      .props
       .InsertMatrix4x4(h!("View"), to_matrix4x4(&view_matrix(room)))
+  }
+
+  /// Leans the card `about_x` and `about_y` degrees, springing there from
+  /// where it leans now. Skips changes too small to see.
+  pub fn lean_to(&self, about_x: f32, about_y: f32) -> crate::Result<()> {
+    let (x, y) = self.leaning.get();
+    if (x - about_x).abs() < LEAN_STEP && (y - about_y).abs() < LEAN_STEP {
+      return Ok(());
+    }
+    self.leaning.set((about_x, about_y));
+
+    for (spring, (name, value)) in self
+      .lean
+      .iter()
+      .zip([(h!("LeanX"), about_x), (h!("LeanY"), about_y)])
+    {
+      let target: IReference<f32> =
+        PropertyValue::CreateSingle(value)?.cast()?;
+      spring.SetFinalValue(&target)?;
+      self.props.StartAnimation(name, spring)?;
+    }
+    Ok(())
+  }
+
+  /// Stands the card straight at once.
+  pub fn unlean(&self) -> crate::Result<()> {
+    self.leaning.set((0.0, 0.0));
+    for name in [h!("LeanX"), h!("LeanY")] {
+      self.props.StopAnimation(name)?;
+      self.props.InsertScalar(name, 0.0)?;
+    }
+    Ok(())
   }
 }
 
@@ -192,7 +262,7 @@ impl Motion {
   /// Puts everything where it goes at once.
   pub fn jump(self) -> crate::Result<()> {
     for (handles, _, target) in &self.cards {
-      let props = &handles.props.0;
+      let props = &handles.props.props;
       for (name, value) in scalars(target) {
         let name = HSTRING::from(name);
         props.StopAnimation(&name)?;
@@ -245,7 +315,7 @@ impl Motion {
       };
 
       for (handles, from, target) in &self.cards {
-        let props: CompositionObject = handles.props.0.cast()?;
+        let props: CompositionObject = handles.props.props.cast()?;
         let starts = from.as_ref().map(scalars);
         for (index, (name, value)) in
           scalars(target).into_iter().enumerate()

@@ -128,7 +128,7 @@ running it. The WM must never crash; check `errors.log` and Event Viewer after e
    `perf` profiler on the desktop PC (never set `GLAZEWM_PERF` on the laptop).
 4. **Instant open.** (Done.) DWM thumbnails (`dwm_thumbnail.rs`) for the first moments, swapped for
    captures as their first frames land; captures kept a few seconds after closing.
-5. **Picking.** Arrows, wheel, mouse hover and click, Enter, digit keys, Esc; sends
+5. **Picking.** (Done.) Arrows, wheel, mouse hover and click, Enter, digit keys, Esc; sends
    `OverviewAction`s. Hover tilt toward the cursor (the `lean` setting).
 6. **Search.** Typing filters by title and app; misses grey and dim on their cards; Enter
    picks the best match. A search box drawn on screen.

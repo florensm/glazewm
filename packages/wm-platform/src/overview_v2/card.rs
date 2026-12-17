@@ -18,6 +18,7 @@ use super::{
   layout::{Pose, Room},
   math,
   motion::{size, CardHandles, CardProps, Track},
+  ring::{Ring, RingPlace},
   text::TextPicture,
   window_visual::WindowVisual,
 };
@@ -44,6 +45,13 @@ pub(super) struct CardLook {
   pub label_size: f32,
 
   pub text: Color,
+
+  /// Color of the ring around what is selected, and its width in pixels.
+  pub accent: Color,
+  pub ring: f32,
+
+  /// Corner radius of a window, in pixels.
+  pub window_radius: f32,
 }
 
 impl CardLook {
@@ -72,6 +80,11 @@ pub(super) struct Card {
 
   label: SpriteVisual,
   label_text: TextPicture,
+
+  /// Around the card while selected, and around its window under the
+  /// cursor.
+  ring: Ring,
+  window_ring: Ring,
 
   props: CardProps,
 
@@ -120,6 +133,8 @@ impl Card {
 
     cards.Children()?.InsertAtTop(&group)?;
     labels.Children()?.InsertAtTop(&label)?;
+    let ring = Ring::create(&group)?;
+    let window_ring = Ring::create(&content)?;
 
     Ok(Self {
       name: String::new(),
@@ -133,6 +148,8 @@ impl Card {
       plus_text: TextPicture::new()?,
       label,
       label_text: TextPicture::new()?,
+      ring,
+      window_ring,
       props,
       track: Track::at_rest(Pose::real((0.0, 0.0))),
       layers: (cards.clone(), labels.clone()),
@@ -238,7 +255,72 @@ impl Card {
       visual.attach()?;
       self.windows.push(visual);
     }
-    Ok(())
+    self.window_ring.raise()
+  }
+
+  /// Rings the card if `is_selected`, and its window `window`, if it
+  /// shows it, as `look` has rings at the card's `scale`.
+  pub fn mark(
+    &self,
+    is_selected: bool,
+    window: Option<isize>,
+    look: &CardLook,
+    scale: f32,
+  ) -> crate::Result<()> {
+    let scale = scale.max(0.01);
+    let (width, height) = look.room.card;
+    let card = RingPlace {
+      rect: (0.0, 0.0, width, height),
+      thickness: look.ring / scale,
+      radius: look.radius / scale,
+    };
+    self.ring.show(is_selected.then_some(&card), look.accent)?;
+
+    let content_scale = scale * self.fit.scale.max(0.01);
+    let window = window
+      .and_then(|hwnd| self.windows.iter().find(|w| w.hwnd() == hwnd))
+      .map(|window| {
+        let rect = window.rect();
+        #[allow(clippy::cast_precision_loss)]
+        RingPlace {
+          rect: (
+            rect.x() as f32,
+            rect.y() as f32,
+            rect.width() as f32,
+            rect.height() as f32,
+          ),
+          thickness: look.ring / content_scale,
+          radius: look.window_radius / content_scale,
+        }
+      });
+    self.window_ring.show(window.as_ref(), look.accent)
+  }
+
+  /// The top-most window at `point`, in the card's own pixels.
+  #[allow(clippy::cast_possible_truncation)]
+  pub fn window_at(&self, point: (f32, f32)) -> Option<isize> {
+    let fit = &self.fit;
+    if fit.scale <= 0.0 {
+      return None;
+    }
+    let x = ((point.0 - fit.offset.0) / fit.scale).round() as i32;
+    let y = ((point.1 - fit.offset.1) / fit.scale).round() as i32;
+    self
+      .windows
+      .iter()
+      .rev()
+      .find(|window| window.rect().contains_point(&crate::Point { x, y }))
+      .map(WindowVisual::hwnd)
+  }
+
+  /// Leans it toward the cursor, `about_x` and `about_y` degrees.
+  pub fn lean_to(&self, about_x: f32, about_y: f32) -> crate::Result<()> {
+    self.props.lean_to(about_x, about_y)
+  }
+
+  /// Stands it straight at once.
+  pub fn unlean(&self) -> crate::Result<()> {
+    self.props.unlean()
   }
 
   /// Moves its windows' thumbnails to where it is at `now` in `room`.

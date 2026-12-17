@@ -38,6 +38,10 @@ pub struct OverviewV2Style {
 
   /// Height of a workspace's name under its card, from 8 to 40.
   pub label_size: f32,
+
+  /// How far the card under the cursor leans toward it, in degrees, from
+  /// 0 (not at all) to 15.
+  pub lean: f32,
 }
 
 impl Default for OverviewV2Style {
@@ -50,6 +54,7 @@ impl Default for OverviewV2Style {
       dim: 0.45,
       duration_ms: 380,
       label_size: 15.0,
+      lean: 6.0,
     }
   }
 }
@@ -86,6 +91,11 @@ impl OverviewV2Style {
   #[must_use]
   pub fn clamped_label_size(&self) -> f32 {
     clamped(self.label_size, (8.0, 40.0), Self::default().label_size)
+  }
+
+  #[must_use]
+  pub fn clamped_lean(&self) -> f32 {
+    clamped(self.lean, (0.0, 15.0), Self::default().lean)
   }
 }
 

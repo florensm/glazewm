@@ -1,0 +1,452 @@
+//! What is selected in the overview, and what keys, the mouse and the WM's
+//! keybindings pick with it.
+
+use windows::Win32::{
+  Foundation::{HWND, LPARAM, WPARAM},
+  UI::WindowsAndMessaging::{
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+  },
+};
+
+use super::{
+  input::{digit_workspace, step_by, step_in_grid, Intent},
+  Overview,
+};
+use crate::{OverviewAction, OverviewInput, OverviewPick};
+
+/// One notch of the mouse wheel.
+const WHEEL_DELTA: i16 = 120;
+
+/// What is selected: a workspace's card on a screen, and maybe one of its
+/// windows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Selection {
+  /// Index of the screen, as the frame has them.
+  pub screen: usize,
+  pub workspace: String,
+  pub window: Option<isize>,
+}
+
+impl Overview {
+  /// Selects what the WM has focused: the focused window's card, or the
+  /// displayed workspace of the focused screen.
+  pub(super) fn select_focus(&mut self) {
+    let Some(frame) = &self.frame else {
+      return;
+    };
+
+    let with_window = frame.focused_window.and_then(|hwnd| {
+      frame
+        .screens
+        .iter()
+        .enumerate()
+        .find_map(|(index, screen)| {
+          let workspace = screen
+            .workspaces
+            .iter()
+            .find(|workspace| workspace.window(hwnd).is_some())?;
+          Some(Selection {
+            screen: index,
+            workspace: workspace.name.clone(),
+            window: Some(hwnd),
+          })
+        })
+    });
+    let displayed = || {
+      let index = frame
+        .screens
+        .iter()
+        .position(|screen| screen.is_focused)
+        .unwrap_or(0);
+      let screen = frame.screens.get(index)?;
+      let workspace = screen
+        .workspaces
+        .iter()
+        .find(|workspace| workspace.is_displayed)
+        .or_else(|| screen.workspaces.first())?;
+      Some(Selection {
+        screen: index,
+        workspace: workspace.name.clone(),
+        window: None,
+      })
+    };
+
+    self.selection = with_window.or_else(displayed);
+  }
+
+  /// Selects `selection`, ringing it, and tells the WM if `announce`.
+  fn select(&mut self, selection: Selection, announce: bool) {
+    if self.selection.as_ref() == Some(&selection) {
+      return;
+    }
+    self.selection = Some(selection);
+    self.mark();
+    if announce {
+      let pick = self.pick();
+      self.send(OverviewAction::Pick(pick));
+    }
+  }
+
+  /// Rings the selection on its screen, and nothing on the others.
+  pub(super) fn mark(&self) {
+    for (index, screen) in self.screens.iter().enumerate() {
+      let (card, window) = match &self.selection {
+        Some(selection) if selection.screen == index => (
+          self.card_index(index, &selection.workspace),
+          selection.window,
+        ),
+        _ => (None, None),
+      };
+      if let Err(err) = screen.mark(card, window) {
+        tracing::debug!("Failed to ring the selection: {err}");
+      }
+    }
+  }
+
+  /// Takes every ring and lean away, e.g. as the overview closes.
+  pub(super) fn unmark(&self) {
+    for screen in &self.screens {
+      if let Err(err) =
+        screen.mark(None, None).and_then(|()| screen.unlean())
+      {
+        tracing::debug!("Failed to clear a screen's marks: {err}");
+      }
+    }
+  }
+
+  /// What the WM's keybindings act on.
+  fn pick(&self) -> Option<OverviewPick> {
+    let selection = self.selection.as_ref()?;
+    let monitor = self.monitor(selection.screen)?;
+    Some(match selection.window {
+      Some(hwnd) => OverviewPick::Window { hwnd, monitor },
+      None => OverviewPick::Workspace {
+        name: selection.workspace.clone(),
+        monitor,
+      },
+    })
+  }
+
+  /// The selected window, or the focused one if on the selected card.
+  fn picked_window(&self) -> Option<isize> {
+    let selection = self.selection.as_ref()?;
+    selection.window.or_else(|| {
+      let frame = self.frame.as_ref()?;
+      let hwnd = frame.focused_window?;
+      frame
+        .screens
+        .get(selection.screen)?
+        .workspaces
+        .iter()
+        .find(|workspace| workspace.name == selection.workspace)?
+        .window(hwnd)
+        .map(|_| hwnd)
+    })
+  }
+
+  pub(super) fn on_intent(&mut self, intent: Intent) {
+    match intent {
+      Intent::Cancel => self.finish(OverviewAction::Cancel),
+      Intent::Pick => self.go(),
+      Intent::Move(direction) => {
+        let columns = self
+          .selection
+          .as_ref()
+          .and_then(|selection| self.screens.get(selection.screen))
+          .map_or(1, super::screen::Screen::columns);
+        self.step_card(|index, count| {
+          step_in_grid(index, count, columns, direction)
+        });
+      }
+      Intent::Step(by) => {
+        self.step_card(|index, count| step_by(index, count, by));
+      }
+      Intent::Digit(digit) => {
+        let Some(frame) = &self.frame else {
+          return;
+        };
+        let workspaces = frame
+          .screens
+          .iter()
+          .flat_map(|screen| screen.workspaces.iter().cloned())
+          .collect::<Vec<_>>();
+        if let Some(name) =
+          digit_workspace(digit, &workspaces, &frame.digit_workspaces)
+        {
+          self.go_to_workspace(name);
+        }
+      }
+    }
+  }
+
+  /// Takes in a keybinding of the WM's pressed while the overview has the
+  /// keyboard.
+  pub(super) fn on_input(&mut self, input: OverviewInput) {
+    match input {
+      OverviewInput::FollowFocus => {
+        self.select_focus();
+        self.mark();
+      }
+      OverviewInput::FocusWorkspace(name) => self.go_to_workspace(name),
+      OverviewInput::FocusSpecialWorkspace => {
+        if let Some(name) = self.special_workspace() {
+          self.go_to_workspace(name);
+        }
+      }
+      OverviewInput::MoveToWorkspace(name) => self.move_picked_to(name),
+      OverviewInput::MoveToSpecialWorkspace => {
+        if let Some(name) = self.special_workspace() {
+          self.move_picked_to(name);
+        }
+      }
+      OverviewInput::NextWorkspace => self.on_intent(Intent::Step(1)),
+      OverviewInput::PreviousWorkspace => self.on_intent(Intent::Step(-1)),
+      OverviewInput::CloseWindow => {
+        if let Some(hwnd) = self.picked_window() {
+          self.send(OverviewAction::CloseWindow(hwnd));
+        }
+      }
+    }
+  }
+
+  /// Takes in a mouse message to screen window `hwnd`. Returns whether it
+  /// was one.
+  pub(super) fn on_mouse(
+    &mut self,
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+  ) -> bool {
+    let Some(screen) =
+      self.screens.iter().position(|screen| screen.is(hwnd))
+    else {
+      return false;
+    };
+    let point = client_point(lparam);
+
+    match msg {
+      WM_MOUSEMOVE => self.hover(screen, point),
+      WM_LBUTTONDOWN => self.press = Some((screen, point)),
+      WM_LBUTTONUP => {
+        if self
+          .press
+          .take()
+          .is_some_and(|(pressed, _)| pressed == screen)
+        {
+          self.click(screen, point);
+        }
+      }
+      WM_MOUSEWHEEL => {
+        // The high word of `wparam` is the wheel's turn, in notches of
+        // `WHEEL_DELTA`, positive away from the user.
+        #[allow(clippy::cast_possible_truncation)]
+        let delta = ((wparam.0 >> 16) as u16).cast_signed();
+        if delta != 0 {
+          let notches = (-delta / WHEEL_DELTA).clamp(-3, 3);
+          self.on_intent(Intent::Step(if notches == 0 {
+            -i32::from(delta.signum())
+          } else {
+            notches.into()
+          }));
+        }
+      }
+      _ => return false,
+    }
+    true
+  }
+
+  /// Selects what is under the cursor at `point` on `screen`, and leans
+  /// its card toward it.
+  fn hover(&mut self, screen: usize, point: (f32, f32)) {
+    let Some(card) =
+      self.screens.get(screen).and_then(|s| s.card_at(point))
+    else {
+      self.lean(None);
+      return;
+    };
+
+    self.lean(Some((screen, card, point)));
+    let window = self.screens[screen].window_at(card, point);
+    if let Some(workspace) = self.workspace_name(screen, card) {
+      self.select(
+        Selection {
+          screen,
+          workspace,
+          window,
+        },
+        true,
+      );
+    }
+  }
+
+  /// Leans `hovered`'s card toward its point, and every other straight.
+  fn lean(&self, hovered: Option<(usize, usize, (f32, f32))>) {
+    let lean = self
+      .frame
+      .as_ref()
+      .map_or(0.0, |frame| frame.style.v2.clamped_lean());
+    for (index, screen) in self.screens.iter().enumerate() {
+      let on_it = hovered
+        .filter(|(screen, ..)| *screen == index)
+        .map(|(_, card, point)| (card, point));
+      if let Err(err) = screen.lean(on_it, lean) {
+        tracing::debug!("Failed to lean a card: {err}");
+      }
+    }
+  }
+
+  /// Goes to what was clicked at `point` on `screen`: a window, a card, or
+  /// back to the desktop off every card.
+  fn click(&mut self, screen: usize, point: (f32, f32)) {
+    let Some(card) =
+      self.screens.get(screen).and_then(|s| s.card_at(point))
+    else {
+      self.finish(OverviewAction::Cancel);
+      return;
+    };
+    let window = self.screens[screen].window_at(card, point);
+    if let Some(workspace) = self.workspace_name(screen, card) {
+      self.select(
+        Selection {
+          screen,
+          workspace,
+          window,
+        },
+        false,
+      );
+      self.go();
+    }
+  }
+
+  /// Goes to the selection: its window, or its workspace.
+  fn go(&mut self) {
+    let Some(selection) = self.selection.clone() else {
+      return;
+    };
+    let Some(monitor) = self.monitor(selection.screen) else {
+      return;
+    };
+    self.finish(match selection.window {
+      Some(hwnd) => OverviewAction::FocusWindow { hwnd, monitor },
+      None => OverviewAction::FocusWorkspace {
+        name: selection.workspace,
+        monitor,
+      },
+    });
+  }
+
+  /// Switches to workspace `name`, on the screen it has a card on.
+  fn go_to_workspace(&mut self, name: String) {
+    if let Some(monitor) = self.monitor_for(&name) {
+      self.finish(OverviewAction::FocusWorkspace { name, monitor });
+    }
+  }
+
+  /// Moves the picked window to workspace `name`, keeping the overview
+  /// open.
+  fn move_picked_to(&mut self, name: String) {
+    let (Some(hwnd), Some(monitor)) =
+      (self.picked_window(), self.monitor_for(&name))
+    else {
+      return;
+    };
+    self.send(OverviewAction::MoveWindow {
+      hwnd,
+      workspace: name,
+      monitor,
+    });
+  }
+
+  /// Selects the card `to` gives for the selected one's index and the
+  /// count of cards on its screen.
+  fn step_card(&mut self, to: impl Fn(usize, usize) -> usize) {
+    let Some(selection) = &self.selection else {
+      return;
+    };
+    let screen = selection.screen;
+    let Some(count) = self
+      .frame
+      .as_ref()
+      .and_then(|frame| frame.screens.get(screen))
+      .map(|screen| screen.workspaces.len())
+    else {
+      return;
+    };
+    let index = self.card_index(screen, &selection.workspace).unwrap_or(0);
+    if let Some(workspace) = self.workspace_name(screen, to(index, count))
+    {
+      self.select(
+        Selection {
+          screen,
+          workspace,
+          window: None,
+        },
+        true,
+      );
+    }
+  }
+
+  fn card_index(&self, screen: usize, name: &str) -> Option<usize> {
+    self
+      .frame
+      .as_ref()?
+      .screens
+      .get(screen)?
+      .workspaces
+      .iter()
+      .position(|workspace| workspace.name == name)
+  }
+
+  fn workspace_name(&self, screen: usize, card: usize) -> Option<String> {
+    let frame = self.frame.as_ref()?;
+    let workspace = frame.screens.get(screen)?.workspaces.get(card)?;
+    Some(workspace.name.clone())
+  }
+
+  /// ID of the monitor of screen `screen`.
+  fn monitor(&self, screen: usize) -> Option<u128> {
+    Some(self.frame.as_ref()?.screens.get(screen)?.id)
+  }
+
+  /// The monitor workspace `name` is picked on: the selection's screen if
+  /// it has a card there, else the first that has one, else the
+  /// selection's (where an inactive workspace is activated).
+  fn monitor_for(&self, name: &str) -> Option<u128> {
+    let frame = self.frame.as_ref()?;
+    let selected = self.selection.as_ref().map_or(0, |s| s.screen);
+    let has_card = |index: usize| self.card_index(index, name).is_some();
+    let screen = if has_card(selected) {
+      selected
+    } else {
+      (0..frame.screens.len())
+        .find(|index| has_card(*index))
+        .unwrap_or(selected)
+    };
+    self.monitor(screen)
+  }
+
+  /// Name of the special workspace, if it has a card.
+  fn special_workspace(&self) -> Option<String> {
+    self
+      .frame
+      .as_ref()?
+      .screens
+      .iter()
+      .flat_map(|screen| &screen.workspaces)
+      .find(|workspace| workspace.is_special)
+      .map(|workspace| workspace.name.clone())
+  }
+}
+
+/// The point in `lparam` of a mouse message, in the window's pixels.
+fn client_point(lparam: LPARAM) -> (f32, f32) {
+  // The low and high words are signed: negative off the window's
+  // top-left, e.g. while the mouse is captured.
+  #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+  let (x, y) = (
+    (lparam.0 as u16).cast_signed(),
+    ((lparam.0 >> 16) as u16).cast_signed(),
+  );
+  (f32::from(x), f32::from(y))
+}

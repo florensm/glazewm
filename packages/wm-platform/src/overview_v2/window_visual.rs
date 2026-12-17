@@ -82,6 +82,11 @@ impl WindowVisual {
     self.hwnd
   }
 
+  /// Where it is, in its card's content's pixels.
+  pub fn rect(&self) -> &Rect {
+    &self.rect
+  }
+
   /// Puts it at `rect`, in its card's content's pixels, `alpha` opaque.
   #[allow(clippy::cast_precision_loss)]
   pub fn place(&mut self, rect: &Rect, alpha: f32) -> crate::Result<()> {

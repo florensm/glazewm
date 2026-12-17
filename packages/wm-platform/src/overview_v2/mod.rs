@@ -15,6 +15,8 @@ mod input;
 mod layout;
 mod math;
 mod motion;
+mod picking;
+mod ring;
 mod screen;
 pub(crate) mod style;
 mod text;
@@ -50,6 +52,7 @@ use self::{
   captures::Feeds,
   input::{key_intent, Intent},
   motion::Timing,
+  picking::Selection,
   screen::{Screen, Stage},
 };
 use crate::{
@@ -96,6 +99,10 @@ const LINGER_TIMER: usize = 4;
 /// How long captures run on after a close, so a quick reopen shows them
 /// at once.
 const LINGER: Duration = Duration::from_secs(3);
+
+/// Timer on the control window that rings the selection once the open
+/// zoom ends.
+const MARK_TIMER: usize = 5;
 
 /// How long the overview waits for the WM to hide it after its last
 /// action.
@@ -354,6 +361,15 @@ struct Overview {
 
   /// Fonts of `frame`'s font family, by size.
   fonts: Option<(String, Fonts)>,
+
+  /// What is selected, which the keyboard moves and `Enter` goes to.
+  selection: Option<Selection>,
+
+  /// Whether the selection is ringed: once the open zoom ends.
+  is_marked: bool,
+
+  /// Where the left button went down: a screen's index and the point.
+  press: Option<(usize, (f32, f32))>,
 }
 
 impl Overview {
@@ -368,6 +384,9 @@ impl Overview {
       screens: Vec::new(),
       feeds: Feeds::default(),
       fonts: None,
+      selection: None,
+      is_marked: false,
+      press: None,
     }
   }
 
@@ -411,6 +430,7 @@ impl Overview {
       .position(|screen| screen.is_focused)
       .unwrap_or(0);
     self.frame = Some(frame);
+    self.select_focus();
 
     let Some(foreground) = self.screens.get(focused).map(Screen::hwnd)
     else {
@@ -436,6 +456,7 @@ impl Overview {
     }
 
     self.zoom(Some(Stage::Real), Stage::Open);
+    self.after_zoom(MARK_TIMER);
     if has_thumbnails {
       // SAFETY: The timer is on the thread's own control window.
       unsafe {
@@ -464,6 +485,27 @@ impl Overview {
     }
     self.frame = Some(frame);
     self.zoom(None, Stage::Open);
+
+    // A selected workspace that is gone leaves the selection on the
+    // WM's focus.
+    let is_gone = self.selection.as_ref().is_some_and(|selection| {
+      self
+        .frame
+        .as_ref()
+        .and_then(|frame| frame.screens.get(selection.screen))
+        .is_none_or(|screen| {
+          screen
+            .workspaces
+            .iter()
+            .all(|workspace| workspace.name != selection.workspace)
+        })
+    });
+    if is_gone {
+      self.select_focus();
+    }
+    if self.is_marked {
+      self.mark();
+    }
   }
 
   /// Closes by zooming into the workspace `frame` displays on each
@@ -484,21 +526,27 @@ impl Overview {
     if let Err(err) = self.sync_screens(&frame, true, Stage::Open) {
       tracing::warn!("Failed to update overview v2 to close: {err}");
     }
-    let timing = Timing::zoom(frame.style.v2.clamped_duration_ms());
     self.frame = Some(frame);
+    self.is_marked = false;
+    self.unmark();
     self.zoom(None, Stage::Real);
+    if !self.after_zoom(CLOSE_TIMER) {
+      self.close();
+    }
+  }
 
-    if timing.duration.is_zero() {
-      self.close();
-      return;
-    }
-    // SAFETY: The timer is on the thread's own control window.
-    let timer = unsafe {
-      SetTimer(self.control, CLOSE_TIMER, millis(timing.duration), None)
+  /// Sets timer `timer` to fire once the zoom of the shown frame's style
+  /// ends. Returns whether it did: not for a zoom taking no time.
+  fn after_zoom(&self, timer: usize) -> bool {
+    let Some(frame) = &self.frame else {
+      return false;
     };
-    if timer == 0 {
-      self.close();
-    }
+    let duration =
+      Timing::zoom(frame.style.v2.clamped_duration_ms()).duration;
+    // SAFETY: The timer is on the thread's own control window.
+    !duration.is_zero()
+      && unsafe { SetTimer(self.control, timer, millis(duration), None) }
+        != 0
   }
 
   /// Moves every screen from `from`, or from where it is, to `to`, as the
@@ -566,8 +614,12 @@ impl Overview {
       let _ = KillTimer(self.control, CLOSE_TIMER);
       let _ = KillTimer(self.control, DONE_TIMER);
       let _ = KillTimer(self.control, THUMBNAIL_TIMER);
+      let _ = KillTimer(self.control, MARK_TIMER);
     }
     self.is_closing = false;
+    self.is_marked = false;
+    self.selection = None;
+    self.press = None;
     if self.frame.take().is_none() {
       return;
     }
@@ -585,6 +637,11 @@ impl Overview {
     (self.on_action)(self.session, OverviewAction::Hidden);
   }
 
+  /// Sends `action`, keeping the overview open.
+  fn send(&self, action: OverviewAction) {
+    (self.on_action)(self.session, action);
+  }
+
   /// Sends `action`, the last of the open, unless one already was; the WM
   /// then hides the overview once focus moved on.
   fn finish(&mut self, action: OverviewAction) {
@@ -596,12 +653,6 @@ impl Overview {
     // SAFETY: The timer is on the thread's own control window.
     unsafe {
       SetTimer(self.control, DONE_TIMER, millis(DONE_TIMEOUT), None);
-    }
-  }
-
-  fn on_intent(&mut self, intent: Intent) {
-    match intent {
-      Intent::Cancel => self.finish(OverviewAction::Cancel),
     }
   }
 
@@ -625,11 +676,15 @@ impl Overview {
   /// Returns `None` for the default handling.
   fn handle(
     &mut self,
+    hwnd: HWND,
     msg: u32,
     wparam: WPARAM,
     lparam: LPARAM,
   ) -> Option<LRESULT> {
     let is_open = self.frame.is_some() && !self.is_done;
+    if is_open && self.on_mouse(hwnd, msg, wparam, lparam) {
+      return Some(LRESULT(0));
+    }
 
     match msg {
       WM_OPEN_OVERVIEW => {
@@ -648,9 +703,12 @@ impl Overview {
       WM_TOGGLE_OVERVIEW if is_open => self.on_intent(Intent::Cancel),
       WM_OVERVIEW_INPUT => {
         // SAFETY: Posted by `NativeOverviewV2::input` with an owned
-        // input. Nothing is picked yet for an input to act on, so it is
-        // dropped.
-        drop(unsafe { Box::from_raw(wparam.0 as *mut OverviewInput) });
+        // input.
+        let input =
+          unsafe { Box::from_raw(wparam.0 as *mut OverviewInput) };
+        if is_open {
+          self.on_input(*input);
+        }
       }
       WM_HIDE_OVERVIEW => self.close(),
       WM_HIDE_OVERVIEW_ON => {
@@ -661,6 +719,16 @@ impl Overview {
         self.hide_on(*frame);
       }
       WM_TIMER if wparam.0 == CLOSE_TIMER => self.close(),
+      WM_TIMER if wparam.0 == MARK_TIMER => {
+        // SAFETY: The timer is on the thread's own control window.
+        unsafe {
+          let _ = KillTimer(self.control, MARK_TIMER);
+        }
+        if is_open {
+          self.is_marked = true;
+          self.mark();
+        }
+      }
       WM_TIMER if wparam.0 == THUMBNAIL_TIMER => {
         if !self.place_thumbnails() {
           // SAFETY: The timer is on the thread's own control window.
@@ -694,7 +762,9 @@ impl Overview {
       WM_KEYDOWN | WM_SYSKEYDOWN if is_open => {
         #[allow(clippy::cast_possible_truncation)]
         let key = VIRTUAL_KEY(wparam.0 as u16);
-        self.on_intent(key_intent(key)?);
+        // Bit 29 of a system key's `lparam`: `Alt` is held.
+        let alt = msg == WM_SYSKEYDOWN && (lparam.0 >> 29) & 1 == 1;
+        self.on_intent(key_intent(key, alt)?);
       }
       _ => return None,
     }
@@ -734,7 +804,7 @@ unsafe extern "system" fn control_proc(
     _ => {}
   }
 
-  with_overview(|overview| overview.handle(msg, wparam, lparam))
+  with_overview(|overview| overview.handle(hwnd, msg, wparam, lparam))
     .flatten()
     .unwrap_or_else(|| DefWindowProcW(hwnd, msg, wparam, lparam))
 }
@@ -752,7 +822,7 @@ unsafe extern "system" fn screen_proc(
 
   // Showing, hiding and activating the window send it messages while the
   // overview is borrowed; those get the default handling.
-  with_overview(|overview| overview.handle(msg, wparam, lparam))
+  with_overview(|overview| overview.handle(hwnd, msg, wparam, lparam))
     .flatten()
     .unwrap_or_else(|| DefWindowProcW(hwnd, msg, wparam, lparam))
 }

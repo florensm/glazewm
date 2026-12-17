@@ -21,6 +21,8 @@ overview:
     # Length of the zoom in and out; 0 is instant.
     duration_ms: 380
     label_size: 15
+    # How far the card under the cursor leans toward it, in degrees.
+    lean: 6
 
   # Layout it opens on, one of `layouts` below. Tab goes through them
   # while open; `toggle-overview --layout <name>` opens a given one.

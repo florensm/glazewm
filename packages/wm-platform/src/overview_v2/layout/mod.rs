@@ -136,6 +136,39 @@ pub(super) fn arrange(
   }
 }
 
+/// Where composition draws a card in `pose` on `room`: the product the
+/// card's expression builds, in the same order.
+pub(super) fn card_matrix(pose: &Pose, room: &Room) -> Matrix {
+  let (width, height) = room.card;
+  let steps = [
+    math::translate(-width / 2.0, -height / 2.0, 0.0),
+    math::scale(pose.scale, pose.scale, 1.0),
+    math::rotate_x(pose.rot_x),
+    math::rotate_y(pose.rot_y),
+    math::translate(pose.x, pose.y, pose.z),
+    view_matrix(room),
+  ];
+  steps
+    .iter()
+    .fold(math::IDENTITY, |done, step| math::mul(&done, step))
+}
+
+/// A card's corners on screen, clockwise from its top left; `None` if any
+/// is behind the viewer.
+pub(super) fn corners(
+  pose: &Pose,
+  room: &Room,
+) -> Option<[(f32, f32); 4]> {
+  let m = card_matrix(pose, room);
+  let (width, height) = room.card;
+  Some([
+    math::project(&m, 0.0, 0.0)?,
+    math::project(&m, width, 0.0)?,
+    math::project(&m, width, height)?,
+    math::project(&m, 0.0, height)?,
+  ])
+}
+
 /// The perspective every card is seen in, from in front of the screen's
 /// middle.
 pub(super) fn view_matrix(room: &Room) -> Matrix {
@@ -145,7 +178,7 @@ pub(super) fn view_matrix(room: &Room) -> Matrix {
 
 #[cfg(test)]
 pub(super) mod tests {
-  use super::{Pose, Room};
+  use super::{corners, Pose, Room};
 
   pub const ROOM: Room = Room {
     size: (2560.0, 1440.0),
@@ -155,14 +188,17 @@ pub(super) mod tests {
     label: 30.0,
   };
 
-  /// A flat card's corners on screen, clockwise from its top left.
-  pub fn corners(pose: &Pose, room: &Room) -> [(f32, f32); 4] {
-    let (half_width, half_height) = (
-      room.card.0 * pose.scale / 2.0,
-      room.card.1 * pose.scale / 2.0,
-    );
-    let (left, right) = (pose.x - half_width, pose.x + half_width);
-    let (top, bottom) = (pose.y - half_height, pose.y + half_height);
-    [(left, top), (right, top), (right, bottom), (left, bottom)]
+  #[test]
+  fn a_real_pose_covers_its_area_exactly() {
+    let pose = Pose::real((1280.0, 696.0));
+    let quad = corners(&pose, &ROOM).expect("in front");
+    let expected =
+      [(0.0, 0.0), (2560.0, 0.0), (2560.0, 1392.0), (0.0, 1392.0)];
+    for (got, want) in quad.iter().zip(expected) {
+      assert!(
+        (got.0 - want.0).abs() < 0.01 && (got.1 - want.1).abs() < 0.01,
+        "{got:?} != {want:?}"
+      );
+    }
   }
 }

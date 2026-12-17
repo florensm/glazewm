@@ -24,6 +24,7 @@ use windows::{
 use super::{
   captures::Feeds,
   card::{Card, CardLook},
+  input,
   layout::{self, Arranged, Pose, Room},
   motion::{size, CardTarget, Motion, Timing, Track},
   screen_proc,
@@ -53,6 +54,13 @@ const SHADE: Color = Color {
 /// How large the cards not zoomed into are at the real desktop, as they
 /// fade.
 const AWAY_SCALE: f32 = 0.92;
+
+/// Width of the ring around what is selected, in logical pixels.
+const RING_WIDTH: f32 = 3.0;
+
+/// Corner radius of a window's ring, in logical pixels, as Windows 11
+/// rounds windows.
+const WINDOW_RADIUS: f32 = 8.0;
 
 /// Sizes a visual to its parent.
 const FILL_PARENT: Vector2 = Vector2 { X: 1.0, Y: 1.0 };
@@ -247,6 +255,83 @@ impl Screen {
     Ok(motion)
   }
 
+  /// The card at `point`, in the screen's pixels, where the cards rest
+  /// in the overview.
+  pub(super) fn card_at(&self, point: (f32, f32)) -> Option<usize> {
+    let room = self.look.as_ref()?.room;
+    input::card_at(&self.arranged.poses, &room, point)
+  }
+
+  /// The top-most window of card `index` at `point`, in the screen's
+  /// pixels.
+  pub(super) fn window_at(
+    &self,
+    index: usize,
+    point: (f32, f32),
+  ) -> Option<isize> {
+    let room = self.look.as_ref()?.room;
+    let pose = self.arranged.poses.get(index)?;
+    let on_card = input::point_on_card(pose, &room, point)?;
+    self.cards.get(index)?.window_at(on_card)
+  }
+
+  /// Cards per row, which the arrow keys move up and down by.
+  pub(super) fn columns(&self) -> usize {
+    self.arranged.columns
+  }
+
+  /// Rings card `selected`, and its window `window`, unringing the rest.
+  pub(super) fn mark(
+    &self,
+    selected: Option<usize>,
+    window: Option<isize>,
+  ) -> crate::Result<()> {
+    let Some(look) = &self.look else {
+      return Ok(());
+    };
+    for (index, (card, pose)) in
+      self.cards.iter().zip(&self.arranged.poses).enumerate()
+    {
+      let is_selected = selected == Some(index);
+      card.mark(
+        is_selected,
+        window.filter(|_| is_selected),
+        look,
+        pose.scale,
+      )?;
+    }
+    Ok(())
+  }
+
+  /// Leans card `hovered` toward `point` by up to `lean` degrees, and
+  /// stands the rest straight.
+  pub(super) fn lean(
+    &self,
+    hovered: Option<(usize, (f32, f32))>,
+    lean: f32,
+  ) -> crate::Result<()> {
+    let Some(look) = &self.look else {
+      return Ok(());
+    };
+    for (index, (card, pose)) in
+      self.cards.iter().zip(&self.arranged.poses).enumerate()
+    {
+      let (about_x, about_y) = match hovered {
+        Some((hovered, point)) if hovered == index && lean > 0.0 => {
+          input::lean_toward(pose, &look.room, point, lean)
+        }
+        _ => (0.0, 0.0),
+      };
+      card.lean_to(about_x, about_y)?;
+    }
+    Ok(())
+  }
+
+  /// Stands every card straight at once, e.g. before a zoom.
+  pub(super) fn unlean(&self) -> crate::Result<()> {
+    self.cards.iter().try_for_each(Card::unlean)
+  }
+
   /// Where card `index` goes at `stage`.
   fn target(&self, index: usize, stage: Stage) -> Option<CardTarget> {
     let look = self.look.as_ref()?;
@@ -389,6 +474,9 @@ fn card_look(screen: &OverviewScreen, style: &OverviewStyle) -> CardLook {
     radius: style.corner_radius * scale_factor,
     label_size: style.v2.clamped_label_size() * scale_factor,
     text: style.text,
+    accent: style.accent,
+    ring: RING_WIDTH * scale_factor,
+    window_radius: WINDOW_RADIUS * scale_factor,
   }
 }
 

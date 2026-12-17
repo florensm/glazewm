@@ -87,7 +87,7 @@ fn fit(room: &Room, count: usize, columns: usize) -> f32 {
 #[cfg(test)]
 mod tests {
   use super::arrange;
-  use crate::overview_v2::layout::tests::{corners, ROOM};
+  use crate::overview_v2::layout::{corners, tests::ROOM};
 
   #[test]
   fn cards_stay_apart_inside_the_room() {
@@ -97,7 +97,7 @@ mod tests {
       let quads = arranged
         .poses
         .iter()
-        .map(|pose| corners(pose, &ROOM))
+        .map(|pose| corners(pose, &ROOM).expect("in front"))
         .collect::<Vec<_>>();
       let [left, top, width, height] = ROOM.area;
 

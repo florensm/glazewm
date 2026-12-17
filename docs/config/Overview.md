@@ -247,8 +247,14 @@ How overview v2 looks. It shows every workspace of each monitor as a live card i
 the wallpaper dimmed. It zooms out of the displayed workspace on open, and into the picked one
 on close; the windows of the displayed workspace show from the first frame, and every window's
 live picture keeps running a few seconds after a close, so a quick reopen shows them at once.
-It closes on `Escape`, the `toggle-overview` key, or clicking another window. Its
-cards' corners and names take `corner_radius`, `font_family` and the text color from the
+
+Picking: the arrow keys and the wheel move the selection, ringed in the accent color, between
+cards; the cursor selects the card and window under it, and the card leans toward it. `Enter`
+or a click goes to what is selected (the window, else the workspace), `Alt` + a digit to that
+workspace, and a click off every card, `Escape` or the `toggle-overview` key closes without a
+pick, as does clicking another window. While it is open, the WM's keybindings act on the
+selection: e.g. `alt+shift+3` moves the selected window to workspace 3 and `alt+shift+q`
+closes it. Its cards' corners and names take `corner_radius`, `font_family` and the text color from the
 classic settings. Lengths are logical pixels.
 
 - `layout`: `grid` (default).
@@ -259,6 +265,8 @@ classic settings. Lengths are logical pixels.
 - `dim`: how dark the wallpaper turns, `0` to `1`. Default: `0.45`.
 - `duration_ms`: length of the zoom in and out, `0` (instant) to `1500`. Default: `380`.
 - `label_size`: height of a workspace's name under its card, `8` to `40`. Default: `15`.
+- `lean`: how far the card under the cursor leans toward it, in degrees, `0` (not at all) to
+  `15`. Default: `6`.
 
 ```yaml
 overview:
@@ -271,6 +279,7 @@ overview:
     dim: 0.45
     duration_ms: 380
     label_size: 15
+    lean: 6
 ```
 
 ### Hot corner
