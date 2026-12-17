@@ -1,0 +1,539 @@
+//! Overview v2: the overview rebuilt on live window captures in one
+//! composition tree per screen, every motion run by the compositor (see
+//! ADR-0004 and `docs/agents/plans/overview-v2.md`).
+//!
+//! Built next to the classic overview, with the same contract with the
+//! WM (`OverviewFrame` in, `OverviewAction` out); `overview.engine` picks
+//! which one opens.
+//!
+//! Its thread only reacts to messages: input, and frames from the WM.
+//! Nothing is stepped per frame.
+
+mod input;
+mod screen;
+
+use std::{
+  cell::RefCell,
+  sync::{mpsc, OnceLock},
+  thread,
+  time::{Duration, Instant},
+};
+
+use windows::{
+  core::w,
+  Win32::{
+    Foundation::{HWND, LPARAM, LRESULT, WPARAM},
+    System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED},
+    UI::{
+      Input::KeyboardAndMouse::VIRTUAL_KEY,
+      WindowsAndMessaging::{
+        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
+        GetMessageW, PostMessageW, PostQuitMessage, SetForegroundWindow,
+        TranslateMessage, HWND_MESSAGE, MSG, SC_KEYMENU, WA_INACTIVE,
+        WINDOW_EX_STYLE, WINDOW_STYLE, WM_ACTIVATE, WM_APP, WM_CLOSE,
+        WM_DESTROY, WM_KEYDOWN, WM_SYSCOMMAND, WM_SYSKEYDOWN,
+      },
+    },
+  },
+};
+
+use self::{
+  input::{key_intent, Intent},
+  screen::Screen,
+};
+use crate::{
+  overview::model::next_session, platform_impl, window_class,
+  OverviewAction, OverviewFrame, OverviewInput,
+};
+
+/// Posted with a `Box<Open>` in `WPARAM`.
+const WM_OPEN_OVERVIEW: u32 = WM_APP + 1;
+
+/// Posted with a `Box<OverviewFrame>` in `WPARAM` to change what an open
+/// overview shows.
+const WM_UPDATE_OVERVIEW: u32 = WM_APP + 2;
+
+/// Posted when the WM's toggle key is pressed while open.
+const WM_TOGGLE_OVERVIEW: u32 = WM_APP + 3;
+
+/// Posted to close the overview.
+const WM_HIDE_OVERVIEW: u32 = WM_APP + 4;
+
+/// Posted with a `Box<OverviewInput>` in `WPARAM`: a keybinding of the
+/// WM's pressed while the overview has the keyboard.
+const WM_OVERVIEW_INPUT: u32 = WM_APP + 5;
+
+/// What the WM thread posts to open the overview.
+struct Open {
+  session: u64,
+  frame: OverviewFrame,
+}
+
+type ActionCallback = Box<dyn Fn(u64, OverviewAction) + Send + 'static>;
+
+/// The WM's handle to overview v2, which lives on a thread of its own.
+///
+/// The WM thread only ever posts to it, so neither can stall the other.
+pub struct NativeOverviewV2 {
+  /// The overview thread's message-only window, which the WM posts to.
+  hwnd: isize,
+
+  /// Frame last posted, to skip posting identical ones. `None` while
+  /// hidden.
+  last_frame: Option<OverviewFrame>,
+
+  /// New on each open, so actions from an earlier session can be told
+  /// apart.
+  session: u64,
+}
+
+impl NativeOverviewV2 {
+  /// Starts the overview's thread, with its windows hidden. `on_action` is
+  /// called on that thread for each user action, with the session it
+  /// happened in.
+  pub fn create(on_action: ActionCallback) -> crate::Result<Self> {
+    let (ready_tx, ready_rx) = mpsc::channel();
+
+    thread::Builder::new()
+      .name("overview-v2".to_string())
+      .spawn(move || run(&ready_tx, on_action))
+      .map_err(|err| crate::Error::Platform(err.to_string()))?;
+
+    let hwnd = ready_rx
+      .recv_timeout(Duration::from_secs(5))
+      .map_err(|err| crate::Error::Platform(err.to_string()))??;
+
+    Ok(Self {
+      hwnd,
+      last_frame: None,
+      session: 0,
+    })
+  }
+
+  /// Opens the overview on `frame`, and takes keyboard focus on the
+  /// focused monitor's screen.
+  ///
+  /// Must be called on the WM thread, not the event loop thread.
+  pub fn open(&mut self, frame: OverviewFrame) {
+    self.session = next_session();
+    self.last_frame = Some(frame.clone());
+
+    self.post_boxed(
+      WM_OPEN_OVERVIEW,
+      Open {
+        session: self.session,
+        frame,
+      },
+    );
+  }
+
+  /// Shows `frame` in the open overview.
+  pub fn update(&mut self, frame: OverviewFrame) {
+    if self.last_frame.is_none()
+      || self.last_frame.as_ref() == Some(&frame)
+    {
+      return;
+    }
+
+    self.last_frame = Some(frame.clone());
+    self.post_boxed(WM_UPDATE_OVERVIEW, frame);
+  }
+
+  /// Takes in the toggle key pressed while open, which cancels it.
+  pub fn toggle(&self) {
+    self.post(WM_TOGGLE_OVERVIEW, 0);
+  }
+
+  /// Hands the open overview `input`. Returns whether it got there: not
+  /// if the overview's thread is gone.
+  #[must_use]
+  pub fn input(&self, input: OverviewInput) -> bool {
+    self.post_boxed(WM_OVERVIEW_INPUT, input)
+  }
+
+  /// Closes the overview.
+  pub fn hide(&mut self) {
+    if self.last_frame.take().is_some() {
+      self.post(WM_HIDE_OVERVIEW, 0);
+    }
+  }
+
+  /// Session of the last open, which the actions of that open carry.
+  #[must_use]
+  pub fn session(&self) -> u64 {
+    self.session
+  }
+
+  /// Posts `msg` with `payload` boxed in `WPARAM`, for the window
+  /// procedure to free. Returns whether it was posted.
+  fn post_boxed<T>(&self, msg: u32, payload: T) -> bool {
+    let payload = Box::into_raw(Box::new(payload));
+    let is_posted = self.post(msg, payload as usize);
+
+    if !is_posted {
+      // SAFETY: The post failed, so the payload is still this side's.
+      drop(unsafe { Box::from_raw(payload) });
+    }
+    is_posted
+  }
+
+  /// Returns whether the message was posted: not if the window is gone.
+  fn post(&self, msg: u32, wparam: usize) -> bool {
+    // SAFETY: Only plain values are passed; a boxed payload goes through
+    // `post_boxed`.
+    unsafe {
+      PostMessageW(HWND(self.hwnd), msg, WPARAM(wparam), LPARAM(0)).is_ok()
+    }
+  }
+}
+
+impl Drop for NativeOverviewV2 {
+  fn drop(&mut self) {
+    self.post(WM_CLOSE, 0);
+  }
+}
+
+thread_local! {
+  /// The overview, owned by its thread's message-only window.
+  static OVERVIEW: RefCell<Option<Overview>> = const { RefCell::new(None) };
+}
+
+/// Runs the overview's thread: creates its message-only window, then pumps
+/// messages until it is destroyed.
+fn run(
+  ready: &mpsc::Sender<crate::Result<isize>>,
+  on_action: ActionCallback,
+) {
+  // SAFETY: Called once at the start of this thread, which then owns
+  // windows and so wants a single-threaded apartment.
+  unsafe {
+    let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+  }
+
+  let control = match create_control_window() {
+    Ok(control) => control,
+    Err(err) => {
+      let _ = ready.send(Err(err));
+      return;
+    }
+  };
+
+  OVERVIEW.with(|cell| {
+    *cell.borrow_mut() = Some(Overview::new(on_action));
+  });
+  let _ = ready.send(Ok(control.0));
+
+  let mut msg = MSG::default();
+  // SAFETY: `msg` outlives each call and is only read after a message was
+  // retrieved into it. `GetMessageW` returns 0 on `WM_QUIT` and -1 on an
+  // error, both of which end the loop.
+  unsafe {
+    while GetMessageW(&raw mut msg, None, 0, 0).0 > 0 {
+      TranslateMessage(&raw const msg);
+      DispatchMessageW(&raw const msg);
+    }
+  }
+}
+
+/// Runs `f` on the overview, unless it is already borrowed further up the
+/// stack.
+fn with_overview<T>(f: impl FnOnce(&mut Overview) -> T) -> Option<T> {
+  OVERVIEW.with(|cell| {
+    let mut overview = cell.try_borrow_mut().ok()?;
+    overview.as_mut().map(f)
+  })
+}
+
+/// The window the WM posts to, which owns the overview.
+fn create_control_window() -> crate::Result<HWND> {
+  static REGISTERED: OnceLock<()> = OnceLock::new();
+  window_class::ensure_class_registered(
+    &REGISTERED,
+    w!("GlazeWM_OverviewV2Control"),
+    control_proc,
+  );
+
+  // SAFETY: The class is registered above.
+  let hwnd = unsafe {
+    CreateWindowExW(
+      WINDOW_EX_STYLE::default(),
+      w!("GlazeWM_OverviewV2Control"),
+      w!(""),
+      WINDOW_STYLE::default(),
+      0,
+      0,
+      0,
+      0,
+      HWND_MESSAGE,
+      None,
+      None,
+      None,
+    )
+  };
+
+  if hwnd.0 == 0 {
+    return Err(crate::Error::Platform(
+      "Failed to create the overview's control window.".to_string(),
+    ));
+  }
+
+  Ok(hwnd)
+}
+
+/// The overview, owned by its thread: a screen per monitor.
+struct Overview {
+  on_action: ActionCallback,
+
+  /// Session of the last open.
+  session: u64,
+
+  /// What is shown. `None` while hidden.
+  frame: Option<OverviewFrame>,
+
+  /// Whether it told the WM it is done (e.g. cancelled), and so only
+  /// waits for the WM to hide it.
+  is_done: bool,
+
+  /// One per monitor, kept hidden between opens.
+  screens: Vec<Screen>,
+}
+
+impl Overview {
+  fn new(on_action: ActionCallback) -> Self {
+    Self {
+      on_action,
+      session: 0,
+      frame: None,
+      is_done: false,
+      screens: Vec::new(),
+    }
+  }
+
+  /// Shows `frame` as session `session` and takes the foreground.
+  fn open(&mut self, session: u64, frame: OverviewFrame) {
+    let opening = Instant::now();
+    self.close();
+    self.session = session;
+    self.is_done = false;
+
+    if let Err(err) = self.sync_screens(&frame, false) {
+      tracing::warn!("Failed to open overview v2: {err}");
+      (self.on_action)(session, OverviewAction::Cancel);
+      (self.on_action)(session, OverviewAction::Hidden);
+      return;
+    }
+
+    for screen in &self.screens {
+      screen.show();
+    }
+
+    let focused = frame
+      .screens
+      .iter()
+      .position(|screen| screen.is_focused)
+      .unwrap_or(0);
+    self.frame = Some(frame);
+
+    let Some(foreground) = self.screens.get(focused).map(Screen::hwnd)
+    else {
+      return;
+    };
+
+    // Asked for right before it is taken: input reaching another window in
+    // between, such as releasing the keys that opened the overview, takes
+    // the permission away again.
+    platform_impl::send_foreground_input();
+
+    // SAFETY: `foreground` is one of the overview's windows, on this
+    // thread.
+    if !unsafe { SetForegroundWindow(foreground) }.as_bool() {
+      // Left open, it would look like it has the keyboard while keys go on
+      // to the window behind it.
+      tracing::warn!(
+        "Overview v2 could not take the foreground; closing it."
+      );
+      self.finish(OverviewAction::Cancel);
+      self.close();
+      return;
+    }
+
+    tracing::debug!(
+      "Overview v2 opened, session {session}, in {:.1} ms.",
+      opening.elapsed().as_secs_f64() * 1000.0
+    );
+  }
+
+  /// Shows `frame` in the open overview.
+  fn update(&mut self, frame: OverviewFrame) {
+    if self.frame.is_none() {
+      return;
+    }
+
+    if let Err(err) = self.sync_screens(&frame, true) {
+      tracing::warn!("Failed to update overview v2: {err}");
+    }
+    self.frame = Some(frame);
+  }
+
+  /// Keeps a screen per monitor of `frame`, each covering its monitor.
+  fn sync_screens(
+    &mut self,
+    frame: &OverviewFrame,
+    is_shown: bool,
+  ) -> crate::Result<()> {
+    let count = frame.screens.len();
+    self.screens.truncate(count);
+    while self.screens.len() < count {
+      self.screens.push(Screen::new()?);
+    }
+
+    for (screen, monitor) in self.screens.iter_mut().zip(&frame.screens) {
+      screen.set_bounds(&monitor.bounds, is_shown);
+    }
+    Ok(())
+  }
+
+  /// Hides the overview, keeping its screens for the next open, and tells
+  /// the WM it did.
+  fn close(&mut self) {
+    if self.frame.take().is_none() {
+      return;
+    }
+
+    for screen in &self.screens {
+      screen.hide();
+    }
+    (self.on_action)(self.session, OverviewAction::Hidden);
+  }
+
+  /// Sends `action`, the last of the open, unless one already was; the WM
+  /// then hides the overview once focus moved on.
+  fn finish(&mut self, action: OverviewAction) {
+    if !std::mem::replace(&mut self.is_done, true) {
+      (self.on_action)(self.session, action);
+    }
+  }
+
+  fn on_intent(&mut self, intent: Intent) {
+    match intent {
+      Intent::Cancel => self.finish(OverviewAction::Cancel),
+    }
+  }
+
+  /// Closes on losing the foreground to another window, unless it is
+  /// done and waits for the WM to hide it.
+  fn on_activate(&mut self, wparam: WPARAM, lparam: LPARAM) {
+    // The low word of `wparam` is the activation state, and `lparam` the
+    // window being activated.
+    let is_inactive = (wparam.0 & 0xffff) == WA_INACTIVE as usize;
+    let is_to_own =
+      self.screens.iter().any(|screen| screen.is(HWND(lparam.0)));
+
+    if is_inactive && !is_to_own && self.frame.is_some() && !self.is_done {
+      tracing::debug!("Overview v2 lost the foreground; closing.");
+      self.close();
+      self.finish(OverviewAction::Deactivated);
+    }
+  }
+
+  /// Handles a message to the control window or a screen's window.
+  /// Returns `None` for the default handling.
+  fn handle(
+    &mut self,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+  ) -> Option<LRESULT> {
+    let is_open = self.frame.is_some() && !self.is_done;
+
+    match msg {
+      WM_OPEN_OVERVIEW => {
+        // SAFETY: Posted by `NativeOverviewV2::open` with an owned
+        // payload.
+        let open = unsafe { Box::from_raw(wparam.0 as *mut Open) };
+        self.open(open.session, open.frame);
+      }
+      WM_UPDATE_OVERVIEW => {
+        // SAFETY: Posted by `NativeOverviewV2::update` with an owned
+        // frame.
+        let frame =
+          unsafe { Box::from_raw(wparam.0 as *mut OverviewFrame) };
+        self.update(*frame);
+      }
+      WM_TOGGLE_OVERVIEW if is_open => self.on_intent(Intent::Cancel),
+      WM_OVERVIEW_INPUT => {
+        // SAFETY: Posted by `NativeOverviewV2::input` with an owned
+        // input. Nothing is picked yet for an input to act on, so it is
+        // dropped.
+        drop(unsafe { Box::from_raw(wparam.0 as *mut OverviewInput) });
+      }
+      WM_HIDE_OVERVIEW => self.close(),
+      WM_ACTIVATE => {
+        self.on_activate(wparam, lparam);
+        // Gives the window keyboard focus on activation.
+        return None;
+      }
+      // Releasing the `Alt` of the binding that opened the overview would
+      // otherwise enter menu mode, swallowing the next key press.
+      WM_SYSCOMMAND if (wparam.0 & 0xfff0) == SC_KEYMENU as usize => {}
+      // `WM_SYSKEYDOWN` while the `Alt` that opened it is still held.
+      WM_KEYDOWN | WM_SYSKEYDOWN if is_open => {
+        #[allow(clippy::cast_possible_truncation)]
+        let key = VIRTUAL_KEY(wparam.0 as u16);
+        self.on_intent(key_intent(key)?);
+      }
+      _ => return None,
+    }
+
+    Some(LRESULT(0))
+  }
+}
+
+/// Window procedure of the control window.
+unsafe extern "system" fn control_proc(
+  hwnd: HWND,
+  msg: u32,
+  wparam: WPARAM,
+  lparam: LPARAM,
+) -> LRESULT {
+  match msg {
+    WM_CLOSE => {
+      let _ = DestroyWindow(hwnd);
+      return LRESULT(0);
+    }
+    WM_DESTROY => {
+      // Dropped while no longer borrowed: the screens' windows and trees
+      // go with it.
+      OVERVIEW.with(|cell| {
+        if let Ok(mut overview) = cell.try_borrow_mut() {
+          overview.take();
+        }
+      });
+      PostQuitMessage(0);
+      return LRESULT(0);
+    }
+    _ => {}
+  }
+
+  with_overview(|overview| overview.handle(msg, wparam, lparam))
+    .flatten()
+    .unwrap_or_else(|| DefWindowProcW(hwnd, msg, wparam, lparam))
+}
+
+/// Window procedure of a screen's window.
+unsafe extern "system" fn screen_proc(
+  hwnd: HWND,
+  msg: u32,
+  wparam: WPARAM,
+  lparam: LPARAM,
+) -> LRESULT {
+  if window_class::is_close_request(msg, wparam) {
+    return LRESULT(0);
+  }
+
+  // Showing, hiding and activating the window send it messages while the
+  // overview is borrowed; those get the default handling.
+  with_overview(|overview| overview.handle(msg, wparam, lparam))
+    .flatten()
+    .unwrap_or_else(|| DefWindowProcW(hwnd, msg, wparam, lparam))
+}

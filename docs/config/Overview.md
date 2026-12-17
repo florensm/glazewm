@@ -229,6 +229,19 @@ overview:
   search_hint: true
 ```
 
+### Engine
+
+Which overview opens: `classic` (default), or `v2`, the overview being rebuilt on live window
+captures with every motion run by the compositor. `v2` is unfinished: for now it only shades
+every monitor, and closes on `Escape`, the `toggle-overview` key, or clicking another window.
+Its layouts and settings come later; the rest of this page is the classic overview's. A change
+takes effect on the next open.
+
+```yaml
+overview:
+  engine: "v2"
+```
+
 ### Hot corner
 
 A monitor corner that opens the overview when the cursor rests in it, once per visit and not

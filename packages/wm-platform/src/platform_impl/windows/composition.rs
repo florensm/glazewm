@@ -208,7 +208,7 @@ where
 
 /// Converts our `crate::Color` into a `windows::UI::Color` for Composition
 /// brushes.
-fn to_ui_color(color: crate::Color) -> Color {
+pub(crate) fn to_ui_color(color: crate::Color) -> Color {
   Color {
     A: color.a,
     B: color.b,

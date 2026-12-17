@@ -23,6 +23,7 @@ mod native_surrogate;
 mod native_window;
 mod overlays;
 mod overview;
+mod overview_v2;
 mod paint;
 mod particles;
 mod peek_surface;
@@ -80,6 +81,7 @@ pub use overview::{
     OverviewSettings, OverviewSettingsAction, OverviewSettingsNote,
   },
 };
+pub use overview_v2::NativeOverviewV2;
 pub use particles::{
   ParticleBurst, ParticleEdges, ParticleEffects, ParticleLook,
   ParticleSource, ParticleStyle,

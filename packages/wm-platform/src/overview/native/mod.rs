@@ -85,6 +85,7 @@ use crate::{
     layout::{
       Camera, CardMetrics, CardView, Placement, RectF, Spring, Zoom,
     },
+    model::next_session,
     scene::Scene,
     settings::{SettingsFocus, SettingsLayout},
     state::{
@@ -160,8 +161,8 @@ pub struct NativeOverview {
   /// hidden.
   last_frame: Option<OverviewFrame>,
 
-  /// Incremented on each open, so actions from an earlier session can be
-  /// told apart.
+  /// New on each open, so actions from an earlier session can be told
+  /// apart.
   session: u64,
 }
 
@@ -197,7 +198,7 @@ impl NativeOverview {
     frame: OverviewFrame,
     layout: OverviewLayoutMode,
   ) {
-    self.session += 1;
+    self.session = next_session();
     self.last_frame = Some(frame.clone());
 
     self.post_boxed(

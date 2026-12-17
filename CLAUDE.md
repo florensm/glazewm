@@ -46,6 +46,9 @@ in the glossary at the top of `wm/src/animation/mod.rs`. Feature docs (full refe
   panel's model and layout; `native/` is its runtime (thread, screens, cards); `thumbnail.rs`
   its thumbnails, captured windows and pictures as composition visuals
   (`platform_impl/windows/overview_visuals.rs`).
+- `overview_v2/`: the overview being rebuilt beside the old one (ADR-0004,
+  `docs/agents/plans/overview-v2.md`); `overview.engine` picks which one opens
+  (`wm/src/overview/native.rs`).
 - `listeners/`: keyboard, mouse, window, display and grab input. `overlays/`: border, backdrop,
   drop indicator windows. `tab_bar/`: stack tab bar window, layout, painting.
 - `window_peek.rs`, `peek_surface.rs`, `native_surrogate.rs`, `workspace_surrogate.rs`,

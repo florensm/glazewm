@@ -1,4 +1,7 @@
-use std::sync::Arc;
+use std::sync::{
+  atomic::{AtomicU64, Ordering},
+  Arc,
+};
 
 use serde::{Deserialize, Serialize};
 
@@ -1376,6 +1379,13 @@ pub enum OverviewInput {
 
   /// Close the picked window.
   CloseWindow,
+}
+
+/// A new overview session, unique across the process, so actions of one
+/// overview can't be taken for those of another after the WM swaps them.
+pub(crate) fn next_session() -> u64 {
+  static LAST: AtomicU64 = AtomicU64::new(0);
+  LAST.fetch_add(1, Ordering::Relaxed) + 1
 }
 
 /// What the user did in the overview.

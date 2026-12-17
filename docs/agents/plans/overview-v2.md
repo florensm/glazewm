@@ -115,7 +115,7 @@ not its DirectComposition code.
 Each phase ends with a commit on `tryout/overview-v2`, a test build cut from it, and the user
 running it. The WM must never crash; check `errors.log` and Event Viewer after each.
 
-1. **Skeleton and switch.** `overview.engine: "classic" | "v2"` config (default `classic`),
+1. **Skeleton and switch.** (Done.) `overview.engine: "classic" | "v2"` config (default `classic`),
    parsed in `wm-common/src/parsed_config.rs`, documented in `docs/config/Overview.md`.
    `NativeOverviewV2` opens a full-screen, see-through window per monitor and closes on Esc
    or the toggle key. ADR-0004 recording this plan's decisions.

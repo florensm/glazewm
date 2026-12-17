@@ -645,6 +645,9 @@ pub struct KeybindingConfig {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default, rename_all(serialize = "camelCase"))]
 pub struct OverviewConfig {
+  /// Which overview opens: the classic one, or v2 while it is built.
+  pub engine: OverviewEngine,
+
   /// Name of the layout `toggle-overview` opens on, unless it names one.
   pub layout: String,
 
@@ -672,9 +675,25 @@ pub struct OverviewConfig {
   pub effects: OverviewEffects,
 }
 
+/// Which overview `toggle-overview` opens.
+#[derive(
+  Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum OverviewEngine {
+  /// The overview built on DWM thumbnails, with every layout.
+  #[default]
+  Classic,
+
+  /// The overview rebuilt on live captures, every motion run by the
+  /// compositor. Being built: see `docs/agents/plans/overview-v2.md`.
+  V2,
+}
+
 impl Default for OverviewConfig {
   fn default() -> Self {
     Self {
+      engine: OverviewEngine::default(),
       layout: "expose".to_string(),
       layouts: OverviewLayouts::default(),
       search_hint: false,
@@ -3022,11 +3041,11 @@ mod tests {
     rgba, BackdropEffectConfig, BorderEffectConfig, BorderGlow,
     BorderGlowConfig, Color, EasingFunction, GapsConfig, GeneralConfig,
     GrabAndMoveConfig, GrabDraw, GrabModifier, HotCorner, LengthValue,
-    OverviewConfig, OverviewEffects, OverviewLayout, OverviewSwitchStyle,
-    OverviewWallpaperStyle, OverviewZoomStyle, ParticlesConfig,
-    ScrollingLayoutConfig, SpringParams, WindowEffectConfig,
-    WindowEffectsConfig, WorkspaceSwitchAnimationConfig,
-    WorkspaceSwitchStyle,
+    OverviewConfig, OverviewEffects, OverviewEngine, OverviewLayout,
+    OverviewSwitchStyle, OverviewWallpaperStyle, OverviewZoomStyle,
+    ParticlesConfig, ScrollingLayoutConfig, SpringParams,
+    WindowEffectConfig, WindowEffectsConfig,
+    WorkspaceSwitchAnimationConfig, WorkspaceSwitchStyle,
   };
 
   /// Grabbing is on by default, and only `alt` and `win` are modifiers.
@@ -3318,6 +3337,22 @@ mod tests {
     assert!(problem(serde_json::json!({ "a": null }), "b")
       .is_some_and(|problem| problem.contains("'b'")));
     assert!(problem(serde_json::json!({}), "a").is_some());
+  }
+
+  #[test]
+  fn overview_engine_reads_its_names_and_defaults_to_classic() {
+    let engine = |value: &str| {
+      serde_json::from_value::<OverviewConfig>(
+        serde_json::json!({ "engine": value }),
+      )
+      .map(|config| config.engine)
+      .ok()
+    };
+
+    assert_eq!(engine("classic"), Some(OverviewEngine::Classic));
+    assert_eq!(engine("v2"), Some(OverviewEngine::V2));
+    assert_eq!(engine("v3"), None);
+    assert_eq!(OverviewConfig::default().engine, OverviewEngine::Classic);
   }
 
   #[test]

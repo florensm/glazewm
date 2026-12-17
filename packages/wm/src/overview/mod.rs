@@ -2,8 +2,9 @@
 //! of that monitor showing its windows live where they sit, to switch to
 //! a workspace or window, or move windows between workspaces.
 //!
-//! The overview is drawn and driven by `NativeOverview` on a thread of its
-//! own; the WM decides what it shows and carries out what is picked.
+//! The overview is drawn and driven on a thread of its own, by the runtime
+//! `overview.engine` picks (see `native`); the WM decides what it shows
+//! and carries out what is picked.
 //!
 //! `frame` builds what it shows from the WM's state, `actions` carries
 //! out what is picked in it, `hot_corner` opens it from a corner of a
@@ -12,6 +13,7 @@
 mod actions;
 mod frame;
 mod hot_corner;
+mod native;
 mod settings;
 
 use std::time::Instant;
@@ -20,20 +22,22 @@ use anyhow::Context;
 use frame::overview_frame;
 use hot_corner::CornerVisit;
 pub use hot_corner::{check_hot_corner, process_hot_corner};
+use native::Native;
 use settings::SettingsSession;
 use tokio::sync::mpsc;
-use wm_common::InvokeCommand;
+use wm_common::{InvokeCommand, OverviewEngine};
 use wm_platform::{
-  Color, NativeOverview, OverviewAction, OverviewInput,
-  OverviewLayoutMode, OverviewPick, OverviewSettingsAction,
+  Color, OverviewAction, OverviewInput, OverviewLayoutMode, OverviewPick,
+  OverviewSettingsAction,
 };
 
 use crate::{user_config::UserConfig, wm_state::WmState};
 
 /// The WM's side of the overview.
 pub struct Overview {
-  /// Created on first open.
-  native: Option<NativeOverview>,
+  /// Created on first open, and again on an open after
+  /// `overview.engine` changed.
+  native: Option<Native>,
 
   /// What is shown, while open.
   open: Option<OpenOverview>,
@@ -139,7 +143,7 @@ impl Overview {
       .open
       .as_ref()
       .and(self.native.as_ref())
-      .map(NativeOverview::session)
+      .map(Native::session)
   }
 
   /// Hands the open overview `input` to act on. Returns whether it could.
@@ -201,8 +205,23 @@ impl Overview {
     self.settings.forget_changes();
   }
 
-  /// The native overview, created on first use.
-  fn native(&mut self) -> anyhow::Result<&mut NativeOverview> {
+  /// The native overview of `engine`, created on first use.
+  ///
+  /// One of another engine is replaced only once off screen; until then
+  /// it is kept, e.g. while zooming into a pick.
+  fn native(
+    &mut self,
+    engine: OverviewEngine,
+  ) -> anyhow::Result<&mut Native> {
+    let is_stale = self
+      .native
+      .as_ref()
+      .is_some_and(|native| native.engine() != engine);
+    if is_stale && !self.is_shown {
+      tracing::info!("Switching the overview to engine {engine:?}.");
+      self.native = None;
+    }
+
     if self.native.is_none() {
       let action_tx = self.action_tx.clone();
       let on_action = Box::new(move |session, action| {
@@ -211,7 +230,7 @@ impl Overview {
         }
       });
 
-      self.native = Some(NativeOverview::create(on_action)?);
+      self.native = Some(Native::create(engine, on_action)?);
     }
 
     self.native.as_mut().context("No native overview.")
@@ -339,7 +358,10 @@ pub fn toggle_overview(
     anyhow::bail!("No monitors to show the overview on.");
   }
 
-  state.overview.native()?.open(frame, layout);
+  state
+    .overview
+    .native(config.value.overview.engine)?
+    .open(frame, layout);
   state.overview.open = Some(open);
   state.overview.closing = None;
   state.overview.is_shown = true;
