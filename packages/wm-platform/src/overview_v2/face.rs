@@ -10,8 +10,8 @@ use windows::{
   core::ComInterface,
   Foundation::Numerics::Vector3,
   UI::Composition::{
-    CompositionRoundedRectangleGeometry, CompositionSurfaceBrush,
-    ContainerVisual, SpriteVisual,
+    CompositionBorderMode, CompositionRoundedRectangleGeometry,
+    CompositionSurfaceBrush, ContainerVisual, SpriteVisual,
   },
 };
 
@@ -55,6 +55,8 @@ impl Face {
     let (root, clip, wallpaper, content, plus) =
       with_composition_thread(move |compositor, _| {
         let root = compositor.CreateContainerVisual()?;
+        // Its rounded edges stay smooth inside a strip's hard ones.
+        root.SetBorderMode(CompositionBorderMode::Soft)?;
         let clip = compositor.CreateRoundedRectangleGeometry()?;
         root
           .SetClip(&compositor.CreateGeometricClipWithGeometry(&clip)?)?;

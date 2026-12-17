@@ -17,7 +17,8 @@ use windows::{
   Foundation::Numerics::Vector3,
   Win32::Foundation::{HWND, RECT},
   UI::Composition::{
-    CompositionSurfaceBrush, ContainerVisual, SpriteVisual, Visual,
+    CompositionBorderMode, CompositionSurfaceBrush, ContainerVisual,
+    SpriteVisual, Visual,
   },
 };
 
@@ -217,6 +218,9 @@ impl Card {
           .map(|index| {
             let strip = compositor.CreateContainerVisual()?;
             strip.SetClip(&compositor.CreateInsetClip()?)?;
+            // Softened, neighbouring strips' shared edges would each be
+            // half see-through, letting a hairline of what is behind show.
+            strip.SetBorderMode(CompositionBorderMode::Hard)?;
             #[allow(clippy::cast_precision_loss)]
             let k = (index as f32 + 0.5) / STRIPS as f32 - 0.5;
             props.bind_strip(&compositor, &strip.cast()?, k)?;
