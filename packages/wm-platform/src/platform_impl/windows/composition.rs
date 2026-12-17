@@ -2771,7 +2771,7 @@ fn erfc(x: f32) -> f32 {
 
 /// Bake knobs of the overview's wallpaper copies: blurred by `blur`, and
 /// otherwise as the desktop shows it.
-fn overview_wallpaper_knobs(blur: f32) -> BakeKnobs {
+pub(crate) fn overview_wallpaper_knobs(blur: f32) -> BakeKnobs {
   BakeKnobs {
     blur_amount: blur,
     saturation: 1.0,

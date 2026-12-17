@@ -71,12 +71,11 @@ impl Native {
     }
   }
 
-  /// Closes on the frame the pick brought on screen; v2 has no zoom into
-  /// the pick yet, so closes at once.
+  /// Closes by zooming into what the pick brought on screen.
   pub(super) fn hide_on(&mut self, frame: OverviewFrame) {
     match self {
       Self::Classic(native) => native.hide_on(frame),
-      Self::V2(native) => native.hide(),
+      Self::V2(native) => native.hide_on(frame),
     }
   }
 

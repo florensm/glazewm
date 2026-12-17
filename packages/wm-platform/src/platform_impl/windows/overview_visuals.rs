@@ -118,6 +118,11 @@ impl Painting {
     self.size
   }
 
+  /// A brush showing what was drawn, stretched over what it fills.
+  pub(crate) fn brush(&self) -> &CompositionSurfaceBrush {
+    &self.brush
+  }
+
   /// Draws `pixels`, `width` by `height` premultiplied BGRA rows top-down,
   /// over the whole painting, which takes their size. Waits until drawn,
   /// so a thumbnail shown next shows it.

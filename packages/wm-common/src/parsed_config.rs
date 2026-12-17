@@ -5,9 +5,9 @@ use wm_platform::{
   BackdropOverlayParams, BorderGlow, BorderOverlayParams, Color,
   CornerStyle, GrabModifier, Key, Keybinding, LengthUnit, LengthValue,
   OpacityValue, OverviewEffects, OverviewLayout, OverviewLayoutMode,
-  OverviewNamedLayout, OverviewSwitchStyle, OverviewWallpaperStyle,
-  OverviewWindowHighlight, OverviewZoomStyle, ParticleEffects,
-  ParticleLook, RectDelta,
+  OverviewNamedLayout, OverviewSwitchStyle, OverviewV2Style,
+  OverviewWallpaperStyle, OverviewWindowHighlight, OverviewZoomStyle,
+  ParticleEffects, ParticleLook, RectDelta,
 };
 
 use crate::{app_command::InvokeCommand, Layout};
@@ -673,6 +673,9 @@ pub struct OverviewConfig {
   /// Flourishes, all off by default but the picked window growing a
   /// little. The sample config sets only the lift, dim and stagger.
   pub effects: OverviewEffects,
+
+  /// Overview v2's own settings, used while `engine` is `v2`.
+  pub v2: OverviewV2Style,
 }
 
 /// Which overview `toggle-overview` opens.
@@ -702,6 +705,7 @@ impl Default for OverviewConfig {
       wallpaper: OverviewWallpaperConfig::default(),
       animation: OverviewAnimationConfig::default(),
       effects: OverviewEffects::default(),
+      v2: OverviewV2Style::default(),
     }
   }
 }

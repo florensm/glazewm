@@ -2470,6 +2470,7 @@ mod tests {
       layouts: crate::OverviewNamedLayout::defaults(),
       search_hint: true,
       particles: crate::ParticleLook::default(),
+      v2: crate::OverviewV2Style::default(),
     };
     let searching = SearchField {
       query: "term".to_string(),

@@ -8,6 +8,20 @@ overview:
   # unfinished (see docs/config/Overview.md).
   engine: "classic"
 
+  # Overview v2's own settings (see docs/config/Overview.md).
+  v2:
+    # 'grid'.
+    layout: "grid"
+    # Columns of the grid; 0 picks them.
+    grid_columns: 0
+    gap: 40
+    margin: 64
+    # How dark the wallpaper turns, from 0 to 1.
+    dim: 0.45
+    # Length of the zoom in and out; 0 is instant.
+    duration_ms: 380
+    label_size: 15
+
   # Layout it opens on, one of `layouts` below. Tab goes through them
   # while open; `toggle-overview --layout <name>` opens a given one.
   layout: "expose"

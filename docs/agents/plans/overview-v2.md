@@ -119,10 +119,10 @@ running it. The WM must never crash; check `errors.log` and Event Viewer after e
    parsed in `wm-common/src/parsed_config.rs`, documented in `docs/config/Overview.md`.
    `NativeOverviewV2` opens a full-screen, see-through window per monitor and closes on Esc
    or the toggle key. ADR-0004 recording this plan's decisions.
-2. **Static grid.** Every workspace of each monitor as a card in a grid (auto columns, as in the
+2. **Static grid.** (Done.) Every workspace of each monitor as a card in a grid (auto columns, as in the
    current `grid` layout's math; `grid_columns` override), windows as captures at their places
    inside the card, rounded clip, workspace name under the card, wallpaper backdrop dimmed.
-3. **Zoom in and out.** Opening: the current workspace zooms from full screen into its cell;
+3. **Zoom in and out.** (Done.) Opening: the current workspace zooms from full screen into its cell;
    the others fade and scale in. Closing: the picked card zooms to full screen, then the real
    desktop shows. Compositor animations only; measure work per frame with the existing
    `perf` profiler on the desktop PC (never set `GLAZEWM_PERF` on the laptop).

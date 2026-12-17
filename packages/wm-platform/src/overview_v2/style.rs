@@ -1,0 +1,123 @@
+//! Overview v2's own settings, read from `overview.v2` in the config.
+
+use serde::{Deserialize, Serialize};
+
+/// How the workspaces' cards are laid out.
+#[derive(
+  Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum OverviewV2Layout {
+  /// Rows of cards, flat.
+  #[default]
+  Grid,
+}
+
+/// Overview v2's settings. Lengths are logical pixels.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(default, rename_all(serialize = "camelCase"))]
+pub struct OverviewV2Style {
+  pub layout: OverviewV2Layout,
+
+  /// Columns of the grid, from 1 to 12; 0 picks however many show the
+  /// cards largest.
+  pub grid_columns: u32,
+
+  /// Space between cards, from 0 to 200.
+  pub gap: f32,
+
+  /// Space kept free along the screen's edges, from 0 to 300.
+  pub margin: f32,
+
+  /// How dark the wallpaper behind the cards turns, from 0 to 1.
+  pub dim: f32,
+
+  /// Length of the zoom in and out, in milliseconds, from 0 (instant) to
+  /// 1500.
+  pub duration_ms: u32,
+
+  /// Height of a workspace's name under its card, from 8 to 40.
+  pub label_size: f32,
+}
+
+impl Default for OverviewV2Style {
+  fn default() -> Self {
+    Self {
+      layout: OverviewV2Layout::default(),
+      grid_columns: 0,
+      gap: 40.0,
+      margin: 64.0,
+      dim: 0.45,
+      duration_ms: 380,
+      label_size: 15.0,
+    }
+  }
+}
+
+impl OverviewV2Style {
+  /// `grid_columns`, at most 12; `None` to pick them by the room.
+  #[must_use]
+  pub fn clamped_grid_columns(&self) -> Option<usize> {
+    usize::try_from(self.grid_columns.min(12))
+      .ok()
+      .filter(|columns| *columns > 0)
+  }
+
+  #[must_use]
+  pub fn clamped_gap(&self) -> f32 {
+    clamped(self.gap, (0.0, 200.0), Self::default().gap)
+  }
+
+  #[must_use]
+  pub fn clamped_margin(&self) -> f32 {
+    clamped(self.margin, (0.0, 300.0), Self::default().margin)
+  }
+
+  #[must_use]
+  pub fn clamped_dim(&self) -> f32 {
+    clamped(self.dim, (0.0, 1.0), Self::default().dim)
+  }
+
+  #[must_use]
+  pub fn clamped_duration_ms(&self) -> u32 {
+    self.duration_ms.min(1500)
+  }
+
+  #[must_use]
+  pub fn clamped_label_size(&self) -> f32 {
+    clamped(self.label_size, (8.0, 40.0), Self::default().label_size)
+  }
+}
+
+/// `value` within `min` and `max`, or `fallback` if it isn't a number.
+fn clamped(value: f32, (min, max): (f32, f32), fallback: f32) -> f32 {
+  if value.is_finite() {
+    value.clamp(min, max)
+  } else {
+    fallback
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::OverviewV2Style;
+
+  #[test]
+  fn settings_are_kept_within_their_ranges() {
+    let style = OverviewV2Style {
+      grid_columns: 40,
+      gap: -3.0,
+      dim: f32::NAN,
+      duration_ms: 9000,
+      ..OverviewV2Style::default()
+    };
+    assert_eq!(style.clamped_grid_columns(), Some(12));
+    assert!(style.clamped_gap().abs() < f32::EPSILON);
+    assert!(
+      (style.clamped_dim() - OverviewV2Style::default().dim).abs()
+        < f32::EPSILON
+    );
+    assert_eq!(style.clamped_duration_ms(), 1500);
+    assert_eq!(OverviewV2Style::default().clamped_grid_columns(), None);
+  }
+}

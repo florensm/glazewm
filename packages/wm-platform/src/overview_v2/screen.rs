@@ -1,11 +1,11 @@
-//! One monitor's screen: a full-screen, topmost window with a visual tree
-//! rooted on it.
+//! One monitor's screen: a full-screen, topmost window, its wallpaper
+//! dimmed behind a card per workspace.
 
 use std::sync::OnceLock;
 
 use windows::{
   core::{w, ComInterface},
-  Foundation::Numerics::Vector2,
+  Foundation::Numerics::{Vector2, Vector3},
   Win32::{
     Foundation::HWND,
     System::WinRT::Composition::ICompositorDesktopInterop,
@@ -16,39 +16,76 @@ use windows::{
     },
   },
   UI::Composition::{
-    ContainerVisual, Desktop::DesktopWindowTarget, SpriteVisual,
+    CompositionSurfaceBrush, ContainerVisual,
+    Desktop::DesktopWindowTarget, SpriteVisual,
   },
 };
 
-use super::screen_proc;
+use super::{
+  captures::Feeds,
+  card::{Card, CardLook},
+  layout::{self, Arranged, Pose, Room},
+  motion::{size, CardTarget, Motion},
+  screen_proc,
+};
 use crate::{
-  platform_impl::composition::{to_ui_color, with_composition_thread},
-  window_class, Color, Rect,
+  platform_impl::{
+    composition::{
+      overview_wallpaper_knobs, to_ui_color, with_composition_thread,
+    },
+    wallpaper_surface,
+  },
+  text::Fonts,
+  window_class, Color, OverviewScreen, OverviewStyle, Rect,
 };
 
 /// Window class of every screen's window.
 const CLASS_NAME: windows::core::PCWSTR = w!("GlazeWM_OverviewV2");
 
-/// Shade laid over the desktop, so an open overview shows.
-const SCRIM: Color = Color {
+/// Laid over the wallpaper, `dim` opaque.
+const SHADE: Color = Color {
   r: 0,
   g: 0,
   b: 0,
-  a: 0x66,
+  a: 255,
 };
+
+/// How large the cards not zoomed into are at the real desktop, as they
+/// fade.
+const AWAY_SCALE: f32 = 0.92;
 
 /// Sizes a visual to its parent.
 const FILL_PARENT: Vector2 = Vector2 { X: 1.0, Y: 1.0 };
 
+/// Where a screen's visuals go: the real desktop, which the overview
+/// zooms out of on open and back into on close, or the overview itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Stage {
+  Real,
+  Open,
+}
+
 pub(super) struct Screen {
-  /// Declared before `window`, so the tree is released before the window
-  /// it is rooted on.
-  _visuals: Visuals,
+  /// Declared before `window`, so they go before the window they are on.
+  cards: Vec<Card>,
+  visuals: Visuals,
 
   window: ScreenWindow,
 
   /// Bounds of the monitor it covers, in physical pixels.
   bounds: Rect,
+
+  /// Where its cards go, as of the last frame shown.
+  arranged: Arranged,
+
+  /// How its cards look, as of the last frame shown.
+  look: Option<CardLook>,
+
+  /// The card of the workspace displayed on the monitor.
+  displayed: Option<usize>,
+
+  /// The shade's opacity in the overview.
+  dim: f32,
 }
 
 impl Screen {
@@ -58,9 +95,17 @@ impl Screen {
     let visuals = Visuals::create(window.0)?;
 
     Ok(Self {
-      _visuals: visuals,
+      cards: Vec::new(),
+      visuals,
       window,
       bounds: Rect::from_xy(0, 0, 0, 0),
+      arranged: Arranged {
+        poses: Vec::new(),
+        columns: 1,
+      },
+      look: None,
+      displayed: None,
+      dim: 0.0,
     })
   }
 
@@ -68,20 +113,174 @@ impl Screen {
     self.window.0
   }
 
-  /// Covers `bounds` from now on, moving there at once if shown.
-  pub(super) fn set_bounds(&mut self, bounds: &Rect, is_shown: bool) {
-    if self.bounds == *bounds {
-      return;
+  /// Shows `screen`'s workspaces as `style` has them, a card each, and
+  /// covers its monitor, moving there at once if `is_shown`. Cards it
+  /// adds are put at `stage`, faded out.
+  pub(super) fn show(
+    &mut self,
+    screen: &OverviewScreen,
+    style: &OverviewStyle,
+    feeds: &mut Feeds,
+    fonts: &mut Fonts,
+    is_shown: bool,
+    stage: Stage,
+  ) -> crate::Result<()> {
+    if self.bounds != screen.bounds {
+      self.bounds = screen.bounds.clone();
+      if is_shown {
+        self.raise();
+      }
     }
-    self.bounds = bounds.clone();
-    if is_shown {
-      self.show();
+
+    if self.visuals.wallpaper_for(&screen.bounds, &screen.rect)? {
+      // Its cards show the wallpaper they were made with.
+      self.cards.clear();
     }
+    self.dim = style.v2.clamped_dim();
+
+    let look = card_look(screen, style);
+    self.arranged =
+      layout::arrange(&style.v2, &look.room, screen.workspaces.len());
+    self.displayed = screen
+      .workspaces
+      .iter()
+      .position(|workspace| workspace.is_displayed);
+    let added = self.sync_cards(screen, &look, feeds, fonts)?;
+    self.look = Some(look);
+
+    let mut appear = Motion::default();
+    for index in added {
+      if let Some(mut target) = self.target(index, stage) {
+        target.pose.opacity = 0.0;
+        appear.card(self.cards[index].handles()?, None, target);
+      }
+    }
+    appear.jump()
+  }
+
+  /// Everything of it going from `from`, if given, to `to`.
+  pub(super) fn motion(
+    &self,
+    from: Option<Stage>,
+    to: Stage,
+  ) -> crate::Result<Motion> {
+    // The card zoomed into or out of goes over those fading.
+    if to == Stage::Real || from == Some(Stage::Real) {
+      if let Some(card) = self.displayed.and_then(|i| self.cards.get(i)) {
+        card.raise()?;
+      }
+    }
+
+    let mut motion = Motion::default();
+    for (index, card) in self.cards.iter().enumerate() {
+      let Some(target) = self.target(index, to) else {
+        continue;
+      };
+      let start = from.and_then(|from| self.target(index, from));
+      motion.card(card.handles()?, start, target);
+    }
+
+    let backdrop = |stage: Stage| match stage {
+      Stage::Real => (0.0, 0.0),
+      Stage::Open => (1.0, self.dim),
+    };
+    let start = from.map(backdrop);
+    let (wallpaper, shade) = backdrop(to);
+    motion.fade(
+      self.visuals.wallpaper.cast()?,
+      start.map(|start| start.0),
+      wallpaper,
+    );
+    motion.fade(
+      self.visuals.shade.cast()?,
+      start.map(|start| start.1),
+      shade,
+    );
+    Ok(motion)
+  }
+
+  /// Where card `index` goes at `stage`.
+  fn target(&self, index: usize, stage: Stage) -> Option<CardTarget> {
+    let look = self.look.as_ref()?;
+    let arranged = *self.arranged.poses.get(index)?;
+    let open = CardTarget {
+      pose: arranged,
+      radius: look.radius,
+      label_gap: look.label_gap(),
+      label_opacity: 1.0,
+    };
+
+    Some(match stage {
+      Stage::Open => open,
+      Stage::Real if self.displayed == Some(index) => CardTarget {
+        pose: Pose::real(self.real_center(look)),
+        radius: 0.0,
+        label_opacity: 0.0,
+        ..open
+      },
+      Stage::Real => CardTarget {
+        pose: Pose {
+          scale: arranged.scale * AWAY_SCALE,
+          opacity: 0.0,
+          ..arranged
+        },
+        label_opacity: 0.0,
+        ..open
+      },
+    })
+  }
+
+  /// The middle of the working area, from the screen's top-left.
+  #[allow(clippy::cast_precision_loss)]
+  fn real_center(&self, look: &CardLook) -> (f32, f32) {
+    let work = &look.work;
+    (
+      (work.x() - self.bounds.x()) as f32 + look.room.card.0 / 2.0,
+      (work.y() - self.bounds.y()) as f32 + look.room.card.1 / 2.0,
+    )
+  }
+
+  /// Keeps a card per workspace of `screen`, in its order, reusing those
+  /// of workspaces it showed already. Returns the indices of those it
+  /// added.
+  fn sync_cards(
+    &mut self,
+    screen: &OverviewScreen,
+    look: &CardLook,
+    feeds: &mut Feeds,
+    fonts: &mut Fonts,
+  ) -> crate::Result<Vec<usize>> {
+    let mut old = std::mem::take(&mut self.cards);
+    let mut added = Vec::new();
+    for workspace in &screen.workspaces {
+      let reused = old
+        .iter()
+        .position(|card| card.name() == workspace.name)
+        .map(|index| old.swap_remove(index));
+      let card = if let Some(card) = reused {
+        card
+      } else {
+        added.push(self.cards.len());
+        Card::create(
+          &self.visuals.cards,
+          &self.visuals.labels,
+          &self.visuals.card_wallpaper,
+        )?
+      };
+      self.cards.push(card);
+    }
+    drop(old);
+
+    for (card, workspace) in self.cards.iter_mut().zip(&screen.workspaces)
+    {
+      card.show(workspace, look, feeds, fonts)?;
+    }
+    Ok(added)
   }
 
   /// Shows it over every other window on its monitor, without taking
   /// the foreground.
-  pub(super) fn show(&self) {
+  pub(super) fn raise(&self) {
     let bounds = &self.bounds;
     // SAFETY: `self.window` is the screen's window, on this thread.
     let result = unsafe {
@@ -100,11 +299,16 @@ impl Screen {
     }
   }
 
-  pub(super) fn hide(&self) {
+  /// Hides it, letting go of its cards and so of the captures only they
+  /// showed.
+  pub(super) fn hide(&mut self) {
     // SAFETY: `self.window` is the screen's window, on this thread.
     unsafe {
       ShowWindow(self.window.0, SW_HIDE);
     }
+    self.cards.clear();
+    self.look = None;
+    self.displayed = None;
   }
 
   /// Whether `hwnd` is its window.
@@ -113,13 +317,45 @@ impl Screen {
   }
 }
 
-/// The screen's visual tree.
+/// How `screen`'s cards look in `style`.
+#[allow(clippy::cast_precision_loss)]
+fn card_look(screen: &OverviewScreen, style: &OverviewStyle) -> CardLook {
+  let (bounds, work) = (&screen.bounds, &screen.rect);
+  let scale_factor = screen.scale_factor.max(0.5);
+  let room = Room::new(
+    (bounds.width() as f32, bounds.height() as f32),
+    (work.width().max(1) as f32, work.height().max(1) as f32),
+    &style.v2,
+    scale_factor,
+    0.0,
+  );
+
+  CardLook {
+    room,
+    work: work.clone(),
+    radius: style.corner_radius * scale_factor,
+    label_size: style.v2.clamped_label_size() * scale_factor,
+    text: style.text,
+  }
+}
+
+/// The screen's visual tree: the wallpaper and its shade, then the cards,
+/// then their names.
 struct Visuals {
-  /// Binds `root` to the window. Kept alive but never touched again:
+  /// Binds the tree to the window. Kept alive but never touched again:
   /// dropping it would unbind composition from the window.
   _target: DesktopWindowTarget,
-  _root: ContainerVisual,
-  _scrim: SpriteVisual,
+  wallpaper: SpriteVisual,
+  shade: SpriteVisual,
+  cards: ContainerVisual,
+  labels: ContainerVisual,
+
+  /// The working area's part of the wallpaper, which each card shows.
+  card_wallpaper: CompositionSurfaceBrush,
+
+  /// The bounds and working area, and the wallpaper's generation, the
+  /// wallpaper was set up for.
+  wallpaper_of: Option<(Rect, Rect, u64)>,
 }
 
 impl Visuals {
@@ -138,22 +374,86 @@ impl Visuals {
 
       let root = compositor.CreateContainerVisual()?;
       root.SetRelativeSizeAdjustment(FILL_PARENT)?;
-
-      let scrim = compositor.CreateSpriteVisual()?;
-      scrim.SetRelativeSizeAdjustment(FILL_PARENT)?;
-      scrim.SetBrush(
-        &compositor.CreateColorBrushWithColor(to_ui_color(SCRIM))?,
+      let wallpaper = compositor.CreateSpriteVisual()?;
+      let shade = compositor.CreateSpriteVisual()?;
+      shade.SetRelativeSizeAdjustment(FILL_PARENT)?;
+      shade.SetBrush(
+        &compositor.CreateColorBrushWithColor(to_ui_color(SHADE))?,
       )?;
+      let cards = compositor.CreateContainerVisual()?;
+      cards.SetRelativeSizeAdjustment(FILL_PARENT)?;
+      let labels = compositor.CreateContainerVisual()?;
+      labels.SetRelativeSizeAdjustment(FILL_PARENT)?;
 
-      root.Children()?.InsertAtBottom(&scrim)?;
+      let children = root.Children()?;
+      children.InsertAtTop(&wallpaper)?;
+      children.InsertAtTop(&shade)?;
+      children.InsertAtTop(&cards)?;
+      children.InsertAtTop(&labels)?;
       target.SetRoot(&root)?;
 
       Ok(Self {
         _target: target,
-        _root: root,
-        _scrim: scrim,
+        wallpaper,
+        shade,
+        cards,
+        labels,
+        card_wallpaper: compositor.CreateSurfaceBrush()?,
+        wallpaper_of: None,
       })
     })
+  }
+
+  /// Shows the wallpaper of the monitor with `bounds` and working area
+  /// `work`, baking it anew only if either or the wallpaper changed.
+  /// Returns whether it did, which gives the cards a new brush.
+  #[allow(clippy::cast_precision_loss)]
+  fn wallpaper_for(
+    &mut self,
+    bounds: &Rect,
+    work: &Rect,
+  ) -> crate::Result<bool> {
+    wallpaper_surface::poll_for_changes();
+    let wanted = (
+      bounds.clone(),
+      work.clone(),
+      wallpaper_surface::generation(),
+    );
+    if self.wallpaper_of.as_ref() == Some(&wanted) {
+      return Ok(false);
+    }
+
+    let (bounds_now, work_now) = (bounds.clone(), work.clone());
+    let (fill, monitor, crop) =
+      with_composition_thread(move |compositor, _| {
+        let knobs = overview_wallpaper_knobs(0.0);
+        let (fill, monitor) = wallpaper_surface::fill_brush(
+          &compositor,
+          &bounds_now,
+          knobs,
+          wallpaper_surface::FULL_SCALE,
+        )?;
+        let (crop, _) = wallpaper_surface::crop_brush(
+          &compositor,
+          &work_now,
+          knobs,
+          1.0,
+        )?;
+        Ok((fill, monitor, crop))
+      })?;
+
+    self.wallpaper.SetBrush(&fill)?;
+    self.wallpaper.SetOffset(Vector3 {
+      X: (monitor.x() - bounds.x()) as f32,
+      Y: (monitor.y() - bounds.y()) as f32,
+      Z: 0.0,
+    })?;
+    self
+      .wallpaper
+      .SetSize(size(monitor.width() as f32, monitor.height() as f32))?;
+    self.card_wallpaper = crop;
+    self.wallpaper_of = Some(wanted);
+    Ok(true)
   }
 }
 

@@ -232,14 +232,43 @@ overview:
 ### Engine
 
 Which overview opens: `classic` (default), or `v2`, the overview being rebuilt on live window
-captures with every motion run by the compositor. `v2` is unfinished: for now it only shades
-every monitor, and closes on `Escape`, the `toggle-overview` key, or clicking another window.
-Its layouts and settings come later; the rest of this page is the classic overview's. A change
-takes effect on the next open.
+captures with every motion run by the compositor. `v2` is unfinished; its settings are under
+`v2` below, and the rest of this page is the classic overview's. A change takes effect on the
+next open.
 
 ```yaml
 overview:
   engine: "v2"
+```
+
+### v2
+
+How overview v2 looks. It shows every workspace of each monitor as a live card in a grid, over
+the wallpaper dimmed. It zooms out of the displayed workspace on open, and into the picked one
+on close. It closes on `Escape`, the `toggle-overview` key, or clicking another window. Its
+cards' corners and names take `corner_radius`, `font_family` and the text color from the
+classic settings. Lengths are logical pixels.
+
+- `layout`: `grid` (default).
+- `grid_columns`: columns of the grid, `1` to `12`. `0` (default) picks the most that show
+  the cards largest.
+- `gap`: space between cards, `0` to `200`. Default: `40`.
+- `margin`: space kept free along the screen's edges, `0` to `300`. Default: `64`.
+- `dim`: how dark the wallpaper turns, `0` to `1`. Default: `0.45`.
+- `duration_ms`: length of the zoom in and out, `0` (instant) to `1500`. Default: `380`.
+- `label_size`: height of a workspace's name under its card, `8` to `40`. Default: `15`.
+
+```yaml
+overview:
+  engine: "v2"
+  v2:
+    layout: "grid"
+    grid_columns: 0
+    gap: 40
+    margin: 64
+    dim: 0.45
+    duration_ms: 380
+    label_size: 15
 ```
 
 ### Hot corner

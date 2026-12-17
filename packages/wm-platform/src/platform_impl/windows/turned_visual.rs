@@ -86,7 +86,7 @@ impl TurnedVisual {
 }
 
 /// A row-major matrix, multiplying row vectors, as composition takes it.
-pub(super) fn to_matrix4x4(m: &[[f32; 4]; 4]) -> Matrix4x4 {
+pub(crate) fn to_matrix4x4(m: &[[f32; 4]; 4]) -> Matrix4x4 {
   Matrix4x4 {
     M11: m[0][0],
     M12: m[0][1],

@@ -111,6 +111,7 @@ pub(super) fn overview_frame(
       layouts: overview.layouts.0.clone(),
       search_hint: overview.search_hint,
       particles: config.value.animations.particles.look(),
+      v2: overview.v2,
     },
     settings: state.overview.settings.panel(config, open),
   }

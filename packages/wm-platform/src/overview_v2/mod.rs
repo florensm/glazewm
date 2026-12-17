@@ -9,8 +9,16 @@
 //! Its thread only reacts to messages: input, and frames from the WM.
 //! Nothing is stepped per frame.
 
+mod captures;
+mod card;
 mod input;
+mod layout;
+mod math;
+mod motion;
 mod screen;
+pub(crate) mod style;
+mod text;
+mod window_visual;
 
 use std::{
   cell::RefCell,
@@ -28,21 +36,24 @@ use windows::{
       Input::KeyboardAndMouse::VIRTUAL_KEY,
       WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
-        GetMessageW, PostMessageW, PostQuitMessage, SetForegroundWindow,
-        TranslateMessage, HWND_MESSAGE, MSG, SC_KEYMENU, WA_INACTIVE,
-        WINDOW_EX_STYLE, WINDOW_STYLE, WM_ACTIVATE, WM_APP, WM_CLOSE,
-        WM_DESTROY, WM_KEYDOWN, WM_SYSCOMMAND, WM_SYSKEYDOWN,
+        GetMessageW, KillTimer, PostMessageW, PostQuitMessage,
+        SetForegroundWindow, SetTimer, TranslateMessage, HWND_MESSAGE,
+        MSG, SC_KEYMENU, WA_INACTIVE, WINDOW_EX_STYLE, WINDOW_STYLE,
+        WM_ACTIVATE, WM_APP, WM_CLOSE, WM_DESTROY, WM_KEYDOWN,
+        WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_TIMER,
       },
     },
   },
 };
 
 use self::{
+  captures::Feeds,
   input::{key_intent, Intent},
-  screen::Screen,
+  motion::Timing,
+  screen::{Screen, Stage},
 };
 use crate::{
-  overview::model::next_session, platform_impl, window_class,
+  overview::model::next_session, platform_impl, text::Fonts, window_class,
   OverviewAction, OverviewFrame, OverviewInput,
 };
 
@@ -56,12 +67,27 @@ const WM_UPDATE_OVERVIEW: u32 = WM_APP + 2;
 /// Posted when the WM's toggle key is pressed while open.
 const WM_TOGGLE_OVERVIEW: u32 = WM_APP + 3;
 
-/// Posted to close the overview.
+/// Posted to close the overview at once.
 const WM_HIDE_OVERVIEW: u32 = WM_APP + 4;
 
 /// Posted with a `Box<OverviewInput>` in `WPARAM`: a keybinding of the
 /// WM's pressed while the overview has the keyboard.
 const WM_OVERVIEW_INPUT: u32 = WM_APP + 5;
+
+/// Posted with a `Box<OverviewFrame>` in `WPARAM` to close the overview
+/// by zooming into what the frame displays.
+const WM_HIDE_OVERVIEW_ON: u32 = WM_APP + 6;
+
+/// Timer on the control window that ends the zoom into the desktop.
+const CLOSE_TIMER: usize = 1;
+
+/// Timer on the control window that closes the overview if the WM never
+/// hides it after its last action.
+const DONE_TIMER: usize = 2;
+
+/// How long the overview waits for the WM to hide it after its last
+/// action.
+const DONE_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// What the WM thread posts to open the overview.
 struct Open {
@@ -151,7 +177,15 @@ impl NativeOverviewV2 {
     self.post_boxed(WM_OVERVIEW_INPUT, input)
   }
 
-  /// Closes the overview.
+  /// Closes the overview by zooming into the workspace `frame` displays,
+  /// as the pick left the WM.
+  pub fn hide_on(&mut self, frame: OverviewFrame) {
+    if self.last_frame.take().is_some() {
+      self.post_boxed(WM_HIDE_OVERVIEW_ON, frame);
+    }
+  }
+
+  /// Closes the overview at once.
   pub fn hide(&mut self) {
     if self.last_frame.take().is_some() {
       self.post(WM_HIDE_OVERVIEW, 0);
@@ -219,7 +253,7 @@ fn run(
   };
 
   OVERVIEW.with(|cell| {
-    *cell.borrow_mut() = Some(Overview::new(on_action));
+    *cell.borrow_mut() = Some(Overview::new(control, on_action));
   });
   let _ = ready.send(Ok(control.0));
 
@@ -282,6 +316,9 @@ fn create_control_window() -> crate::Result<HWND> {
 
 /// The overview, owned by its thread: a screen per monitor.
 struct Overview {
+  /// The thread's control window, which its timers are on.
+  control: HWND,
+
   on_action: ActionCallback,
 
   /// Session of the last open.
@@ -294,18 +331,31 @@ struct Overview {
   /// waits for the WM to hide it.
   is_done: bool,
 
+  /// Whether it zooms into the desktop, to hide once there.
+  is_closing: bool,
+
   /// One per monitor, kept hidden between opens.
   screens: Vec<Screen>,
+
+  /// Captures of the windows the screens show.
+  feeds: Feeds,
+
+  /// Fonts of `frame`'s font family, by size.
+  fonts: Option<(String, Fonts)>,
 }
 
 impl Overview {
-  fn new(on_action: ActionCallback) -> Self {
+  fn new(control: HWND, on_action: ActionCallback) -> Self {
     Self {
+      control,
       on_action,
       session: 0,
       frame: None,
       is_done: false,
+      is_closing: false,
       screens: Vec::new(),
+      feeds: Feeds::default(),
+      fonts: None,
     }
   }
 
@@ -316,7 +366,16 @@ impl Overview {
     self.session = session;
     self.is_done = false;
 
-    if let Err(err) = self.sync_screens(&frame, false) {
+    // Shown first as the real desktop, to zoom out of.
+    let shown =
+      self
+        .sync_screens(&frame, false, Stage::Real)
+        .and_then(|()| {
+          self.screens.iter().try_for_each(|screen| {
+            screen.motion(None, Stage::Real)?.jump()
+          })
+        });
+    if let Err(err) = shown {
       tracing::warn!("Failed to open overview v2: {err}");
       (self.on_action)(session, OverviewAction::Cancel);
       (self.on_action)(session, OverviewAction::Hidden);
@@ -324,7 +383,7 @@ impl Overview {
     }
 
     for screen in &self.screens {
-      screen.show();
+      screen.raise();
     }
 
     let focused = frame
@@ -357,6 +416,8 @@ impl Overview {
       return;
     }
 
+    self.zoom(Some(Stage::Real), Stage::Open);
+
     tracing::debug!(
       "Overview v2 opened, session {session}, in {:.1} ms.",
       opening.elapsed().as_secs_f64() * 1000.0
@@ -369,17 +430,74 @@ impl Overview {
       return;
     }
 
-    if let Err(err) = self.sync_screens(&frame, true) {
+    if self.is_closing {
+      return;
+    }
+
+    if let Err(err) = self.sync_screens(&frame, true, Stage::Open) {
       tracing::warn!("Failed to update overview v2: {err}");
     }
     self.frame = Some(frame);
+    self.zoom(None, Stage::Open);
   }
 
-  /// Keeps a screen per monitor of `frame`, each covering its monitor.
+  /// Closes by zooming into the workspace `frame` displays on each
+  /// screen, then hides.
+  fn hide_on(&mut self, frame: OverviewFrame) {
+    if self.frame.is_none() || self.is_closing {
+      return;
+    }
+
+    // Nothing is picked from here on.
+    self.is_done = true;
+    self.is_closing = true;
+    // SAFETY: The timer is on the thread's own control window.
+    unsafe {
+      let _ = KillTimer(self.control, DONE_TIMER);
+    }
+
+    if let Err(err) = self.sync_screens(&frame, true, Stage::Open) {
+      tracing::warn!("Failed to update overview v2 to close: {err}");
+    }
+    let timing = Timing::zoom(frame.style.v2.clamped_duration_ms());
+    self.frame = Some(frame);
+    self.zoom(None, Stage::Real);
+
+    if timing.duration.is_zero() {
+      self.close();
+      return;
+    }
+    // SAFETY: The timer is on the thread's own control window.
+    let timer = unsafe {
+      SetTimer(self.control, CLOSE_TIMER, millis(timing.duration), None)
+    };
+    if timer == 0 {
+      self.close();
+    }
+  }
+
+  /// Moves every screen from `from`, or from where it is, to `to`, as the
+  /// shown frame's style times it.
+  fn zoom(&self, from: Option<Stage>, to: Stage) {
+    let Some(frame) = &self.frame else {
+      return;
+    };
+    let timing = Timing::zoom(frame.style.v2.clamped_duration_ms());
+    for screen in &self.screens {
+      if let Err(err) = screen.motion(from, to).and_then(|m| m.run(timing))
+      {
+        tracing::warn!("Failed to move an overview v2 screen: {err}");
+      }
+    }
+  }
+
+  /// Keeps a screen per monitor of `frame`, each showing that monitor's
+  /// workspaces.
   fn sync_screens(
     &mut self,
     frame: &OverviewFrame,
     is_shown: bool,
+    stage: Stage,
   ) -> crate::Result<()> {
     let count = frame.screens.len();
     self.screens.truncate(count);
@@ -387,30 +505,56 @@ impl Overview {
       self.screens.push(Screen::new()?);
     }
 
+    let family = &frame.style.font_family;
+    let fonts = match &mut self.fonts {
+      Some((shown, fonts)) if shown == family => fonts,
+      fonts => &mut fonts.insert((family.clone(), Fonts::new(family))).1,
+    };
     for (screen, monitor) in self.screens.iter_mut().zip(&frame.screens) {
-      screen.set_bounds(&monitor.bounds, is_shown);
+      screen.show(
+        monitor,
+        &frame.style,
+        &mut self.feeds,
+        fonts,
+        is_shown,
+        stage,
+      )?;
     }
+    self.feeds.drop_unused();
     Ok(())
   }
 
   /// Hides the overview, keeping its screens for the next open, and tells
   /// the WM it did.
   fn close(&mut self) {
+    // SAFETY: The timers are on the thread's own control window.
+    unsafe {
+      let _ = KillTimer(self.control, CLOSE_TIMER);
+      let _ = KillTimer(self.control, DONE_TIMER);
+    }
+    self.is_closing = false;
     if self.frame.take().is_none() {
       return;
     }
 
-    for screen in &self.screens {
+    for screen in &mut self.screens {
       screen.hide();
     }
+    self.feeds.clear();
     (self.on_action)(self.session, OverviewAction::Hidden);
   }
 
   /// Sends `action`, the last of the open, unless one already was; the WM
   /// then hides the overview once focus moved on.
   fn finish(&mut self, action: OverviewAction) {
-    if !std::mem::replace(&mut self.is_done, true) {
-      (self.on_action)(self.session, action);
+    if std::mem::replace(&mut self.is_done, true) {
+      return;
+    }
+    (self.on_action)(self.session, action);
+
+    // SAFETY: The timer is on the thread's own control window.
+    unsafe {
+      SetTimer(self.control, DONE_TIMER, millis(DONE_TIMEOUT), None);
     }
   }
 
@@ -468,6 +612,18 @@ impl Overview {
         drop(unsafe { Box::from_raw(wparam.0 as *mut OverviewInput) });
       }
       WM_HIDE_OVERVIEW => self.close(),
+      WM_HIDE_OVERVIEW_ON => {
+        // SAFETY: Posted by `NativeOverviewV2::hide_on` with an owned
+        // frame.
+        let frame =
+          unsafe { Box::from_raw(wparam.0 as *mut OverviewFrame) };
+        self.hide_on(*frame);
+      }
+      WM_TIMER if wparam.0 == CLOSE_TIMER => self.close(),
+      WM_TIMER if wparam.0 == DONE_TIMER => {
+        tracing::warn!("The WM never hid overview v2; closing it.");
+        self.close();
+      }
       WM_ACTIVATE => {
         self.on_activate(wparam, lparam);
         // Gives the window keyboard focus on activation.
@@ -487,6 +643,11 @@ impl Overview {
 
     Some(LRESULT(0))
   }
+}
+
+/// `duration` in whole milliseconds, for a timer.
+fn millis(duration: Duration) -> u32 {
+  u32::try_from(duration.as_millis()).unwrap_or(u32::MAX)
 }
 
 /// Window procedure of the control window.

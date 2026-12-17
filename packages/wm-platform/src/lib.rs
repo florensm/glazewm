@@ -81,7 +81,10 @@ pub use overview::{
     OverviewSettings, OverviewSettingsAction, OverviewSettingsNote,
   },
 };
-pub use overview_v2::NativeOverviewV2;
+pub use overview_v2::{
+  style::{OverviewV2Layout, OverviewV2Style},
+  NativeOverviewV2,
+};
 pub use particles::{
   ParticleBurst, ParticleEdges, ParticleEffects, ParticleLook,
   ParticleSource, ParticleStyle,

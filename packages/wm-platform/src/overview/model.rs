@@ -283,6 +283,9 @@ pub struct OverviewStyle {
 
   /// How its particle bursts look, as the WM's do.
   pub particles: ParticleLook,
+
+  /// Overview v2's own settings, which the classic overview ignores.
+  pub v2: crate::OverviewV2Style,
 }
 
 impl OverviewStyle {
