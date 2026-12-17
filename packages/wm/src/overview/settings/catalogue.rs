@@ -7,7 +7,7 @@
 //! a value the config wouldn't load.
 
 use serde_json::Value;
-use wm_common::OverviewConfig;
+use wm_common::{OverviewConfig, OverviewEngine};
 use wm_platform::{
   Color, OverviewExposeArrange, OverviewExposeSearch,
   OverviewExposeSearchScope, OverviewLayout, OverviewWallpaperStyle,
@@ -54,10 +54,12 @@ pub(super) enum Group {
   Wallpaper,
   Animation,
   Effects,
+  V2,
 }
 
 impl Group {
-  pub const GENERAL: [Self; 5] = [
+  pub const GENERAL: [Self; 6] = [
+    Self::V2,
     Self::Overview,
     Self::Look,
     Self::Wallpaper,
@@ -73,6 +75,19 @@ impl Group {
       Self::Wallpaper => "Wallpaper",
       Self::Animation => "Animation",
       Self::Effects => "Effects",
+      Self::V2 => "Overview v2",
+    }
+  }
+
+  /// Whether the panel lists it while `engine` opens: v2 has settings of
+  /// its own, and shares only the overview's and the look's.
+  pub fn is_listed(self, engine: OverviewEngine) -> bool {
+    match self {
+      Self::Overview | Self::Look => true,
+      Self::V2 => engine == OverviewEngine::V2,
+      Self::Layout | Self::Wallpaper | Self::Animation | Self::Effects => {
+        engine == OverviewEngine::Classic
+      }
     }
   }
 }
@@ -125,6 +140,7 @@ pub(super) enum Live {
 pub(super) enum Unit {
   Pixels,
   Milliseconds,
+  Degrees,
   None,
 }
 
@@ -133,6 +149,7 @@ impl Unit {
     match self {
       Self::Pixels => " px",
       Self::Milliseconds => " ms",
+      Self::Degrees => "\u{b0}",
       Self::None => "",
     }
   }
@@ -557,11 +574,84 @@ pub(super) static LAYOUT: &[Setting<OverviewLayout>] = &[
 /// Settings of the whole overview, as `overview` has them.
 pub(super) static GENERAL: &[Setting<OverviewConfig>] = &[
   setting(
+    "engine",
+    Group::Overview,
+    choice(&["\"classic\"", "\"v2\""]),
+    field!(engine),
+    never,
+    "Which overview opens: the classic one, or v2, being rebuilt on live \
+     captures. Takes effect on the next open.",
+  ),
+  setting(
+    "v2.layout",
+    Group::V2,
+    choice(&["\"grid\""]),
+    field!(v2.layout),
+    never,
+    "How the workspaces' cards are laid out.",
+  ),
+  setting(
+    "v2.grid_columns",
+    Group::V2,
+    number(0.0, 12.0, 1.0, Unit::None),
+    field!(v2.grid_columns),
+    needs_v2_grid,
+    "Columns of the grid; 0 picks however many show the cards largest.",
+  ),
+  setting(
+    "v2.gap",
+    Group::V2,
+    number(0.0, 200.0, 4.0, Unit::Pixels),
+    field!(v2.gap),
+    never,
+    "Space between cards.",
+  ),
+  setting(
+    "v2.margin",
+    Group::V2,
+    number(0.0, 300.0, 8.0, Unit::Pixels),
+    field!(v2.margin),
+    never,
+    "Space kept free along the screen's edges.",
+  ),
+  setting(
+    "v2.dim",
+    Group::V2,
+    number(0.0, 1.0, 0.05, Unit::None),
+    field!(v2.dim),
+    never,
+    "How dark the wallpaper behind the cards turns.",
+  ),
+  setting(
+    "v2.duration_ms",
+    Group::V2,
+    number(0.0, 1500.0, 20.0, Unit::Milliseconds),
+    field!(v2.duration_ms),
+    never,
+    "Length of the zoom in and out; 0 for none.",
+  ),
+  setting(
+    "v2.label_size",
+    Group::V2,
+    number(8.0, 40.0, 1.0, Unit::Pixels),
+    field!(v2.label_size),
+    never,
+    "Height of a workspace's name under its card.",
+  ),
+  setting(
+    "v2.lean",
+    Group::V2,
+    number(0.0, 15.0, 1.0, Unit::Degrees),
+    field!(v2.lean),
+    never,
+    "How far the card under the cursor leans toward it; 0 for not at all.",
+  ),
+  setting(
     "layout",
     Group::Overview,
     Kind::LayoutName,
     field!(layout),
-    never,
+    classic_only,
     "The layout toggle-overview opens on.",
   ),
   setting(
@@ -569,7 +659,7 @@ pub(super) static GENERAL: &[Setting<OverviewConfig>] = &[
     Group::Overview,
     Kind::Toggle,
     field!(search_hint),
-    never,
+    classic_only,
     "The \"Type to search\" field along the bottom. Typing searches \
      either way.",
   ),
@@ -665,7 +755,7 @@ pub(super) static GENERAL: &[Setting<OverviewConfig>] = &[
       live: None,
     },
     color_field!(look.colors.card),
-    never,
+    classic_only,
     "Workspace cards.",
   ),
   setting(
@@ -701,7 +791,7 @@ pub(super) static GENERAL: &[Setting<OverviewConfig>] = &[
       live: None,
     },
     color_field!(look.colors.caption),
-    never,
+    classic_only,
     "The strip under a window's title.",
   ),
   setting(
@@ -753,7 +843,7 @@ pub(super) static GENERAL: &[Setting<OverviewConfig>] = &[
       live: None,
     },
     color_field!(look.colors.search),
-    never,
+    classic_only,
     "What matched, in the search results.",
   ),
   setting(
@@ -761,7 +851,7 @@ pub(super) static GENERAL: &[Setting<OverviewConfig>] = &[
     Group::Look,
     choice(&["\"ring\"", "\"glow\"", "\"none\""]),
     field!(look.window_highlight.style),
-    never,
+    classic_only,
     "What marks the picked window: a ring, a glow fading out from its \
      edge, or only its title.",
   ),
@@ -770,7 +860,7 @@ pub(super) static GENERAL: &[Setting<OverviewConfig>] = &[
     Group::Look,
     number(0.0, 24.0, 1.0, Unit::Pixels),
     field!(look.window_highlight.width),
-    needs_highlight,
+    needs_classic_highlight,
     "The ring's thickness, or the glow's reach.",
   ),
   setting(
@@ -778,7 +868,7 @@ pub(super) static GENERAL: &[Setting<OverviewConfig>] = &[
     Group::Look,
     number(0.0, 24.0, 1.0, Unit::Pixels),
     field!(look.window_highlight.gap),
-    needs_highlight,
+    needs_classic_highlight,
     "Space between the window and its ring or glow.",
   ),
   setting(
@@ -1085,6 +1175,22 @@ pub(super) static GENERAL: &[Setting<OverviewConfig>] = &[
     "A burst off the windows zoomed into as it closes.",
   ),
 ];
+
+fn needs_v2_grid(overview: &OverviewConfig) -> Option<&'static str> {
+  (overview.v2.layout != wm_platform::OverviewV2Layout::Grid)
+    .then_some("Only with layout: grid.")
+}
+
+fn classic_only(overview: &OverviewConfig) -> Option<&'static str> {
+  (overview.engine == OverviewEngine::V2)
+    .then_some("Only with the classic overview.")
+}
+
+fn needs_classic_highlight(
+  overview: &OverviewConfig,
+) -> Option<&'static str> {
+  classic_only(overview).or_else(|| needs_highlight(overview))
+}
 
 fn needs_highlight(overview: &OverviewConfig) -> Option<&'static str> {
   (overview.look.window_highlight.style

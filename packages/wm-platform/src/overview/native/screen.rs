@@ -36,7 +36,7 @@ use crate::{
     chrome::{
       draw_card, draw_plain_card, draw_search, draw_settings, draw_sheet,
       draw_spotlight, picture_size, plain_picture_size, sheet_size,
-      spotlight_margin, spotlight_size, TagPicture,
+      spotlight_margin, spotlight_size, TagPicture, SETTINGS_HINTS,
     },
     effects::{lean_toward, Entrance},
     layout::{
@@ -1590,7 +1590,14 @@ impl Screen {
       max_height,
     );
     picture.draw(layout.size, |surface| {
-      draw_settings(surface, &focus, &layout, scale_factor, style);
+      draw_settings(
+        surface,
+        &focus,
+        &layout,
+        scale_factor,
+        style,
+        SETTINGS_HINTS,
+      );
     });
     self.settings_first = layout.first;
     self.settings_drawn = Some((focus, layout));

@@ -10,7 +10,7 @@ use windows::Win32::{
 };
 
 use super::{
-  input::{digit_workspace, step_by, step_in_grid, Intent},
+  input::{digit_workspace, step_by, step_in_grid, Direction, Intent},
   screen::Screen,
   search::search,
   Overview,
@@ -82,8 +82,16 @@ impl Overview {
     if self.selection.as_ref() == Some(&selection) {
       return;
     }
+    let screen = selection.screen;
     self.selection = Some(selection);
     self.mark();
+    if screen != self.keyboard {
+      self.keyboard = screen;
+      if !self.query.is_empty() {
+        self.refresh_search(false);
+      }
+      self.refresh_settings();
+    }
     if announce {
       let pick = self.pick();
       self.send(OverviewAction::Pick(pick));
@@ -156,16 +164,7 @@ impl Overview {
       }
       Intent::Cancel => self.finish(OverviewAction::Cancel),
       Intent::Pick => self.go(),
-      Intent::Move(direction) => {
-        let columns = self
-          .selection
-          .as_ref()
-          .and_then(|selection| self.screens.get(selection.screen))
-          .map_or(1, super::screen::Screen::columns);
-        self.step_card(|index, count| {
-          step_in_grid(index, count, columns, direction)
-        });
-      }
+      Intent::Move(direction) => self.move_selection(direction),
       Intent::Step(by) => {
         self.step_card(|index, count| step_by(index, count, by));
       }
@@ -302,7 +301,11 @@ impl Overview {
           self.hover(screen, point);
         }
       }
-      WM_LBUTTONDOWN => self.on_press(hwnd, screen, point),
+      WM_LBUTTONDOWN => {
+        if !self.on_settings_click(screen, point) {
+          self.on_press(hwnd, screen, point);
+        }
+      }
       WM_LBUTTONUP => {
         let press = self.press.take();
         if self.drag.is_some() {
@@ -322,13 +325,15 @@ impl Overview {
         // `WHEEL_DELTA`, positive away from the user.
         #[allow(clippy::cast_possible_truncation)]
         let delta = ((wparam.0 >> 16) as u16).cast_signed();
-        if delta != 0 {
-          let notches = (-delta / WHEEL_DELTA).clamp(-3, 3);
-          self.on_intent(Intent::Step(if notches == 0 {
-            -i32::from(delta.signum())
-          } else {
-            notches.into()
-          }));
+        // Touchpads turn it in parts of a notch: one step for any part.
+        let notches = match delta.saturating_neg() / WHEEL_DELTA {
+          0 => -delta.signum(),
+          notches => notches.clamp(-3, 3),
+        };
+        if self.is_settings_open() {
+          self.move_settings_row(isize::from(notches));
+        } else {
+          self.on_intent(Intent::Step(i32::from(notches)));
         }
       }
       _ => return false,
@@ -467,6 +472,62 @@ impl Overview {
       workspace: name,
       monitor,
     });
+  }
+
+  /// Selects the card beside the selected one in `direction`, or past a
+  /// screen's left or right edge, the nearest of the screen beside it.
+  fn move_selection(&mut self, direction: Direction) {
+    let Some(selection) = &self.selection else {
+      return;
+    };
+    let from = selection.screen;
+    let columns_of =
+      |screen: usize| self.screens.get(screen).map_or(1, Screen::columns);
+    let count_of = |screen: usize| {
+      self
+        .frame
+        .as_ref()
+        .and_then(|frame| frame.screens.get(screen))
+        .map_or(0, |screen| screen.workspaces.len())
+    };
+    let index = self.card_index(from, &selection.workspace).unwrap_or(0);
+    let columns = columns_of(from);
+    let stepped = step_in_grid(index, count_of(from), columns, direction);
+
+    let beside = match direction {
+      Direction::Left if stepped == index => from.checked_sub(1),
+      Direction::Right if stepped == index => {
+        Some(from + 1).filter(|screen| *screen < self.screens.len())
+      }
+      _ => None,
+    };
+    let (screen, card) = match beside {
+      Some(screen) => {
+        let (count, columns) =
+          (count_of(screen), columns_of(screen).max(1));
+        let row =
+          (index / columns.max(1)).min(count.saturating_sub(1) / columns);
+        let card = match direction {
+          Direction::Left => {
+            (row * columns + columns - 1).min(count.saturating_sub(1))
+          }
+          _ => row * columns,
+        };
+        (screen, card)
+      }
+      None => (from, stepped),
+    };
+
+    if let Some(workspace) = self.workspace_name(screen, card) {
+      self.select(
+        Selection {
+          screen,
+          workspace,
+          window: None,
+        },
+        true,
+      );
+    }
   }
 
   /// Selects the card `to` gives for the selected one's index and the

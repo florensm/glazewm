@@ -1541,7 +1541,7 @@ const SETTINGS_ERROR: Color = Color {
 };
 
 /// What the settings panel's footer says without a note.
-const SETTINGS_HINTS: &str =
+pub(crate) const SETTINGS_HINTS: &str =
   "\u{2190}\u{2192} change   \u{23ce} save   \u{232b} undo   Tab layout   Esc close";
 
 /// The fonts of the settings panel: its title, group titles, rows, and
@@ -1558,14 +1558,15 @@ fn settings_fonts(style: &OverviewStyle, scale_factor: f32) -> [Font; 4] {
 
 /// Draws the settings panel `focus` has into `surface`, laid out as
 /// `layout`: each group's settings, the selected one's value between
-/// arrows and its help under the list, and a note or the keys along the
-/// bottom.
+/// arrows and its help under the list, and a note or `hints`, its keys,
+/// along the bottom.
 pub(crate) fn draw_settings(
   surface: &mut Surface,
   focus: &SettingsFocus,
   layout: &SettingsLayout,
   scale_factor: f32,
   style: &OverviewStyle,
+  hints: &str,
 ) {
   let px = |length: f32| round(length * scale_factor);
   let settings = &focus.settings;
@@ -1650,7 +1651,7 @@ pub(crate) fn draw_settings(
     surface,
     focus,
     layout,
-    &small_font,
+    (&small_font, hints),
     scale_factor,
     style,
   );
@@ -1662,7 +1663,7 @@ fn draw_settings_footer(
   surface: &mut Surface,
   focus: &SettingsFocus,
   layout: &SettingsLayout,
-  small_font: &Font,
+  (small_font, hints): (&Font, &str),
   scale_factor: f32,
   style: &OverviewStyle,
 ) {
@@ -1707,7 +1708,7 @@ fn draw_settings_footer(
   let (note, color) = match &settings.note {
     Some(note) if note.is_error => (note.text.as_str(), SETTINGS_ERROR),
     Some(note) => (note.text.as_str(), style.accent),
-    None => (SETTINGS_HINTS, with_alpha(style.subtext, 0.8)),
+    None => (hints, with_alpha(style.subtext, 0.8)),
   };
   draw_text(
     surface,

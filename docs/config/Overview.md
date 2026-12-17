@@ -264,7 +264,15 @@ the query and how many windows match. `Backspace` takes a character back, `Ctrl`
 Dragging: drag a window off its card and drop it on another card to move it to that workspace,
 where it lands beside the window under the cursor, as dropping it on the desktop would put it;
 dropped on its own card, it moves there. A workspace not active yet just takes it. Dropped off
-every card, it stays where it was. Its cards' corners and names take `corner_radius`, `font_family` and the text color from the
+every card, it stays where it was.
+
+Monitors: each monitor shows its own workspaces. The arrow keys go on to the monitor beside
+past a screen's left or right edge, and the search box follows the selection to its screen.
+
+Settings: `F2` opens the settings panel on the screen with the selection, listing v2's settings
+below and those it shares with the classic overview (the hot corner, the corner radius, the font
+and the colors). `↑` `↓` select, `←` `→` change, `Enter` saves into the config files,
+`Backspace` undoes a setting, and `Escape` or `F2` closes it. Changes show at once. Its cards' corners and names take `corner_radius`, `font_family` and the text color from the
 classic settings. Lengths are logical pixels.
 
 - `layout`: `grid` (default).

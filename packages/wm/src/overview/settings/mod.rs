@@ -84,12 +84,18 @@ impl SettingsSession {
       })
       .collect();
 
-    let mut groups = vec![OverviewSettingGroup {
-      title: format!("{} · {}", Group::Layout.title(), named.name),
-      rows: layout_rows,
-    }];
+    let mut groups = Vec::new();
+    if Group::Layout.is_listed(overview.engine) {
+      groups.push(OverviewSettingGroup {
+        title: format!("{} · {}", Group::Layout.title(), named.name),
+        rows: layout_rows,
+      });
+    }
 
-    for group in Group::GENERAL {
+    for group in Group::GENERAL
+      .into_iter()
+      .filter(|group| group.is_listed(overview.engine))
+    {
       let rows = GENERAL
         .iter()
         .zip(GENERAL_BASE..)
@@ -736,7 +742,7 @@ fn file_name(path: &std::path::Path) -> String {
 mod tests {
   use std::path::{Path, PathBuf};
 
-  use wm_common::{OverviewConfig, ParsedConfig};
+  use wm_common::{OverviewConfig, OverviewEngine, ParsedConfig};
   use wm_platform::{
     Color, OverviewLayout, OverviewSettingId, OverviewSettings,
     OverviewSettingsAction,
@@ -988,6 +994,32 @@ mod tests {
   }
 
   #[test]
+  fn v2_lists_its_own_settings_and_the_shared_ones() {
+    let mut config = config_of(&[main_file(MAIN)]);
+    config.value.overview.engine = OverviewEngine::V2;
+    let session = session_on(0);
+
+    let shown = panel(&session, &config);
+    let titles = shown
+      .groups
+      .iter()
+      .map(|group| group.title.as_str())
+      .collect::<Vec<_>>();
+    assert_eq!(titles, ["Overview v2", "Overview", "Look"]);
+    assert_eq!(row_value(&shown, "v2.lean").0, "6\u{b0}");
+    let inert = |label: &str| {
+      shown
+        .rows()
+        .find(|row| row.label == label)
+        .and_then(|row| row.inert.clone())
+    };
+    assert!(
+      inert("search_hint").is_some_and(|why| why.contains("classic"))
+    );
+    assert_eq!(inert("look.corner_radius"), None);
+  }
+
+  #[test]
   fn the_panel_lists_every_setting_and_marks_changes() {
     let mut config = config_of(&[main_file(MAIN)]);
     let expose = 2;
@@ -996,8 +1028,13 @@ mod tests {
     let shown = panel(&session, &config);
     assert_eq!(shown.groups[0].title, "Layout · expose");
     assert_eq!(row_value(&shown, "margin"), ("32 px".to_string(), false));
-    // Every setting, those doing nothing as things are dimmed, with why.
-    assert_eq!(shown.row_count(), LAYOUT.len() + GENERAL.len());
+    // Every setting of the classic overview, those doing nothing as
+    // things are dimmed, with why.
+    let classic = GENERAL
+      .iter()
+      .filter(|setting| setting.group.is_listed(OverviewEngine::Classic))
+      .count();
+    assert_eq!(shown.row_count(), LAYOUT.len() + classic);
     let inert = |shown: &OverviewSettings, label: &str| {
       shown
         .rows()

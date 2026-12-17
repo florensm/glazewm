@@ -29,8 +29,10 @@ use super::{
   motion::{size, CardTarget, Motion, Timing, Track},
   screen_proc,
   search_box::{SearchBox, SearchLook},
+  settings_panel::SettingsPanel,
 };
 use crate::{
+  overview::settings::{SettingsFocus, SettingsPart},
   platform_impl::{
     composition::{
       overview_wallpaper_knobs, to_ui_color, with_composition_thread,
@@ -78,6 +80,7 @@ pub(super) struct Screen {
   /// Declared before `window`, so they go before the window they are on.
   cards: Vec<Card>,
   search: SearchBox,
+  settings: SettingsPanel,
   visuals: Visuals,
 
   window: ScreenWindow,
@@ -96,6 +99,9 @@ pub(super) struct Screen {
 
   /// The shade's opacity in the overview.
   dim: f32,
+
+  /// Of the monitor, as of the last frame shown.
+  scale_factor: f32,
 }
 
 impl Screen {
@@ -104,10 +110,12 @@ impl Screen {
     let window = ScreenWindow::create()?;
     let visuals = Visuals::create(window.0)?;
     let search = SearchBox::create(&visuals.chrome)?;
+    let settings = SettingsPanel::create(&visuals.chrome)?;
 
     Ok(Self {
       cards: Vec::new(),
       search,
+      settings,
       visuals,
       window,
       bounds: Rect::from_xy(0, 0, 0, 0),
@@ -118,6 +126,7 @@ impl Screen {
       look: None,
       displayed: None,
       dim: 0.0,
+      scale_factor: 1.0,
     })
   }
 
@@ -151,6 +160,7 @@ impl Screen {
       self.cards.clear();
     }
     self.dim = style.v2.clamped_dim();
+    self.scale_factor = screen.scale_factor.max(0.5);
 
     let look = card_look(screen, style);
     self.arranged =
@@ -421,6 +431,26 @@ impl Screen {
     self.search.show(search, &search_look, fonts)
   }
 
+  /// Shows the settings panel as `focus` has it, or hides it for `None`.
+  pub(super) fn show_settings(
+    &mut self,
+    focus: Option<&SettingsFocus>,
+    style: &OverviewStyle,
+  ) -> crate::Result<()> {
+    #[allow(clippy::cast_precision_loss)]
+    let size = (self.bounds.width() as f32, self.bounds.height() as f32);
+    self.settings.show(focus, style, self.scale_factor, size)
+  }
+
+  /// The part of the settings panel at `point`, in the screen's pixels,
+  /// if it shows there.
+  pub(super) fn settings_at(
+    &self,
+    point: (f32, f32),
+  ) -> Option<SettingsPart> {
+    self.settings.hit(point)
+  }
+
   /// Stands every card straight at once, e.g. before a zoom.
   pub(super) fn unlean(&self) -> crate::Result<()> {
     self.cards.iter().try_for_each(Card::unlean)
@@ -541,6 +571,9 @@ impl Screen {
     self.cards.clear();
     if let Err(err) = self.search.hide() {
       tracing::debug!("Failed to hide the search box: {err}");
+    }
+    if let Err(err) = self.settings.hide() {
+      tracing::debug!("Failed to hide the settings panel: {err}");
     }
     self.look = None;
     self.displayed = None;

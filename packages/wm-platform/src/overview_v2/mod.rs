@@ -21,6 +21,8 @@ mod ring;
 mod screen;
 mod search;
 mod search_box;
+mod settings;
+mod settings_panel;
 pub(crate) mod style;
 mod text;
 mod window_visual;
@@ -383,6 +385,9 @@ struct Overview {
 
   /// What is typed, which greys the windows it misses.
   query: String,
+
+  /// The settings panel's selected row.
+  settings_row: usize,
 }
 
 impl Overview {
@@ -403,6 +408,7 @@ impl Overview {
       drag: None,
       keyboard: 0,
       query: String::new(),
+      settings_row: 0,
     }
   }
 
@@ -448,6 +454,7 @@ impl Overview {
     self.frame = Some(frame);
     self.keyboard = focused;
     self.select_focus();
+    self.refresh_settings();
 
     let Some(foreground) = self.screens.get(focused).map(Screen::hwnd)
     else {
@@ -524,6 +531,7 @@ impl Overview {
     if !self.query.is_empty() {
       self.refresh_search(false);
     }
+    self.refresh_settings();
     if self.is_marked {
       self.mark();
     }
@@ -643,6 +651,7 @@ impl Overview {
     self.press = None;
     self.end_drag();
     self.query.clear();
+    self.settings_row = 0;
     if self.frame.take().is_none() {
       return;
     }
@@ -782,7 +791,7 @@ impl Overview {
       // otherwise enter menu mode, swallowing the next key press.
       WM_SYSCOMMAND if (wparam.0 & 0xfff0) == SC_KEYMENU as usize => {}
       // `WM_SYSKEYDOWN` while the `Alt` that opened it is still held.
-      WM_CHAR if is_open => {
+      WM_CHAR if is_open && !self.is_settings_open() => {
         if let Some(typed) =
           u32::try_from(wparam.0).ok().and_then(char::from_u32)
         {
@@ -794,7 +803,9 @@ impl Overview {
         let key = VIRTUAL_KEY(wparam.0 as u16);
         // Bit 29 of a system key's `lparam`: `Alt` is held.
         let alt = msg == WM_SYSKEYDOWN && (lparam.0 >> 29) & 1 == 1;
-        self.on_intent(key_intent(key, alt)?);
+        if alt || !self.on_settings_key(key) {
+          self.on_intent(key_intent(key, alt)?);
+        }
       }
       _ => return None,
     }
