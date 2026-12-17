@@ -8,7 +8,10 @@ use windows::{
   core::{h, HSTRING},
   Foundation::Numerics::{Vector2, Vector3},
   Win32::Foundation::{HWND, RECT},
-  UI::Composition::{ContainerVisual, SpriteVisual},
+  UI::Composition::{
+    CompositionPropertySet, CompositionSurfaceBrush, Compositor,
+    ContainerVisual, SpriteVisual,
+  },
 };
 
 use super::{
@@ -43,13 +46,19 @@ const MISS_SPRING: SpringFeel = SpringFeel {
   period: std::time::Duration::from_millis(30),
 };
 
-/// A window's visual on a card's content.
+/// A window's visual on a card: a sprite on each of its faces' content,
+/// all reading one set of properties.
 pub(super) struct WindowVisual {
   hwnd: isize,
-  sprite: SpriteVisual,
+
+  /// Its sprite on each face, and the face's content it is on.
+  copies: Vec<(SpriteVisual, ContainerVisual)>,
+
+  /// `Alpha`, `Lift` and `Miss`, which every copy's opacity reads.
+  props: CompositionPropertySet,
+
   /// Kept running while shown.
   feed: Rc<Feed>,
-  parent: ContainerVisual,
 
   /// Where it is, in its card's content's pixels, and how opaque.
   rect: Rect,
@@ -63,48 +72,22 @@ pub(super) struct WindowVisual {
 }
 
 impl WindowVisual {
-  /// A visual of `feed`, window `hwnd`'s capture, not yet added to
-  /// `parent`. Until the capture's first frame, a DWM thumbnail on
-  /// `thumbnail_on`, if given, shows the window instead.
+  /// A visual of `feed`, window `hwnd`'s capture, for each of `parents`,
+  /// not yet added to them. Until the capture's first frame, a DWM
+  /// thumbnail on `thumbnail_on`, if given, shows the window instead.
   pub fn create(
     hwnd: isize,
     feed: Rc<Feed>,
-    parent: &ContainerVisual,
+    parents: &[ContainerVisual],
     thumbnail_on: Option<HWND>,
   ) -> crate::Result<Self> {
-    let (brush, ready) = (feed.brush().clone(), feed.ready().clone());
-    let (sprite, miss) = with_composition_thread(move |compositor, _| {
-      let sprite = compositor.CreateSpriteVisual()?;
-      sprite.SetBrush(&brush)?;
-      let props = sprite.Properties()?;
+    let (props, miss) = with_composition_thread(move |compositor, _| {
+      let props = compositor.CreatePropertySet()?;
       props.InsertScalar(h!("Alpha"), 1.0)?;
       props.InsertScalar(h!("Lift"), 1.0)?;
       let miss =
         Spring::bind(&compositor, &props, "Miss", MISS_SPRING, 0.01)?;
-
-      let fade = compositor.CreateExpressionAnimationWithExpression(
-        &HSTRING::from(format!(
-          "f.Ready * s.Alpha * s.Lift * (1 - s.Miss * {})",
-          1.0 - MISS_OPACITY
-        )),
-      )?;
-      fade.SetReferenceParameter(h!("f"), &ready)?;
-      fade.SetReferenceParameter(h!("s"), &props)?;
-      sprite.StartAnimation(h!("Opacity"), &fade)?;
-
-      // Grey laid over a miss, washing its colors out.
-      let veil = compositor.CreateSpriteVisual()?;
-      veil.SetRelativeSizeAdjustment(Vector2 { X: 1.0, Y: 1.0 })?;
-      veil.SetBrush(
-        &compositor.CreateColorBrushWithColor(to_ui_color(VEIL))?,
-      )?;
-      let wash = compositor.CreateExpressionAnimationWithExpression(
-        &HSTRING::from(format!("s.Miss * {VEIL_OPACITY}")),
-      )?;
-      wash.SetReferenceParameter(h!("s"), &props)?;
-      veil.StartAnimation(h!("Opacity"), &wash)?;
-      sprite.Children()?.InsertAtTop(&veil)?;
-      Ok((sprite, miss))
+      Ok((props, miss))
     })?;
 
     // Hidden until placed.
@@ -113,16 +96,42 @@ impl WindowVisual {
         Thumbnail::register_held(dest, HWND(hwnd), Look::default(), false)
       });
 
-    Ok(Self {
+    let mut visual = Self {
       hwnd,
-      sprite,
+      copies: Vec::new(),
+      props,
       feed,
-      parent: parent.clone(),
       rect: Rect::from_xy(0, 0, 0, 0),
       alpha: 1.0,
       thumbnail,
       miss,
-    })
+    };
+    visual.set_parents(parents)?;
+    Ok(visual)
+  }
+
+  /// Puts a copy of it on each of `parents` in place of those it had, not
+  /// yet added to them, where it was.
+  pub fn set_parents(
+    &mut self,
+    parents: &[ContainerVisual],
+  ) -> crate::Result<()> {
+    self.detach();
+    let (brush, ready, props) = (
+      self.feed.brush().clone(),
+      self.feed.ready().clone(),
+      self.props.clone(),
+    );
+    let count = parents.len();
+    let sprites = with_composition_thread(move |compositor, _| {
+      (0..count)
+        .map(|_| copy(&compositor, &brush, &ready, &props))
+        .collect::<windows::core::Result<Vec<_>>>()
+    })?;
+    self.copies =
+      sprites.into_iter().zip(parents.iter().cloned()).collect();
+    let rect = self.rect.clone();
+    self.place(&rect, self.alpha)
   }
 
   pub fn hwnd(&self) -> isize {
@@ -132,7 +141,7 @@ impl WindowVisual {
   /// Shows it faint while dragged off its card, or whole again.
   pub fn set_lifted(&self, is_lifted: bool) -> crate::Result<()> {
     let lift = if is_lifted { LIFTED_OPACITY } else { 1.0 };
-    self.sprite.Properties()?.InsertScalar(h!("Lift"), lift)?;
+    self.props.InsertScalar(h!("Lift"), lift)?;
     Ok(())
   }
 
@@ -156,18 +165,15 @@ impl WindowVisual {
   pub fn place(&mut self, rect: &Rect, alpha: f32) -> crate::Result<()> {
     self.rect = rect.clone();
     self.alpha = alpha.clamp(0.0, 1.0);
-    self.sprite.SetOffset(Vector3 {
-      X: rect.x() as f32,
-      Y: rect.y() as f32,
-      Z: 0.0,
-    })?;
-    self
-      .sprite
-      .SetSize(size(rect.width() as f32, rect.height() as f32))?;
-    self
-      .sprite
-      .Properties()?
-      .InsertScalar(h!("Alpha"), self.alpha)?;
+    for (sprite, _) in &self.copies {
+      sprite.SetOffset(Vector3 {
+        X: rect.x() as f32,
+        Y: rect.y() as f32,
+        Z: 0.0,
+      })?;
+      sprite.SetSize(size(rect.width() as f32, rect.height() as f32))?;
+    }
+    self.props.InsertScalar(h!("Alpha"), self.alpha)?;
     Ok(())
   }
 
@@ -231,17 +237,62 @@ impl WindowVisual {
     true
   }
 
-  /// Adds it on top of its parent's visuals, which must not hold it.
+  /// Adds each copy on top of its parent's visuals, which must not hold
+  /// it.
   pub fn attach(&self) -> crate::Result<()> {
-    self.parent.Children()?.InsertAtTop(&self.sprite)?;
+    for (sprite, parent) in &self.copies {
+      parent.Children()?.InsertAtTop(sprite)?;
+    }
     Ok(())
+  }
+
+  /// Takes every copy off its parent.
+  fn detach(&mut self) {
+    for (sprite, parent) in self.copies.drain(..) {
+      if let Ok(children) = parent.Children() {
+        let _ = children.Remove(&sprite);
+      }
+    }
   }
 }
 
 impl Drop for WindowVisual {
   fn drop(&mut self) {
-    if let Ok(children) = self.parent.Children() {
-      let _ = children.Remove(&self.sprite);
-    }
+    self.detach();
   }
+}
+
+/// A sprite of `brush`, faded in by `ready` and by `props`' `Alpha`,
+/// `Lift` and `Miss`, a grey veil over it as `Miss` rises. Must run on the
+/// composition thread.
+fn copy(
+  compositor: &Compositor,
+  brush: &CompositionSurfaceBrush,
+  ready: &CompositionPropertySet,
+  props: &CompositionPropertySet,
+) -> windows::core::Result<SpriteVisual> {
+  let sprite = compositor.CreateSpriteVisual()?;
+  sprite.SetBrush(brush)?;
+  let fade = compositor.CreateExpressionAnimationWithExpression(
+    &HSTRING::from(format!(
+      "f.Ready * s.Alpha * s.Lift * (1 - s.Miss * {})",
+      1.0 - MISS_OPACITY
+    )),
+  )?;
+  fade.SetReferenceParameter(h!("f"), ready)?;
+  fade.SetReferenceParameter(h!("s"), props)?;
+  sprite.StartAnimation(h!("Opacity"), &fade)?;
+
+  // Grey laid over a miss, washing its colors out.
+  let veil = compositor.CreateSpriteVisual()?;
+  veil.SetRelativeSizeAdjustment(Vector2 { X: 1.0, Y: 1.0 })?;
+  veil
+    .SetBrush(&compositor.CreateColorBrushWithColor(to_ui_color(VEIL))?)?;
+  let wash = compositor.CreateExpressionAnimationWithExpression(
+    &HSTRING::from(format!("s.Miss * {VEIL_OPACITY}")),
+  )?;
+  wash.SetReferenceParameter(h!("s"), props)?;
+  veil.StartAnimation(h!("Opacity"), &wash)?;
+  sprite.Children()?.InsertAtTop(&veil)?;
+  Ok(sprite)
 }

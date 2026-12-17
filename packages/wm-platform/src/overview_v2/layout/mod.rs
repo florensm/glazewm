@@ -242,25 +242,26 @@ pub(super) fn corners(
   ])
 }
 
-/// Strip `index` of a bent card's `STRIPS` on screen, clockwise from its
-/// top left, and its left edge in the card's pixels; `None` if any corner
-/// is behind the viewer.
+/// Strip `index` of a bent card's `STRIPS` on screen, as drawn, clockwise
+/// from its top left, and its left edge in the card's pixels; `None` if
+/// any corner is behind the viewer.
 pub(super) fn strip_corners(
   pose: &Pose,
   room: &Room,
   index: usize,
 ) -> Option<([(f32, f32); 4], f32)> {
-  let (width, height) = room.card;
+  let height = room.card.1;
   let strip = strip_width(room);
+  let m =
+    math::mul(&strip_place(pose, room, index), &card_matrix(pose, room));
   #[allow(clippy::cast_precision_loss)]
-  let (left, right) = (index as f32 * strip, (index + 1) as f32 * strip);
-  let right = right.min(width);
+  let left = index as f32 * strip;
   Some((
     [
-      card_point(pose, room, (left, 0.0))?,
-      card_point(pose, room, (right, 0.0))?,
-      card_point(pose, room, (right, height))?,
-      card_point(pose, room, (left, height))?,
+      math::project(&m, [0.0, 0.0, 0.0])?,
+      math::project(&m, [strip, 0.0, 0.0])?,
+      math::project(&m, [strip, height, 0.0])?,
+      math::project(&m, [0.0, height, 0.0])?,
     ],
     left,
   ))
@@ -272,10 +273,10 @@ pub(super) fn strip_width(room: &Room) -> f32 {
   room.card.0 / STRIPS as f32
 }
 
-/// Where the strip of a card `width` wide whose middle is `x` from the
-/// card's middle goes when the card is bent into an arc of `bend` degrees:
-/// its turn about the vertical, in degrees, and its middle's new `x` and
-/// `z`, both from the card's middle. Matches `motion::STRIP_TRANSFORM`.
+/// Where the point of a card `width` wide `x` from its middle goes when
+/// the card is bent into an arc of `bend` degrees: its turn about the
+/// vertical, in degrees, and its new `x` and `z`, both from the card's
+/// middle.
 pub(super) fn strip_on_arc(
   bend: f32,
   width: f32,
@@ -292,6 +293,40 @@ pub(super) fn strip_on_arc(
   )
 }
 
+/// Where strip `index` of a bent card in `pose` on `room` is drawn, from
+/// its own pixels to the card's: shrunk to the chord between its ends on
+/// the arc, turned onto it. Mirrors `motion::STRIP_PLACE`.
+pub(super) fn strip_place(
+  pose: &Pose,
+  room: &Room,
+  index: usize,
+) -> Matrix {
+  let width = room.card.0;
+  #[allow(clippy::cast_precision_loss)]
+  let (count, k) =
+    (STRIPS as f32, (index as f32 + 0.5) / STRIPS as f32 - 0.5);
+  let arc = pose.bend.to_radians();
+  let half = arc / (2.0 * count);
+  let (ratio, along, toward) = if arc.abs() < 1e-5 {
+    (1.0, width * k, 0.0)
+  } else {
+    (
+      half.sin() / half,
+      width * half.cos() * (arc * k).sin() / arc,
+      width * (1.0 - half.cos() * (arc * k).cos()) / arc,
+    )
+  };
+  let steps = [
+    math::translate(-strip_width(room) / 2.0, 0.0, 0.0),
+    math::scale(ratio, 1.0, 1.0),
+    math::rotate_y(-(arc * k).to_degrees()),
+    math::translate(width / 2.0 + along, 0.0, toward),
+  ];
+  steps
+    .iter()
+    .fold(math::IDENTITY, |done, step| math::mul(&done, step))
+}
+
 /// The perspective every card is seen in, from in front of the screen's
 /// middle.
 pub(super) fn view_matrix(room: &Room) -> Matrix {
@@ -301,7 +336,10 @@ pub(super) fn view_matrix(room: &Room) -> Matrix {
 
 #[cfg(test)]
 pub(super) mod tests {
-  use super::{corners, stacking, strip_on_arc, Pose, Room};
+  use super::{
+    corners, stacking, strip_on_arc, strip_place, strip_width, Pose, Room,
+    STRIPS,
+  };
   use crate::overview_v2::style::OverviewV2Layout;
 
   pub const ROOM: Room = Room {
@@ -369,5 +407,38 @@ pub(super) mod tests {
     let order =
       stacking(OverviewV2Layout::Coverflow, &poses, 1).expect("restacks");
     assert_eq!(order.last(), Some(&1));
+  }
+
+  #[test]
+  fn strips_meet_edge_to_edge_on_the_arc() {
+    let pose = Pose {
+      bend: 70.0,
+      ..Pose::flat(ROOM.center(), 0.4)
+    };
+    let strip = strip_width(&ROOM);
+    for index in 0..STRIPS {
+      let m = strip_place(&pose, &ROOM, index);
+      #[allow(clippy::cast_precision_loss)]
+      let left = index as f32 * strip;
+      for (x, edge) in [(0.0, left), (strip, left + strip)] {
+        // Where the strip's edge lands, in the card's own space.
+        let p = [
+          x * m[0][0] + m[3][0],
+          x * m[0][1] + m[3][1],
+          x * m[0][2] + m[3][2],
+        ];
+        let width = ROOM.card.0;
+        let (_, along, toward) =
+          strip_on_arc(pose.bend, width, edge - width / 2.0);
+        assert!(
+          (p[0] - (width / 2.0 + along)).abs() < 0.05,
+          "{index} {p:?}"
+        );
+        assert!((p[2] - toward).abs() < 0.05, "{index} {p:?}");
+      }
+    }
+    // Flat, they lie in the card's plane, side by side.
+    let flat = strip_place(&Pose::flat(ROOM.center(), 0.4), &ROOM, 3);
+    assert!((flat[3][0] - 3.0 * strip).abs() < 1e-3);
   }
 }

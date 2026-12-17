@@ -18,13 +18,12 @@ use windows::{
     PropertyValue,
   },
   UI::Composition::{
-    CompositionEasingFunction, CompositionGeometry, CompositionObject,
-    CompositionPropertySet, Compositor,
-    SpringScalarNaturalMotionAnimation, Visual,
+    CompositionEasingFunction, CompositionObject, CompositionPropertySet,
+    Compositor, SpringScalarNaturalMotionAnimation, Visual,
   },
 };
 
-use super::layout::{view_matrix, Pose, Room};
+use super::layout::{view_matrix, Pose, Room, STRIPS};
 use crate::platform_impl::{
   composition::with_composition_thread, turned_visual::to_matrix4x4,
 };
@@ -51,20 +50,28 @@ const LABEL_PLACE: &str = "Matrix4x4.CreateTranslation(Vector3(this.Target.Size.
   * Matrix4x4.CreateScale(Vector3(1 / Max(p.Scale, 0.01), 1 / Max(p.Scale, 0.01), 1)) \
   * Matrix4x4.CreateTranslation(Vector3(0, -p.Origin.Y, 0))";
 
-/// Strip `k` of a bent card, in the card's own pixels: turned about the
-/// vertical alone and moved onto the arc, `layout::strip_on_arc` with the
-/// card's width `-2 * p.Origin.X` and its middle `k` widths from the
-/// card's.
-const STRIP_PLACE: &str = "Matrix4x4.CreateTranslation(Vector3(this.Target.Size.X * -0.5, 0, 0)) \
+/// Strip `k` of a bent card's `n`, in the card's own pixels: shrunk to
+/// the chord between its ends on the arc, turned about the vertical alone
+/// and moved onto that chord, so neighbours meet edge to edge. Mirrors
+/// `layout::strip_place`, with the card's width `-2 * p.Origin.X`, its arc
+/// `ToRadians(p.Bend)`, and the strip's middle `k` widths from the card's.
+const STRIP_PLACE: &str = "Matrix4x4.CreateTranslation(Vector3(p.Origin.X / n, 0, 0)) \
+  * Matrix4x4.CreateScale(Vector3(\
+      Abs(ToRadians(p.Bend)) < 0.00001 \
+        ? 1 \
+        : Sin(ToRadians(p.Bend) / (2 * n)) / (ToRadians(p.Bend) / (2 * n)), \
+      1, 1)) \
   * Matrix4x4.CreateFromAxisAngle(Vector3(0, 1, 0), -ToRadians(p.Bend) * k) \
   * Matrix4x4.CreateTranslation(Vector3(\
-      -p.Origin.X + (Abs(ToRadians(p.Bend) * k) < 0.00001 \
+      -p.Origin.X + (Abs(ToRadians(p.Bend)) < 0.00001 \
         ? -2 * p.Origin.X * k \
-        : -2 * p.Origin.X * Sin(ToRadians(p.Bend) * k) / ToRadians(p.Bend)), \
+        : -2 * p.Origin.X * Cos(ToRadians(p.Bend) / (2 * n)) \
+          * Sin(ToRadians(p.Bend) * k) / ToRadians(p.Bend)), \
       0, \
-      (Abs(ToRadians(p.Bend) * k) < 0.00001 \
+      (Abs(ToRadians(p.Bend)) < 0.00001 \
         ? 0 \
-        : -2 * p.Origin.X * (1 - Cos(ToRadians(p.Bend) * k)) / ToRadians(p.Bend))))";
+        : -2 * p.Origin.X * (1 - Cos(ToRadians(p.Bend) / (2 * n)) \
+          * Cos(ToRadians(p.Bend) * k)) / ToRadians(p.Bend))))";
 
 /// How the lean toward the cursor springs: barely overshooting, settling
 /// in about a fifth of a second.
@@ -141,12 +148,11 @@ pub(super) struct CardProps {
 }
 
 impl CardProps {
-  /// Its properties, and `card`, its `clip` geometry and its `label`
-  /// bound to them. Must run on the composition thread.
+  /// Its properties, and `card` and its `label` bound to them. Must run
+  /// on the composition thread.
   pub fn bind(
     compositor: &Compositor,
     card: &Visual,
-    clip: &CompositionGeometry,
     label: &Visual,
   ) -> windows::core::Result<Self> {
     let props = compositor.CreatePropertySet()?;
@@ -184,7 +190,6 @@ impl CardProps {
       h!("TransformMatrix"),
       &format!("Matrix4x4.CreateTranslation(p.Origin) * {CARD_POSE}"),
     )?;
-    bind(&clip.cast()?, h!("CornerRadius"), CARD_CORNER)?;
     bind(
       &label.cast()?,
       h!("TransformMatrix"),
@@ -196,8 +201,8 @@ impl CardProps {
     })
   }
 
-  /// Places strip `strip` of a bent card by its pose, the strip's middle
-  /// `k` card widths from the card's. Must run on the composition thread.
+  /// Places a strip of a bent card by its pose, the strip's middle `k`
+  /// card widths from the card's. Must run on the composition thread.
   pub fn bind_strip(
     &self,
     compositor: &Compositor,
@@ -209,7 +214,23 @@ impl CardProps {
     )?;
     animation.SetReferenceParameter(h!("p"), &self.props)?;
     animation.SetScalarParameter(h!("k"), k)?;
+    #[allow(clippy::cast_precision_loss)]
+    animation.SetScalarParameter(h!("n"), STRIPS as f32)?;
     strip.StartAnimation(h!("TransformMatrix"), &animation)
+  }
+
+  /// Rounds `clip`'s corners by the card's `Radius` on screen. Must run on
+  /// the composition thread.
+  pub fn bind_corner(
+    &self,
+    compositor: &Compositor,
+    clip: &CompositionObject,
+  ) -> windows::core::Result<()> {
+    let animation = compositor.CreateExpressionAnimationWithExpression(
+      &HSTRING::from(CARD_CORNER),
+    )?;
+    animation.SetReferenceParameter(h!("p"), &self.props)?;
+    clip.StartAnimation(h!("CornerRadius"), &animation)
   }
 
   /// Sizes it for `room`'s cards and view.

@@ -135,8 +135,9 @@ running it. The WM must never crash; check `errors.log` and Event Viewer after e
 7. **Dragging.** (Done.) Drag a window to another card: `MoveWindow` / `PlaceWindow`.
 8. **Multi-monitor and settings.** (Done.) One screen per monitor; the `F2` settings panel for v2's
    settings (`wm/src/overview/settings/`).
-9. **3D layouts.** (Done: `curve`, `carousel`, `coverflow`; a bent card's face is drawn once into a
-   `CompositionVisualSurface` and shown through 12 strip sprites.) Curve first (bent cards: a card drawn as ~12 vertical strips of the same
+9. **3D layouts.** (Done: `curve`, `carousel`, `coverflow`; a bent card is 12 strips, each a copy of its
+   face cut to its slice and spanning the chord between its ends on the arc, sharing every brush;
+   a `CompositionVisualSurface` drawing the face once was tried and lagged on integrated graphics.) Curve first (bent cards: a card drawn as ~12 vertical strips of the same
    capture, each turned a little more, as in the prototype; each strip must turn about the
    vertical axis only, the bug the prototype hit), then carousel, coverflow, others.
 10. **Retire the old overview.** Make v2 the default, delete `overview/` (old) and its config,

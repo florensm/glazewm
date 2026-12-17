@@ -12,6 +12,7 @@
 mod captures;
 mod card;
 mod drag;
+mod face;
 mod input;
 mod layout;
 mod math;
