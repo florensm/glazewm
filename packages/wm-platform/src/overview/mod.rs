@@ -448,6 +448,15 @@ impl Overview {
       return;
     }
 
+    // The focused window wears its focused border from the first frame,
+    // as on the desktop, and zooms out with it; the selection takes over
+    // once the zoom ends.
+    for screen in &mut self.screens {
+      if let Err(err) = screen.mark(None, frame.focused_window) {
+        tracing::debug!("Failed to mark the focused window: {err}");
+      }
+    }
+
     // Thumbnails show the windows whose captures have no frame yet.
     let has_thumbnails = self.place_thumbnails();
     for screen in &self.screens {
