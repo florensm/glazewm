@@ -113,7 +113,7 @@ impl Overview {
     let timing = self
       .frame
       .as_ref()
-      .map(|frame| Timing::zoom(frame.style.v2.clamped_duration_ms()));
+      .map(|frame| Timing::zoom(frame.style.cards.clamped_duration_ms()));
     let (Some(index), Some(timing)) = (index, timing) else {
       return;
     };
@@ -438,7 +438,7 @@ impl Overview {
     let lean = self
       .frame
       .as_ref()
-      .map_or(0.0, |frame| frame.style.v2.clamped_lean());
+      .map_or(0.0, |frame| frame.style.cards.clamped_lean());
     for (index, screen) in self.screens.iter().enumerate() {
       let on_it = hovered
         .filter(|(screen, ..)| *screen == index)

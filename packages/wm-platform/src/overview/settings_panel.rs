@@ -1,5 +1,5 @@
-//! The `F2` settings panel on the screen with the keyboard, laid out and
-//! painted as the classic overview's (`overview::settings`).
+//! The `F2` settings panel on the screen with the keyboard, laid out by
+//! `settings` and painted by `settings_paint`.
 
 use windows::{
   Foundation::Numerics::Vector3,
@@ -9,13 +9,13 @@ use windows::{
 use super::motion::size;
 use crate::{
   overview::{
-    chrome::draw_settings,
     settings::{
       SettingsFocus, SettingsLayout, SettingsPart, SETTINGS_MARGIN,
     },
+    settings_paint::draw_settings,
   },
   platform_impl::{
-    composition::with_composition_thread, overview_visuals::Painting,
+    composition::with_composition_thread, painting::Painting,
   },
   surface::Surface,
   OverviewStyle,

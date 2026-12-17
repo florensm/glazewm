@@ -74,7 +74,7 @@ fn ring_opacity(orbit: f32) -> f32 {
 #[cfg(test)]
 mod tests {
   use super::arrange;
-  use crate::overview_v2::layout::{
+  use crate::overview::layout::{
     corners,
     tests::{on_screen, ROOM},
   };

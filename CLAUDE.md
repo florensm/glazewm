@@ -42,13 +42,11 @@ in the glossary at the top of `wm/src/animation/mod.rs`. Feature docs (full refe
 
 `packages/wm-platform/src/` (every Windows API call):
 
-- `overview/`: the overview's model, state, layout and look; `settings.rs` is the settings
-  panel's model and layout; `native/` is its runtime (thread, screens, cards); `thumbnail.rs`
-  its thumbnails, captured windows and pictures as composition visuals
-  (`platform_impl/windows/overview_visuals.rs`).
-- `overview_v2/`: the overview being rebuilt beside the old one (ADR-0004,
-  `docs/agents/plans/overview-v2.md`); `overview.engine` picks which one opens
-  (`wm/src/overview/native.rs`).
+- `overview/`: the overview (ADR-0004). `model` (the WM's contract), `mod` (thread, messages),
+  `screen` (a monitor's composition tree), `card`/`face`/`window_visual` (a workspace's card,
+  its windows as captures), `captures`, `layout/` (grid, curve, carousel, coverflow: pure,
+  tested), `motion` (compositor animations), `input`/`picking`/`drag`/`search`, and the
+  settings panel (`settings`, `settings_panel`, `settings_paint`, `settings_keys`).
 - `listeners/`: keyboard, mouse, window, display and grab input. `overlays/`: border, backdrop,
   drop indicator windows. `tab_bar/`: stack tab bar window, layout, painting.
 - `window_peek.rs`, `peek_surface.rs`, `native_surrogate.rs`, `workspace_surrogate.rs`,

@@ -12,7 +12,7 @@ mod grid;
 
 use super::{
   math::{self, Matrix},
-  style::{OverviewV2Layout, OverviewV2Style},
+  style::{OverviewCards, OverviewLayout},
 };
 
 /// How far the viewer sits from the screen, in screen widths: nearer bends
@@ -112,7 +112,7 @@ impl Room {
   pub fn new(
     size: (f32, f32),
     card: (f32, f32),
-    style: &OverviewV2Style,
+    style: &OverviewCards,
     scale_factor: f32,
     top: f32,
   ) -> Self {
@@ -155,7 +155,7 @@ impl Room {
 
 /// Room a card's name takes under it, in logical pixels: its line and the
 /// space above it.
-pub(super) fn label_height(style: &OverviewV2Style) -> f32 {
+pub(super) fn label_height(style: &OverviewCards) -> f32 {
   style.clamped_label_size() * 2.0
 }
 
@@ -171,24 +171,24 @@ pub(super) struct Arranged {
 /// Each of `count` cards' pose in `style`'s layout on `room`, card
 /// `front` in front in layouts that have one.
 pub(super) fn arrange(
-  style: &OverviewV2Style,
+  style: &OverviewCards,
   room: &Room,
   count: usize,
   front: usize,
 ) -> Arranged {
   let columns = style.clamped_grid_columns();
   match style.layout {
-    OverviewV2Layout::Grid => grid::arrange(room, count, columns),
-    OverviewV2Layout::Curve => curve::arrange(room, count, columns),
-    OverviewV2Layout::Carousel => carousel::arrange(room, count, front),
-    OverviewV2Layout::Coverflow => coverflow::arrange(room, count, front),
+    OverviewLayout::Grid => grid::arrange(room, count, columns),
+    OverviewLayout::Curve => curve::arrange(room, count, columns),
+    OverviewLayout::Carousel => carousel::arrange(room, count, front),
+    OverviewLayout::Coverflow => coverflow::arrange(room, count, front),
   }
 }
 
 /// The order to draw `poses` in, back first, card `front` in front in
 /// layouts that have one; `None` where the cards never overlap.
 pub(super) fn stacking(
-  layout: OverviewV2Layout,
+  layout: OverviewLayout,
   poses: &[Pose],
   front: usize,
 ) -> Option<Vec<usize>> {
@@ -198,7 +198,7 @@ pub(super) fn stacking(
   #[allow(clippy::cast_precision_loss)]
   let depth = |index: usize| -> f32 {
     match layout {
-      OverviewV2Layout::Carousel => poses[index].orbit.to_radians().cos(),
+      OverviewLayout::Carousel => poses[index].orbit.to_radians().cos(),
       _ => -(index as f32 - front as f32).abs(),
     }
   };
@@ -350,7 +350,7 @@ pub(super) mod tests {
     corners, stacking, strip_on_arc, strip_place, strip_width, Pose, Room,
     STRIPS,
   };
-  use crate::overview_v2::style::OverviewV2Layout;
+  use crate::overview::style::OverviewLayout;
 
   pub const ROOM: Room = Room {
     size: (2560.0, 1440.0),
@@ -413,9 +413,9 @@ pub(super) mod tests {
   #[test]
   fn only_layouts_with_a_front_restack() {
     let poses = [Pose::real((0.0, 0.0)); 3];
-    assert_eq!(stacking(OverviewV2Layout::Grid, &poses, 1), None);
+    assert_eq!(stacking(OverviewLayout::Grid, &poses, 1), None);
     let order =
-      stacking(OverviewV2Layout::Coverflow, &poses, 1).expect("restacks");
+      stacking(OverviewLayout::Coverflow, &poses, 1).expect("restacks");
     assert_eq!(order.last(), Some(&1));
   }
 

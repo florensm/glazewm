@@ -55,7 +55,7 @@ pub(super) fn arrange(
 #[cfg(test)]
 mod tests {
   use super::arrange;
-  use crate::overview_v2::layout::tests::ROOM;
+  use crate::overview::layout::tests::ROOM;
 
   #[test]
   fn the_front_card_is_flat_in_the_middle_and_the_rest_face_it() {

@@ -87,7 +87,7 @@ fn fit(room: &Room, count: usize, columns: usize) -> f32 {
 #[cfg(test)]
 mod tests {
   use super::arrange;
-  use crate::overview_v2::layout::{corners, tests::ROOM};
+  use crate::overview::layout::{corners, tests::ROOM};
 
   #[test]
   fn cards_stay_apart_inside_the_room() {

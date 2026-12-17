@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use wm_common::HotCorner;
 use wm_platform::{MouseButton, MouseEvent, Point, Rect};
 
-use super::{layout_mode, toggle_overview};
+use super::toggle_overview;
 use crate::{user_config::UserConfig, wm_state::WmState};
 
 /// Where the cursor is with respect to the hot corner.
@@ -78,8 +78,7 @@ pub fn process_hot_corner(
     return Ok(());
   }
 
-  let layout = layout_mode(config, None)?;
-  toggle_overview(state, config, layout)
+  toggle_overview(state, config)
 }
 
 /// Whether `position` is in `corner` of `bounds`.

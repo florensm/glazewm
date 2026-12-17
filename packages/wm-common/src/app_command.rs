@@ -249,13 +249,7 @@ pub enum InvokeCommand {
   ToggleMinimized,
   /// Opens the overview of every monitor's workspaces, or closes it if
   /// open.
-  ToggleOverview {
-    /// Name of the layout to open on (one of `overview.layouts`), rather
-    /// than `overview.layout`; while open, switches to it instead of
-    /// closing.
-    #[clap(long)]
-    layout: Option<String>,
-  },
+  ToggleOverview,
   ToggleTiling,
   /// Toggle the focused tiling window into or out of a stack container.
   ToggleStack,
@@ -647,7 +641,7 @@ mod tests {
   }
 
   #[test]
-  fn parses_overview_layouts() {
+  fn parses_toggle_overview() {
     let parse = |args: &[&str]| {
       InvokeCommand::try_parse_from(
         std::iter::once("").chain(args.iter().copied()),
@@ -655,15 +649,10 @@ mod tests {
     };
 
     assert_eq!(
-      parse(&["toggle-overview", "--layout", "activities"]).unwrap(),
-      InvokeCommand::ToggleOverview {
-        layout: Some("activities".to_string()),
-      }
-    );
-    assert_eq!(
       parse(&["toggle-overview"]).unwrap(),
-      InvokeCommand::ToggleOverview { layout: None }
+      InvokeCommand::ToggleOverview
     );
+    assert!(parse(&["toggle-overview", "--layout", "activities"]).is_err());
   }
 
   #[test]

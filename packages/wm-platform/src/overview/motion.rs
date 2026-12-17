@@ -620,7 +620,7 @@ mod tests {
   use std::time::{Duration, Instant};
 
   use super::{CubicBezier, Timing, Track, ZOOM_CURVE};
-  use crate::overview_v2::layout::Pose;
+  use crate::overview::layout::Pose;
 
   #[test]
   fn curves_run_from_start_to_end() {

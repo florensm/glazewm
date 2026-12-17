@@ -121,7 +121,7 @@ impl Feeds {
         Some(feed)
       }
       Err(err) => {
-        tracing::debug!("Overview v2 can't capture {hwnd:#x}: {err}");
+        tracing::debug!("The overview can't capture {hwnd:#x}: {err}");
         self.failed.insert(hwnd);
         None
       }

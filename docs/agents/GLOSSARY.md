@@ -4,10 +4,6 @@ A tiling window manager for Windows, with an overview of every workspace and win
 
 ## Overview
 
-**Exposé**:
-The overview layout that spreads the shown workspace's windows out so each can be seen and picked, minimized windows and every tab of a stack included.
-_Avoid_: Mission Control, spread view
-
-**Placeholder**:
-What the overview shows in place of a minimized window, which has nothing to show of its own: a gray, slightly see-through window with its app's icon and title.
-_Avoid_: Stand-in (that means any drawing of a window in place of the real one), ghost, tile
+**Card**:
+A workspace as the overview shows it: its windows, live, over the wallpaper, in the shape of its monitor.
+_Avoid_: Tile, thumbnail (that means a DWM thumbnail)

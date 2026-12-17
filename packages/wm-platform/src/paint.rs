@@ -190,98 +190,6 @@ impl Canvas<'_> {
     }
   }
 
-  /// Draws the soft shadow of `rect`, rounded by `radius`, around `hole`,
-  /// rounded the same, which it leaves untouched: `color` under `rect`,
-  /// fading out over `blur` pixels past its edges.
-  #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
-  pub fn fill_shadow_around(
-    &mut self,
-    rect: &Rect,
-    hole: &Rect,
-    radius: i32,
-    blur: f32,
-    color: Color,
-  ) {
-    let blur = blur.max(1.0);
-    let reach = blur.ceil() as i32;
-    let hole_radii =
-      CornerRadii::uniform(radius).clamped(hole.width(), hole.height());
-    let radius =
-      radius.min(rect.width() / 2).min(rect.height() / 2).max(0) as f32;
-    let (half_width, half_height) =
-      (rect.width() as f32 / 2.0, rect.height() as f32 / 2.0);
-    let (center_x, center_y) =
-      (rect.left as f32 + half_width, rect.top as f32 + half_height);
-
-    for y in
-      (rect.top - reach).max(0)..(rect.bottom + reach).min(self.height)
-    {
-      let hidden = solid_span(hole, hole_radii, y);
-
-      for x in columns_around(
-        rect.left - reach,
-        rect.right + reach,
-        hidden,
-        self.width,
-      ) {
-        // How far past the rounded rect's edge, negative inside it.
-        let dx = (x as f32 + 0.5 - center_x).abs() - (half_width - radius);
-        let dy =
-          (y as f32 + 0.5 - center_y).abs() - (half_height - radius);
-        let distance =
-          dx.max(0.0).hypot(dy.max(0.0)) + dx.max(dy).min(0.0) - radius;
-        let fade = 1.0 - (distance / blur).clamp(0.0, 1.0);
-
-        // Partly shown where the hole's corners cut through.
-        let is_in_hole = x >= hole.left
-          && x < hole.right
-          && y >= hole.top
-          && y < hole.bottom;
-        let shown = if is_in_hole {
-          1.0 - rounded_rect_coverage(x, y, hole, hole_radii)
-        } else {
-          1.0
-        };
-
-        self.blend(x, y, color, fade * fade * shown);
-      }
-    }
-  }
-
-  /// Makes `rect`, with its corners rounded by `radius`, transparent:
-  /// a hole for whatever is composited underneath the canvas.
-  pub fn erase_rounded_rect(&mut self, rect: &Rect, radius: i32) {
-    self.erase_rect_with_corners(rect, CornerRadii::uniform(radius));
-  }
-
-  /// Like [`Canvas::erase_rounded_rect`], with each corner rounded by its
-  /// own radius.
-  pub fn erase_rect_with_corners(
-    &mut self,
-    rect: &Rect,
-    radii: CornerRadii,
-  ) {
-    let radii = radii.clamped(rect.width(), rect.height());
-
-    for y in rect.top.max(0)..rect.bottom.min(self.height) {
-      let span = solid_span(rect, radii, y);
-      if let Some((from, to)) = span {
-        self.row_mut(y, from, to).fill(0);
-      }
-
-      for x in columns_around(rect.left, rect.right, span, self.width) {
-        let coverage = rounded_rect_coverage(x, y, rect, radii);
-
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let keep = ((1.0 - coverage) * 255.0).round() as u32;
-
-        if let Some(pixel) = self.pixel_mut(x, y) {
-          *pixel = scale(*pixel, keep);
-        }
-      }
-    }
-  }
-
   fn pixel_mut(&mut self, x: i32, y: i32) -> Option<&mut u32> {
     if x < 0 || y < 0 || x >= self.width || y >= self.height {
       return None;
@@ -576,29 +484,6 @@ mod tests {
   }
 
   #[test]
-  fn shadows_fade_out_past_the_edge_around_their_hole() {
-    let mut pixels = vec![0u32; 40 * 48];
-    canvas(&mut pixels, 40).fill_shadow_around(
-      &Rect::from_ltrb(10, 12, 30, 32),
-      &Rect::from_ltrb(10, 10, 30, 30),
-      4,
-      8.0,
-      WHITE,
-    );
-    let alpha = |x: usize, y: usize| pixels[y * 40 + x] >> 24;
-
-    assert_eq!(alpha(20, 20), 0, "none under the hole");
-    assert_eq!(alpha(20, 31), 255, "full under the rect past the hole");
-    assert!(alpha(20, 34) > alpha(20, 37), "fading away from it");
-    assert!(alpha(20, 34) > 0 && alpha(20, 34) < 255);
-    assert_eq!(alpha(20, 41), 0, "gone past the blur");
-    assert!(alpha(31, 33) < alpha(20, 33), "rounder at the corners");
-
-    let corner = alpha(11, 28);
-    assert!(corner > 0 && corner < 255, "hole's corners anti-aliased");
-  }
-
-  #[test]
   fn solid_spans_are_wholly_covered() {
     let shapes = [
       (Rect::from_ltrb(0, 0, 20, 20), CornerRadii::uniform(8)),
@@ -781,18 +666,6 @@ mod tests {
     );
 
     assert_eq!(pixels, [0x8080_8080]);
-  }
-
-  #[test]
-  fn erase_punches_a_rounded_hole() {
-    let mut pixels = vec![0xffff_ffffu32; 20 * 20];
-    canvas(&mut pixels, 20)
-      .erase_rounded_rect(&Rect::from_ltrb(0, 0, 20, 20), 8);
-
-    assert_eq!(pixels[10 * 20 + 10], 0, "middle is cleared");
-    assert_eq!(pixels[0], 0xffff_ffff, "corner outside stays");
-    let edge = pixels[2 * 20 + 2] >> 24;
-    assert!(edge > 0 && edge < 255, "edge is anti-aliased");
   }
 
   #[test]

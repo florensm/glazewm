@@ -1128,10 +1128,8 @@ impl WindowManager {
 
         Ok(())
       }
-      InvokeCommand::ToggleOverview { layout } => {
-        let layout =
-          crate::overview::layout_mode(config, layout.as_deref())?;
-        crate::overview::toggle_overview(state, config, layout)?;
+      InvokeCommand::ToggleOverview => {
+        crate::overview::toggle_overview(state, config)?;
 
         Ok(())
       }

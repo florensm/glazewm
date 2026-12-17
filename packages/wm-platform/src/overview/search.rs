@@ -101,10 +101,7 @@ fn text_score(term: &str, text: &str) -> Option<u32> {
 #[cfg(test)]
 mod tests {
   use super::search;
-  use crate::{
-    OverviewOnScreen, OverviewScreen, OverviewWindow, OverviewWorkspace,
-    Rect,
-  };
+  use crate::{OverviewScreen, OverviewWindow, OverviewWorkspace, Rect};
 
   fn window(hwnd: isize, title: &str, process: &str) -> OverviewWindow {
     OverviewWindow {
@@ -112,13 +109,9 @@ mod tests {
       title: title.to_string(),
       process_name: process.to_string(),
       rect: Rect::from_xy(0, 0, 100, 100),
-      is_tiling: true,
       is_minimized: false,
       is_hidden_tab: false,
-      on_screen: OverviewOnScreen::default(),
       opacity: 255,
-      overlays: Vec::new(),
-      border: None,
     }
   }
 

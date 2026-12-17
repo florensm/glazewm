@@ -24,10 +24,10 @@ use std::{
 use windows::Win32::{
   Foundation::{HWND, LPARAM, WPARAM},
   UI::WindowsAndMessaging::{
-    CopyIcon, DestroyIcon, DrawIconEx, GetClassLongPtrW, IsWindow,
-    PostMessageW, SendMessageTimeoutW, DI_NORMAL, GCLP_HICON,
-    GCLP_HICONSM, HICON, ICON_BIG, ICON_SMALL, ICON_SMALL2,
-    SMTO_ABORTIFHUNG, SMTO_BLOCK, WM_GETICON,
+    CopyIcon, DestroyIcon, DrawIconEx, GetClassLongPtrW, PostMessageW,
+    SendMessageTimeoutW, DI_NORMAL, GCLP_HICON, GCLP_HICONSM, HICON,
+    ICON_BIG, ICON_SMALL, ICON_SMALL2, SMTO_ABORTIFHUNG, SMTO_BLOCK,
+    WM_GETICON,
   },
 };
 
@@ -230,15 +230,6 @@ pub(crate) fn invalidate(window: isize) {
     .lock()
     .unwrap_or_else(PoisonError::into_inner)
     .remove(&window);
-}
-
-/// Drops the cached icons of windows that have since been destroyed.
-pub(crate) fn forget_closed() {
-  cache()
-    .lock()
-    .unwrap_or_else(PoisonError::into_inner)
-    // SAFETY: Any handle value may be checked; a stale one returns false.
-    .retain(|window, _| unsafe { IsWindow(HWND(*window)) }.as_bool());
 }
 
 /// Asks `window` for its icon, falling back to its class icon. Returns an

@@ -1,4 +1,5 @@
-//! Overview v2's own settings, read from `overview.v2` in the config.
+//! How the overview's cards are laid out, sized and moved, read from
+//! `overview` in the config.
 
 use serde::{Deserialize, Serialize};
 
@@ -7,7 +8,7 @@ use serde::{Deserialize, Serialize};
   Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize,
 )]
 #[serde(rename_all = "snake_case")]
-pub enum OverviewV2Layout {
+pub enum OverviewLayout {
   /// Rows of cards, flat.
   #[default]
   Grid,
@@ -25,7 +26,7 @@ pub enum OverviewV2Layout {
   Coverflow,
 }
 
-impl OverviewV2Layout {
+impl OverviewLayout {
   /// Whether the selected card is brought to the front, turning the rest
   /// along.
   #[must_use]
@@ -46,11 +47,12 @@ impl OverviewV2Layout {
   }
 }
 
-/// Overview v2's settings. Lengths are logical pixels.
+/// How the overview's cards are laid out, sized and moved. Lengths are
+/// logical pixels.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(default, rename_all(serialize = "camelCase"))]
-pub struct OverviewV2Style {
-  pub layout: OverviewV2Layout,
+pub struct OverviewCards {
+  pub layout: OverviewLayout,
 
   /// Columns of the grid, from 1 to 12; 0 picks however many show the
   /// cards largest.
@@ -77,10 +79,10 @@ pub struct OverviewV2Style {
   pub lean: f32,
 }
 
-impl Default for OverviewV2Style {
+impl Default for OverviewCards {
   fn default() -> Self {
     Self {
-      layout: OverviewV2Layout::default(),
+      layout: OverviewLayout::default(),
       grid_columns: 0,
       gap: 40.0,
       margin: 64.0,
@@ -92,7 +94,7 @@ impl Default for OverviewV2Style {
   }
 }
 
-impl OverviewV2Style {
+impl OverviewCards {
   /// `grid_columns`, at most 12; `None` to pick them by the room.
   #[must_use]
   pub fn clamped_grid_columns(&self) -> Option<usize> {
@@ -143,24 +145,24 @@ fn clamped(value: f32, (min, max): (f32, f32), fallback: f32) -> f32 {
 
 #[cfg(test)]
 mod tests {
-  use super::OverviewV2Style;
+  use super::OverviewCards;
 
   #[test]
   fn settings_are_kept_within_their_ranges() {
-    let style = OverviewV2Style {
+    let style = OverviewCards {
       grid_columns: 40,
       gap: -3.0,
       dim: f32::NAN,
       duration_ms: 9000,
-      ..OverviewV2Style::default()
+      ..OverviewCards::default()
     };
     assert_eq!(style.clamped_grid_columns(), Some(12));
     assert!(style.clamped_gap().abs() < f32::EPSILON);
     assert!(
-      (style.clamped_dim() - OverviewV2Style::default().dim).abs()
+      (style.clamped_dim() - OverviewCards::default().dim).abs()
         < f32::EPSILON
     );
     assert_eq!(style.clamped_duration_ms(), 1500);
-    assert_eq!(OverviewV2Style::default().clamped_grid_columns(), None);
+    assert_eq!(OverviewCards::default().clamped_grid_columns(), None);
   }
 }

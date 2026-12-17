@@ -66,4 +66,4 @@ Workspaces carry an `isSpecial` flag in query responses and events.
 ## Overview
 
 The overview shows the special workspace on every monitor, set apart from
-the other workspaces. See [Overview](./overview.md#special-workspace).
+the other workspaces. See [Overview](./overview.md).

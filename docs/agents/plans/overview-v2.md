@@ -140,8 +140,11 @@ running it. The WM must never crash; check `errors.log` and Event Viewer after e
    a `CompositionVisualSurface` drawing the face once was tried and lagged on integrated graphics.) Curve first (bent cards: a card drawn as ~12 vertical strips of the same
    capture, each turned a little more, as in the prototype; each strip must turn about the
    vertical axis only, the bug the prototype hit), then carousel, coverflow, others.
-10. **Retire the old overview.** Make v2 the default, delete `overview/` (old) and its config,
-    docs and tests in one change, update ADRs and `CLAUDE.md`'s code map.
+10. **Retire the old overview.** (Done.) v2 moved into `overview/` as the only overview
+    (`NativeOverview`); the old one, `overview.engine`, `overview.layouts`, the classic
+    settings and `toggle-overview --layout` are gone, and v2's settings sit straight under
+    `overview:`. Before it, scrolling workspaces got the strip zoom: a card keeps its monitor's
+    shape, and zooming in grows the strip to the monitor's real view.
 
 ## Measuring "smooth"
 

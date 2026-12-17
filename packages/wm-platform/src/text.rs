@@ -110,15 +110,6 @@ impl Fonts {
 /// Family to fall back on when the one asked for isn't installed.
 const FALLBACK_FAMILY: &str = "Segoe UI";
 
-/// Whether font `family` is installed.
-pub(crate) fn is_installed(family: &str) -> bool {
-  with_dwrite(|dwrite| {
-    system_fonts(dwrite)
-      .is_some_and(|fonts| has_family(&fonts, &HSTRING::from(family)))
-  })
-  .unwrap_or(false)
-}
-
 fn system_fonts(dwrite: &IDWriteFactory) -> Option<IDWriteFontCollection> {
   let mut collection = None;
   // SAFETY: `collection` outlives the call.

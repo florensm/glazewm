@@ -2,9 +2,9 @@
 //! of that monitor showing its windows live where they sit, to switch to
 //! a workspace or window, or move windows between workspaces.
 //!
-//! The overview is drawn and driven on a thread of its own, by the runtime
-//! `overview.engine` picks (see `native`); the WM decides what it shows
-//! and carries out what is picked.
+//! The overview is drawn and driven on a thread of its own, by
+//! `NativeOverview`; the WM decides what it shows and carries out what
+//! is picked.
 //!
 //! `frame` builds what it shows from the WM's state, `actions` carries
 //! out what is picked in it, `hot_corner` opens it from a corner of a
@@ -13,7 +13,6 @@
 mod actions;
 mod frame;
 mod hot_corner;
-mod native;
 mod settings;
 
 use std::time::Instant;
@@ -22,12 +21,11 @@ use anyhow::Context;
 use frame::overview_frame;
 use hot_corner::CornerVisit;
 pub use hot_corner::{check_hot_corner, process_hot_corner};
-use native::Native;
 use settings::SettingsSession;
 use tokio::sync::mpsc;
-use wm_common::{InvokeCommand, OverviewEngine};
+use wm_common::InvokeCommand;
 use wm_platform::{
-  Color, OverviewAction, OverviewInput, OverviewLayoutMode, OverviewPick,
+  Color, NativeOverview, OverviewAction, OverviewInput, OverviewPick,
   OverviewSettingsAction,
 };
 
@@ -35,9 +33,8 @@ use crate::{user_config::UserConfig, wm_state::WmState};
 
 /// The WM's side of the overview.
 pub struct Overview {
-  /// Created on first open, and again on an open after
-  /// `overview.engine` changed.
-  native: Option<Native>,
+  /// Created on first open.
+  native: Option<NativeOverview>,
 
   /// What is shown, while open.
   open: Option<OpenOverview>,
@@ -68,9 +65,6 @@ pub struct Overview {
 /// read from a file.
 struct OpenOverview {
   accent: Color,
-
-  /// Around the `framed` backdrop's panel.
-  frame_color: Color,
 }
 
 impl OpenOverview {
@@ -86,7 +80,6 @@ impl OpenOverview {
           &config.value.window_effects.focused_window.border.color,
         )
         .resolve(),
-      frame_color: overview.wallpaper.color.resolve(),
     }
   }
 }
@@ -143,7 +136,7 @@ impl Overview {
       .open
       .as_ref()
       .and(self.native.as_ref())
-      .map(Native::session)
+      .map(NativeOverview::session)
   }
 
   /// Hands the open overview `input` to act on. Returns whether it could.
@@ -205,23 +198,8 @@ impl Overview {
     self.settings.forget_changes();
   }
 
-  /// The native overview of `engine`, created on first use.
-  ///
-  /// One of another engine is replaced only once off screen; until then
-  /// it is kept, e.g. while zooming into a pick.
-  fn native(
-    &mut self,
-    engine: OverviewEngine,
-  ) -> anyhow::Result<&mut Native> {
-    let is_stale = self
-      .native
-      .as_ref()
-      .is_some_and(|native| native.engine() != engine);
-    if is_stale && !self.is_shown {
-      tracing::info!("Switching the overview to engine {engine:?}.");
-      self.native = None;
-    }
-
+  /// The native overview, created on first use.
+  fn native(&mut self) -> anyhow::Result<&mut NativeOverview> {
     if self.native.is_none() {
       let action_tx = self.action_tx.clone();
       let on_action = Box::new(move |session, action| {
@@ -230,7 +208,7 @@ impl Overview {
         }
       });
 
-      self.native = Some(Native::create(engine, on_action)?);
+      self.native = Some(NativeOverview::create(on_action)?);
     }
 
     self.native.as_mut().context("No native overview.")
@@ -269,7 +247,7 @@ pub fn route_keybinding(commands: &[InvokeCommand]) -> KeyRoute {
   let is_the_wms = |command: &InvokeCommand| {
     matches!(
       command,
-      InvokeCommand::ToggleOverview { .. }
+      InvokeCommand::ToggleOverview
         | InvokeCommand::ShellExec { .. }
         | InvokeCommand::WmDisableBindingMode { .. }
         | InvokeCommand::WmExit
@@ -335,19 +313,15 @@ fn overview_input(command: &InvokeCommand) -> Option<OverviewInput> {
   }
 }
 
-/// Opens the overview on every monitor, laid out as `layout`, with the
-/// keyboard on the focused one.
-///
-/// While open, it switches to `layout` instead, or closes when it already
-/// shows that, giving focus back to the focused window.
+/// Opens the overview on every monitor, with the keyboard on the focused
+/// one; while open, closes it, giving focus back to the focused window.
 pub fn toggle_overview(
   state: &mut WmState,
   config: &UserConfig,
-  layout: OverviewLayoutMode,
 ) -> anyhow::Result<()> {
   if state.overview.is_open() {
     if let Some(native) = &state.overview.native {
-      native.toggle(layout);
+      native.toggle();
     }
     return Ok(());
   }
@@ -358,30 +332,12 @@ pub fn toggle_overview(
     anyhow::bail!("No monitors to show the overview on.");
   }
 
-  state
-    .overview
-    .native(config.value.overview.engine)?
-    .open(frame, layout);
+  state.overview.native()?.open(frame);
   state.overview.open = Some(open);
   state.overview.closing = None;
   state.overview.is_shown = true;
   state.overview.pick = None;
   Ok(())
-}
-
-/// The layout of `overview.layouts` named `name`, or `overview.layout`
-/// without one.
-pub fn layout_mode(
-  config: &UserConfig,
-  name: Option<&str>,
-) -> anyhow::Result<OverviewLayoutMode> {
-  let overview = &config.value.overview;
-  overview.layout_mode(name).with_context(|| {
-    format!(
-      "No overview layout named '{}' in `overview.layouts`.",
-      name.unwrap_or(&overview.layout)
-    )
-  })
 }
 
 /// Brings the native overview in line with the WM's state: hides it once
@@ -515,7 +471,6 @@ mod tests {
   fn keybindings_on_the_wm_itself_still_run() {
     for command in [
       "toggle-overview",
-      "toggle-overview --layout stack",
       "wm-exit",
       "wm-reload-config",
       "wm-toggle-pause",

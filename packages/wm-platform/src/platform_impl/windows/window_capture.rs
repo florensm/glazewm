@@ -1,6 +1,6 @@
 //! Live captures of windows, drawn into composition surfaces, which
 //! turned stand-ins and the overview show (see `turned_stand_in` and
-//! `overview::thumbnail`).
+//! `overview::captures`).
 //!
 //! Capture objects are made and closed on a thread of their own in the
 //! multithreaded apartment, and their pools are free-threaded. Made on
@@ -9,11 +9,11 @@
 //! which makes `CoreMessaging` fail fast (`0xe0464645`). Each frame is
 //! drawn on the composition thread, with its D2D device (see
 //! `graphics_device`); other threads only read whether one has been drawn
-//! yet, and its size.
+//! yet.
 
 use std::{
   sync::{
-    atomic::{AtomicBool, AtomicU64, Ordering},
+    atomic::{AtomicBool, Ordering},
     mpsc, Arc, Mutex, OnceLock,
   },
   thread,
@@ -119,9 +119,6 @@ pub(crate) struct WindowCapture {
   has_failed: Arc<AtomicBool>,
   /// Set once a frame drawn into `surface` has been committed.
   has_frame: Arc<AtomicBool>,
-  /// The surface's size in pixels, packed by [`pack_size`]: the window's
-  /// size as of the last frame drawn.
-  size: Arc<AtomicU64>,
   /// Its `Ready` scalar rises from 0 to 1 once the first frame shows, for
   /// visuals to fade the capture in with.
   ready: CompositionPropertySet,
@@ -207,7 +204,6 @@ impl WindowCapture {
 
     let shown = Shown {
       has_frame: Arc::new(AtomicBool::new(false)),
-      size: Arc::new(AtomicU64::new(0)),
       ready: ready.clone(),
     };
     let capture = Self {
@@ -215,7 +211,6 @@ impl WindowCapture {
       running: Arc::new(Mutex::new(None)),
       has_failed: Arc::new(AtomicBool::new(false)),
       has_frame: shown.has_frame.clone(),
-      size: shown.size.clone(),
       ready,
     };
     let drawing = Drawing {
@@ -240,7 +235,6 @@ impl WindowCapture {
     let item: GraphicsCaptureItem =
       unsafe { interop.CreateForWindow(source)? };
     let size = item.Size()?;
-    drawing.shown.size.store(pack_size(size), Ordering::Release);
 
     let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
       &direct3d_of(dxgi)?,
@@ -279,11 +273,6 @@ impl WindowCapture {
     self.has_frame.load(Ordering::Acquire)
   }
 
-  /// The surface's size in pixels.
-  pub(crate) fn size(&self) -> (i32, i32) {
-    unpack_size(self.size.load(Ordering::Acquire))
-  }
-
   /// Holds a `Ready` scalar, 0 until the first frame shows, then rising
   /// to 1 over [`READY_FADE`].
   pub(crate) fn ready(&self) -> &CompositionPropertySet {
@@ -303,18 +292,7 @@ impl WindowCapture {
 #[derive(Clone)]
 struct Shown {
   has_frame: Arc<AtomicBool>,
-  size: Arc<AtomicU64>,
   ready: CompositionPropertySet,
-}
-
-#[allow(clippy::cast_sign_loss)]
-fn pack_size(size: SizeInt32) -> u64 {
-  (u64::from(size.Width as u32) << 32) | u64::from(size.Height as u32)
-}
-
-#[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
-fn unpack_size(packed: u64) -> (i32, i32) {
-  ((packed >> 32) as u32 as i32, packed as u32 as i32)
 }
 
 impl Drop for WindowCapture {
@@ -385,11 +363,7 @@ fn frame_handler(
       let drawing = drawing.clone();
       let posted = post_to_composition_thread(move || {
         match draw_frame(&drawing, &frame) {
-          Ok(Some(drawn)) => {
-            drawing
-              .shown
-              .size
-              .store(pack_size(drawn), Ordering::Release);
+          Ok(Some(_)) => {
             if !drawing.is_marked.swap(true, Ordering::AcqRel) {
               mark_after_commit(&drawing.compositor, &drawing.shown);
             }

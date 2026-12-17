@@ -106,7 +106,7 @@ stack:
 | `window_effects.*.border.color` | ✓ | ✓ | ✓ |
 | `window_behavior.drop_indicator.color` | ✓ | ✓ | ✓ |
 | `stack.tab_*` colors | ✓ | ✓ | ✓ |
-| `overview.look.colors.accent`, `overview.wallpaper.color` | ✓ | ✓ | ✓ |
+| `overview.look.colors.accent` | ✓ | ✓ | ✓ |
 | `window_effects.*.backdrop.tint` | ✓ | | |
 | `animations.particles.color` | ✓ | | |
-| `overview.wallpaper.tint` and the other `overview.look.colors` | ✓ | | |
+| The other `overview.look.colors` | ✓ | | |

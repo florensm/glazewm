@@ -30,7 +30,7 @@ use super::{
   screen_proc,
   search_box::{SearchBox, SearchLook},
   settings_panel::SettingsPanel,
-  style::OverviewV2Style,
+  style::OverviewCards,
 };
 use crate::{
   overview::settings::{SettingsFocus, SettingsPart},
@@ -45,7 +45,7 @@ use crate::{
 };
 
 /// Window class of every screen's window.
-const CLASS_NAME: windows::core::PCWSTR = w!("GlazeWM_OverviewV2");
+const CLASS_NAME: windows::core::PCWSTR = w!("GlazeWM_Overview");
 
 /// Laid over the wallpaper, `dim` opaque.
 const SHADE: Color = Color {
@@ -95,8 +95,8 @@ pub(super) struct Screen {
   /// Where its cards go, as of the last frame shown.
   arranged: Arranged,
 
-  /// Overview v2's settings, as of the last frame shown.
-  v2: OverviewV2Style,
+  /// How cards are laid out, as of the last frame shown.
+  arrangement: OverviewCards,
 
   /// The card in front, in layouts with one: the selected one's, else
   /// the displayed workspace's.
@@ -134,7 +134,7 @@ impl Screen {
         poses: Vec::new(),
         columns: 1,
       },
-      v2: OverviewV2Style::default(),
+      arrangement: OverviewCards::default(),
       front: None,
       look: None,
       displayed: None,
@@ -172,11 +172,11 @@ impl Screen {
       // Its cards show the wallpaper they were made with.
       self.cards.clear();
     }
-    self.dim = style.v2.clamped_dim();
+    self.dim = style.cards.clamped_dim();
     self.scale_factor = screen.scale_factor.max(0.5);
 
     let look = card_look(screen, style);
-    self.v2 = style.v2;
+    self.arrangement = style.cards;
     self.displayed = screen
       .workspaces
       .iter()
@@ -249,7 +249,9 @@ impl Screen {
     index: usize,
     timing: Option<Timing>,
   ) -> crate::Result<()> {
-    if !self.v2.layout.follows_selection() || self.front == Some(index) {
+    if !self.arrangement.layout.follows_selection()
+      || self.front == Some(index)
+    {
       return Ok(());
     }
     let Some(room) = self.look.as_ref().map(|look| look.room) else {
@@ -267,9 +269,10 @@ impl Screen {
   /// Lays its `count` cards out on `room`, around the card in front.
   fn arrange(&mut self, room: &Room, count: usize) {
     let front = self.front.or(self.displayed).unwrap_or(0);
-    let mut arranged = layout::arrange(&self.v2, room, count, front);
+    let mut arranged =
+      layout::arrange(&self.arrangement, room, count, front);
     // Each card turns the short way round the carousel to its new place.
-    if self.v2.layout.follows_selection() {
+    if self.arrangement.layout.follows_selection() {
       for (pose, before) in
         arranged.poses.iter_mut().zip(&self.arranged.poses)
       {
@@ -283,9 +286,11 @@ impl Screen {
   /// Draws its cards back to front, in layouts where they overlap.
   fn restack(&self) -> crate::Result<()> {
     let front = self.front.or(self.displayed).unwrap_or(0);
-    let Some(order) =
-      layout::stacking(self.v2.layout, &self.arranged.poses, front)
-    else {
+    let Some(order) = layout::stacking(
+      self.arrangement.layout,
+      &self.arranged.poses,
+      front,
+    ) else {
       return Ok(());
     };
     order
@@ -297,7 +302,7 @@ impl Screen {
   /// The card in front, in layouts that bring the selected one there.
   pub(super) fn front(&self) -> Option<usize> {
     self
-      .v2
+      .arrangement
       .layout
       .follows_selection()
       .then(|| self.front.or(self.displayed))
@@ -633,7 +638,7 @@ impl Screen {
       card.show(
         workspace,
         look,
-        self.v2.layout.bends(),
+        self.arrangement.layout.bends(),
         feeds,
         fonts,
         thumbnail_on,
@@ -697,7 +702,7 @@ fn card_look(screen: &OverviewScreen, style: &OverviewStyle) -> CardLook {
   let room = Room::new(
     (bounds.width() as f32, bounds.height() as f32),
     (work.width().max(1) as f32, work.height().max(1) as f32),
-    &style.v2,
+    &style.cards,
     scale_factor,
     0.0,
   );
@@ -706,7 +711,7 @@ fn card_look(screen: &OverviewScreen, style: &OverviewStyle) -> CardLook {
     room,
     work: work.clone(),
     radius: style.corner_radius * scale_factor,
-    label_size: style.v2.clamped_label_size() * scale_factor,
+    label_size: style.cards.clamped_label_size() * scale_factor,
     text: style.text,
     accent: style.accent,
     ring: RING_WIDTH * scale_factor,
@@ -862,7 +867,7 @@ impl ScreenWindow {
         | WS_EX_NOREDIRECTIONBITMAP
         | WS_EX_NOACTIVATE,
       &Rect::from_xy(0, 0, 0, 0),
-      "overview v2 screen",
+      "overview screen",
     )
     .map(Self)
   }

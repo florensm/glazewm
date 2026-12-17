@@ -500,9 +500,6 @@ pub(crate) trait SyncableOverlay: Overlay {
   /// This overlay kind's slot among a window's overlays.
   fn slot(overlays: &mut WindowOverlays) -> &mut Option<Self>;
 
-  /// This overlay kind's overlay among a window's overlays, if it has one.
-  fn get(overlays: &WindowOverlays) -> Option<&Self>;
-
   /// Resolves the params of a window taking `set` on a monitor of DPI
   /// `scale` (see [`corner_scale`]), or `None` when this effect isn't
   /// enabled for it. Depends only on its arguments, so [`sync_overlays`]
@@ -588,10 +585,6 @@ impl SyncableOverlay for NativeBackdropOverlay {
     &mut overlays.backdrop
   }
 
-  fn get(overlays: &WindowOverlays) -> Option<&Self> {
-    overlays.backdrop.as_ref()
-  }
-
   fn params_for(
     set: EffectSet,
     scale: f32,
@@ -625,10 +618,6 @@ impl SyncableOverlay for NativeBorderOverlay {
 
   fn slot(overlays: &mut WindowOverlays) -> &mut Option<Self> {
     &mut overlays.border
-  }
-
-  fn get(overlays: &WindowOverlays) -> Option<&Self> {
-    overlays.border.as_ref()
   }
 
   fn params_for(

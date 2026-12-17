@@ -2,7 +2,7 @@
 //! composition surfaces.
 
 use crate::{
-  platform_impl::overview_visuals::Painting,
+  platform_impl::painting::Painting,
   surface::Surface,
   text::{draw_text, text_width, Align, Fonts},
   Color, Rect,

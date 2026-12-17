@@ -1,7 +1,9 @@
 # ADR-0004: Overview v2 is built beside the classic overview
 
-**Status:** accepted, 2026-12-17. Builds on [ADR-0003](0003-overview-draws-from-captures.md);
-the plan is [overview-v2](../plans/overview-v2.md).
+**Status:** accepted, 2026-12-17; carried out the same day: v2 is the only overview, in
+`wm-platform/src/overview/` as `NativeOverview`, and the classic one is deleted. Builds on
+[ADR-0003](0003-overview-draws-from-captures.md); the plan is
+[overview-v2](../plans/overview-v2.md).
 
 ## Decision
 

@@ -1,71 +1,21 @@
-# Opened by `toggle-overview`. As set here, it is a calm, OS-like exposé:
-# the desktop zooms out onto a rounded slab of wallpaper, the windows gather
-# in the middle, and a slim strip of the other workspaces sits along the top.
-# Every option, colors and timings included, is in docs/config/Overview.md.
+# Opened by `toggle-overview`: every workspace as a card of live windows,
+# zoomed out of the desktop. Every option is in docs/config/Overview.md.
 # F2 in the open overview changes them while you watch, and saves them here.
 overview:
-  # 'classic', or 'v2': the overview being rebuilt on live captures,
-  # unfinished (see docs/config/Overview.md).
-  engine: "classic"
-
-  # Overview v2's own settings (see docs/config/Overview.md).
-  v2:
-    # 'grid', 'curve', 'carousel' or 'coverflow'.
-    layout: "grid"
-    # Columns of 'grid' and 'curve'; 0 picks them.
-    grid_columns: 0
-    gap: 40
-    margin: 64
-    # How dark the wallpaper turns, from 0 to 1.
-    dim: 0.45
-    # Length of the zoom in and out; 0 is instant.
-    duration_ms: 380
-    label_size: 15
-    # How far the card under the cursor leans toward it, in degrees.
-    lean: 6
-
-  # Layout it opens on, one of `layouts` below. Tab goes through them
-  # while open; `toggle-overview --layout <name>` opens a given one.
-  layout: "expose"
-
-  # Your layouts, by name. Each says where the workspaces go and how the
-  # selected one's windows show; everything else is optional. Add as many
-  # as you like. Every setting is in docs/config/Overview.md.
-  layouts:
-    # The windows gathered in the middle, every stack tab and minimized
-    # window included, under a slim strip of every workspace.
-    expose:
-      # 'top', 'bottom', 'left' or 'right': small previews along that
-      # edge. 'hidden': none. 'vertical' or 'horizontal': every
-      # workspace the same size, scrolled through. 'grid': every
-      # workspace the same size, in a grid in the middle.
-      workspaces: "top"
-      # 'spread' (side by side, to find one) or 'normal' (as on screen).
-      windows: "spread"
-      # 'small' or 'large' previews.
-      workspace_size: "small"
-      # Most of the room the windows take together (up to 1), the space
-      # kept free along the screen's edges, and between windows, in
-      # pixels.
-      max_size: 0.94
-      margin: 32
-      window_gap: 24
-
-    # Another one, e.g. every workspace the same size, top to bottom, its
-    # size a part of the screen's width:
-    # stack:
-    #   workspaces: "vertical"
-    #   windows: "normal"
-    #   zoom: 0.5
-    #
-    # Or every workspace in a grid, as laid out; typing a search lifts
-    # the selected one's windows into the whole grid. 'grid_columns': 0
-    # picks the columns that show them largest.
-    # grid:
-    #   workspaces: "grid"
-    #   windows: "normal"
-    #   grid_columns: 0
-    #   search_style: "shelf"
+  # 'grid', 'curve' (rows on a curved wall), 'carousel' (a turning ring)
+  # or 'coverflow' (a row turned toward the selected card).
+  layout: "grid"
+  # Columns of 'grid' and 'curve'; 0 picks them.
+  grid_columns: 0
+  gap: 40
+  margin: 64
+  # How dark the wallpaper turns, from 0 to 1.
+  dim: 0.45
+  # Length of the zoom in and out; 0 is instant.
+  duration_ms: 380
+  label_size: 15
+  # How far the card under the cursor leans toward it, in degrees.
+  lean: 6
 
   # Opening the overview by resting the cursor in a corner: 'top_left',
   # 'top_right', 'bottom_left' or 'bottom_right', after `delay_ms`.
@@ -74,41 +24,9 @@ overview:
   #   delay_ms: 300
 
   look:
-    # Rounding of the cards, the wallpaper's slab and the windows on them;
-    # 0 for square corners.
+    # Rounding of the cards; 0 for square corners.
     corner_radius: 14
     # Rings and highlights. Defaults to the focused window's border
     # color; "accent" is your Windows accent color.
     # colors:
     #   accent: "accent"
-
-  wallpaper:
-    # 'framed' (the desktop shrinks onto a rounded slab of sharp
-    # wallpaper) or 'blurred' (the wallpaper blurred and tinted over the
-    # whole screen).
-    style: "framed"
-    # Wallpaper around the windows on the slab, in pixels.
-    padding: 16
-
-  animation:
-    # How it opens and closes: 'zoom' (everything zooms out of the
-    # workspace on screen, and back into the one picked), 'fade' or 'none'.
-    style: "zoom"
-    # Stiff springs, so the zoom moves from its first frame: the open's
-    # own pace, and the close's. Names and highlights show from 30% open.
-    open_easing: "spring(1, 1400)"
-    easing: "spring(1, 1200)"
-    chrome_from: 0.3
-    # What a search moves as you type (windows spreading, growing and
-    # fading) goes at a switch's pace unless given its own: any easing,
-    # and its length; `search_ms: 0` moves it at once.
-    # search_easing: "ease_out_cubic"
-    # search_ms: 120
-
-  effects:
-    # The picked window grows a little, and other cards dim a little while
-    # one is hovered. The windows fly out as one on open; `stagger_ms`
-    # sends them out one after another instead.
-    window_lift: 0.04
-    dim: 0.12
-    stagger_ms: 0

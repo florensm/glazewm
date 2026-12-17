@@ -257,7 +257,7 @@ mod tests {
     step_by, step_in_grid, Direction, Intent,
   };
   use crate::{
-    overview_v2::{
+    overview::{
       layout::{card_matrix, card_point, tests::ROOM, Pose},
       math,
     },

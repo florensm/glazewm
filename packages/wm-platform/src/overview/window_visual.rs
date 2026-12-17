@@ -20,9 +20,8 @@ use super::{
 };
 use crate::{
   dwm_thumbnail::{clip_rects, Look, Thumbnail},
-  overview::thumbnails::visible_frame,
   platform_impl::composition::{to_ui_color, with_composition_thread},
-  Color, Rect,
+  window_class, Color, Rect,
 };
 
 /// How opaque a window stays on its card while dragged off it.
@@ -295,4 +294,18 @@ fn copy(
   veil.StartAnimation(h!("Opacity"), &wash)?;
   sprite.Children()?.InsertAtTop(&veil)?;
   Ok(sprite)
+}
+
+/// `hwnd`'s visible frame, without its invisible resize borders, in the
+/// window's own coordinates.
+fn visible_frame(hwnd: HWND) -> Option<RECT> {
+  let (bounds, frame) = window_class::bounds_and_frame(hwnd)?;
+  let visible = RECT {
+    left: frame.left - bounds.left,
+    top: frame.top - bounds.top,
+    right: frame.right - bounds.left,
+    bottom: frame.bottom - bounds.top,
+  };
+  (visible.right > visible.left && visible.bottom > visible.top)
+    .then_some(visible)
 }

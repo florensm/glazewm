@@ -1,7 +1,7 @@
 # Animations
 
-Options in `animations.yaml`. Each kind of animation has its own section. The overview's
-animations are on [Overview](Overview.md).
+Options in `animations.yaml`. Each kind of animation has its own section. The overview's zoom
+is on [Overview](Overview.md#duration).
 
 ```yaml
 animations:
@@ -310,7 +310,7 @@ All default to `"none"`.
 
 ### Color
 
-A hex [color](Colors.md) for every burst, the overview's too. Default: each window's border
+A hex [color](Colors.md) for every burst. Default: each window's border
 color.
 
 ```yaml

@@ -11,7 +11,7 @@ mod keyboard_hook;
 mod mouse_hook;
 mod mouse_listener;
 mod native_window;
-pub(crate) mod overview_visuals;
+pub(crate) mod painting;
 mod single_instance;
 pub(crate) mod turned_visual;
 pub(crate) mod wallpaper;

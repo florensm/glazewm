@@ -48,7 +48,7 @@ pub(super) fn arrange(
 #[cfg(test)]
 mod tests {
   use super::arrange;
-  use crate::overview_v2::layout::{
+  use crate::overview::layout::{
     corners,
     tests::{on_screen, ROOM},
   };

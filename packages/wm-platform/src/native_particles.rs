@@ -4,10 +4,7 @@
 //! The compositor plays everything in between.
 //!
 //! Each is topmost, so the windows the WM raises as their moves land
-//! don't cover it. The overview's bursts show from its own thread, each
-//! owned by the overview's window: an owned window always stays above its
-//! owner, which the overview raises again as the WM moves windows under
-//! it.
+//! don't cover it.
 
 use std::{
   cell::RefCell, collections::HashMap, sync::OnceLock, time::Duration,
@@ -57,7 +54,7 @@ impl ParticleBurst {
     let seed = fresh_seed();
 
     let result = dispatcher.dispatch_async(move || {
-      if let Err(err) = show(&self, seed, None) {
+      if let Err(err) = show(&self, seed) {
         tracing::warn!("Failed to show particles: {err}");
       }
     });
@@ -65,23 +62,11 @@ impl ParticleBurst {
       tracing::warn!("Failed to dispatch particles: {err}");
     }
   }
-
-  /// Shows the burst above `owner`, a topmost window of this thread,
-  /// which must run a message loop for the burst's timer.
-  pub(crate) fn show_above(&self, owner: HWND) {
-    if let Err(err) = show(self, fresh_seed(), Some(owner)) {
-      tracing::warn!("Failed to show particles: {err}");
-    }
-  }
 }
 
 /// Shows `burst`, scattered by `seed`, on this thread, above every window
-/// that isn't topmost, and above `owner` if given.
-fn show(
-  burst: &ParticleBurst,
-  seed: u64,
-  owner: Option<HWND>,
-) -> crate::Result<()> {
+/// that isn't topmost.
+fn show(burst: &ParticleBurst, seed: u64) -> crate::Result<()> {
   if BURSTS.with(|bursts| bursts.borrow().len()) >= MAX_BURSTS {
     return Ok(());
   }
@@ -102,7 +87,7 @@ fn show(
       | WS_EX_NOREDIRECTIONBITMAP
       | WS_EX_TOPMOST,
     &plan.bounds,
-    owner,
+    None,
     "particles",
   )?;
 

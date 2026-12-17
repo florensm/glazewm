@@ -47,9 +47,7 @@ impl Overview {
   pub(super) fn on_settings_key(&mut self, key: VIRTUAL_KEY) -> bool {
     if !self.is_settings_open() {
       if key == VK_F2 {
-        self.send(OverviewAction::Settings(
-          OverviewSettingsAction::Show { layout: 0 },
-        ));
+        self.send(OverviewAction::Settings(OverviewSettingsAction::Show));
         return true;
       }
       return false;

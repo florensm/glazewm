@@ -137,10 +137,6 @@ impl UserConfig {
       );
     }
 
-    if let Some(problem) = config_value.overview.problem() {
-      bail!("{problem}");
-    }
-
     Ok(())
   }
 
@@ -683,14 +679,12 @@ mod tests {
       config.stack.tab_font_family,
       config.overview.look.font_family
     );
-    assert_eq!(
-      config.overview.effects,
-      wm_platform::OverviewEffects::default()
-    );
+    assert_eq!(config.overview.layout, wm_platform::OverviewLayout::Grid);
     assert!(config.keybindings.iter().any(|keybinding| {
-      keybinding.commands.iter().any(|command| {
-        matches!(command, InvokeCommand::ToggleOverview { .. })
-      })
+      keybinding
+        .commands
+        .iter()
+        .any(|command| matches!(command, InvokeCommand::ToggleOverview))
     }));
     assert_eq!(config.special_workspace.name, "special");
     assert!(config.keybindings.iter().any(|keybinding| {

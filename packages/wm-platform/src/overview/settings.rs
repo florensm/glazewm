@@ -7,13 +7,10 @@ use std::sync::Arc;
 
 use crate::{Color, Rect};
 
-/// The settings panel's contents, as the WM fills it: the settings of the
-/// layout it shows and of the whole overview, with their values now.
+/// The settings panel's contents, as the WM fills it: the overview's
+/// settings, with their values now.
 #[derive(Clone, Debug, PartialEq)]
 pub struct OverviewSettings {
-  /// Index of the layout, of the style's, whose settings it lists.
-  pub layout: usize,
-
   pub groups: Vec<OverviewSettingGroup>,
 
   /// How many settings differ from what the config files have.
@@ -94,9 +91,8 @@ pub struct OverviewSettingsNote {
 /// What the settings panel asks of the WM.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OverviewSettingsAction {
-  /// It opened, or went on to another layout: it lists the settings of
-  /// layout `layout`, of the style's, from now on.
-  Show { layout: usize },
+  /// It opened.
+  Show,
 
   /// It closed.
   Close,
@@ -400,7 +396,6 @@ mod tests {
   fn settings(groups: &[usize]) -> OverviewSettings {
     let mut id = 0;
     OverviewSettings {
-      layout: 0,
       groups: groups
         .iter()
         .map(|&rows| OverviewSettingGroup {
