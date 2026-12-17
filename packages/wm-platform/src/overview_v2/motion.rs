@@ -29,12 +29,15 @@ use crate::platform_impl::{
   composition::with_composition_thread, turned_visual::to_matrix4x4,
 };
 
-/// A card's transform from its pose: `layout::card_matrix`, step by step.
-const CARD_TRANSFORM: &str = "Matrix4x4.CreateTranslation(p.Origin) \
-  * Matrix4x4.CreateScale(Vector3(p.Scale, p.Scale, 1)) \
+/// A card's transform from its pose after its first step, putting its
+/// middle at the origin: `layout::card_matrix`, step by step.
+const CARD_POSE: &str = "Matrix4x4.CreateScale(Vector3(p.Scale, p.Scale, 1)) \
   * Matrix4x4.CreateFromAxisAngle(Vector3(1, 0, 0), ToRadians(p.RotX + p.LeanX)) \
   * Matrix4x4.CreateFromAxisAngle(Vector3(0, 1, 0), ToRadians(p.RotY + p.LeanY)) \
   * Matrix4x4.CreateTranslation(p.Center) \
+  * Matrix4x4.CreateTranslation(Vector3(0, 0, 0) - p.Pivot) \
+  * Matrix4x4.CreateFromAxisAngle(Vector3(0, 1, 0), ToRadians(p.Orbit)) \
+  * Matrix4x4.CreateTranslation(p.Pivot) \
   * p.View";
 
 /// The clip's corners, in the card's own pixels: `Radius` on screen
@@ -42,11 +45,26 @@ const CARD_TRANSFORM: &str = "Matrix4x4.CreateTranslation(p.Origin) \
 const CARD_CORNER: &str =
   "Vector2(p.Radius / Max(p.Scale, 0.01), p.Radius / Max(p.Scale, 0.01))";
 
-/// A card's name, centered under it, `p.LabelGap` below its bottom edge.
-const LABEL_OFFSET: &str = "Vector3(\
-  p.Center.X - this.Target.Size.X * 0.5, \
-  p.Center.Y - p.Origin.Y * p.Scale + p.LabelGap, \
-  0)";
+/// A card's name, centered under the middle of its bottom edge, at its
+/// own size `p.LabelGap` below it, turning with the card.
+const LABEL_PLACE: &str = "Matrix4x4.CreateTranslation(Vector3(this.Target.Size.X * -0.5, p.LabelGap, 0)) \
+  * Matrix4x4.CreateScale(Vector3(1 / Max(p.Scale, 0.01), 1 / Max(p.Scale, 0.01), 1)) \
+  * Matrix4x4.CreateTranslation(Vector3(0, -p.Origin.Y, 0))";
+
+/// Strip `k` of a bent card, in the card's own pixels: turned about the
+/// vertical alone and moved onto the arc, `layout::strip_on_arc` with the
+/// card's width `-2 * p.Origin.X` and its middle `k` widths from the
+/// card's.
+const STRIP_PLACE: &str = "Matrix4x4.CreateTranslation(Vector3(this.Target.Size.X * -0.5, 0, 0)) \
+  * Matrix4x4.CreateFromAxisAngle(Vector3(0, 1, 0), -ToRadians(p.Bend) * k) \
+  * Matrix4x4.CreateTranslation(Vector3(\
+      -p.Origin.X + (Abs(ToRadians(p.Bend) * k) < 0.00001 \
+        ? -2 * p.Origin.X * k \
+        : -2 * p.Origin.X * Sin(ToRadians(p.Bend) * k) / ToRadians(p.Bend)), \
+      0, \
+      (Abs(ToRadians(p.Bend) * k) < 0.00001 \
+        ? 0 \
+        : -2 * p.Origin.X * (1 - Cos(ToRadians(p.Bend) * k)) / ToRadians(p.Bend))))";
 
 /// How the lean toward the cursor springs: barely overshooting, settling
 /// in about a fifth of a second.
@@ -137,6 +155,9 @@ impl CardProps {
     props.InsertScalar(h!("Scale"), 1.0)?;
     props.InsertScalar(h!("RotX"), 0.0)?;
     props.InsertScalar(h!("RotY"), 0.0)?;
+    props.InsertScalar(h!("Orbit"), 0.0)?;
+    props.InsertScalar(h!("Bend"), 0.0)?;
+    props.InsertVector3(h!("Pivot"), Vector3::default())?;
     props.InsertScalar(h!("Radius"), 0.0)?;
     props.InsertScalar(h!("LabelGap"), 0.0)?;
     props
@@ -151,9 +172,17 @@ impl CardProps {
       animation.SetReferenceParameter(h!("p"), &props)?;
       target.StartAnimation(property, &animation)
     };
-    bind(&card.cast()?, h!("TransformMatrix"), CARD_TRANSFORM)?;
+    bind(
+      &card.cast()?,
+      h!("TransformMatrix"),
+      &format!("Matrix4x4.CreateTranslation(p.Origin) * {CARD_POSE}"),
+    )?;
     bind(&clip.cast()?, h!("CornerRadius"), CARD_CORNER)?;
-    bind(&label.cast()?, h!("Offset"), LABEL_OFFSET)?;
+    bind(
+      &label.cast()?,
+      h!("TransformMatrix"),
+      &format!("{LABEL_PLACE} * {CARD_POSE}"),
+    )?;
 
     let lean = [
       Spring::bind(compositor, &props, "LeanX", LEAN_SPRING, LEAN_STEP)?,
@@ -163,6 +192,22 @@ impl CardProps {
       props,
       lean: Arc::new(lean),
     })
+  }
+
+  /// Places strip `strip` of a bent card by its pose, the strip's middle
+  /// `k` card widths from the card's. Must run on the composition thread.
+  pub fn bind_strip(
+    &self,
+    compositor: &Compositor,
+    strip: &Visual,
+    k: f32,
+  ) -> windows::core::Result<()> {
+    let animation = compositor.CreateExpressionAnimationWithExpression(
+      &HSTRING::from(STRIP_PLACE),
+    )?;
+    animation.SetReferenceParameter(h!("p"), &self.props)?;
+    animation.SetScalarParameter(h!("k"), k)?;
+    strip.StartAnimation(h!("TransformMatrix"), &animation)
   }
 
   /// Sizes it for `room`'s cards and view.
@@ -175,6 +220,10 @@ impl CardProps {
         Z: 0.0,
       },
     )?;
+    let [x, y, z] = room.pivot();
+    self
+      .props
+      .InsertVector3(h!("Pivot"), Vector3 { X: x, Y: y, Z: z })?;
     self
       .props
       .InsertMatrix4x4(h!("View"), to_matrix4x4(&view_matrix(room)))
@@ -399,11 +448,13 @@ impl Motion {
 }
 
 /// A target's scalar properties, by name.
-fn scalars(target: &CardTarget) -> [(&'static str, f32); 5] {
+fn scalars(target: &CardTarget) -> [(&'static str, f32); 7] {
   [
     ("Scale", target.pose.scale),
     ("RotX", target.pose.rot_x),
     ("RotY", target.pose.rot_y),
+    ("Orbit", target.pose.orbit),
+    ("Bend", target.pose.bend),
     ("Radius", target.radius),
     ("LabelGap", target.label_gap),
   ]
@@ -484,6 +535,8 @@ impl Track {
       scale: lerp(from.scale, to.scale),
       rot_x: lerp(from.rot_x, to.rot_x),
       rot_y: lerp(from.rot_y, to.rot_y),
+      orbit: lerp(from.orbit, to.orbit),
+      bend: lerp(from.bend, to.bend),
       opacity: lerp(from.opacity, to.opacity),
     }
   }

@@ -30,6 +30,7 @@ use super::{
   screen_proc,
   search_box::{SearchBox, SearchLook},
   settings_panel::SettingsPanel,
+  style::OverviewV2Style,
 };
 use crate::{
   overview::settings::{SettingsFocus, SettingsPart},
@@ -91,6 +92,13 @@ pub(super) struct Screen {
   /// Where its cards go, as of the last frame shown.
   arranged: Arranged,
 
+  /// Overview v2's settings, as of the last frame shown.
+  v2: OverviewV2Style,
+
+  /// The card in front, in layouts with one: the selected one's, else
+  /// the displayed workspace's.
+  front: Option<usize>,
+
   /// How its cards look, as of the last frame shown.
   look: Option<CardLook>,
 
@@ -123,6 +131,8 @@ impl Screen {
         poses: Vec::new(),
         columns: 1,
       },
+      v2: OverviewV2Style::default(),
+      front: None,
       look: None,
       displayed: None,
       dim: 0.0,
@@ -163,12 +173,14 @@ impl Screen {
     self.scale_factor = screen.scale_factor.max(0.5);
 
     let look = card_look(screen, style);
-    self.arranged =
-      layout::arrange(&style.v2, &look.room, screen.workspaces.len());
+    self.v2 = style.v2;
     self.displayed = screen
       .workspaces
       .iter()
       .position(|workspace| workspace.is_displayed);
+    let count = screen.workspaces.len();
+    self.front = self.front.filter(|front| *front < count);
+    self.arrange(&look.room, count);
     let thumbnails = (stage == Stage::Real)
       .then_some(self.displayed)
       .flatten()
@@ -176,6 +188,7 @@ impl Screen {
     let added =
       self.sync_cards(screen, &look, feeds, fonts, thumbnails)?;
     self.look = Some(look);
+    self.restack()?;
 
     for index in added {
       let Some(mut target) = self.target(index, stage) else {
@@ -212,6 +225,68 @@ impl Screen {
       self.cards[index].track = Track::new(start, target.pose, timing);
     }
     self.motion(from, to)?.run(timing)
+  }
+
+  /// Brings card `index` to the front, in layouts with one, turning the
+  /// rest along `timing`, or at its next motion for `None`.
+  pub(super) fn face(
+    &mut self,
+    index: usize,
+    timing: Option<Timing>,
+  ) -> crate::Result<()> {
+    if !self.v2.layout.follows_selection() || self.front == Some(index) {
+      return Ok(());
+    }
+    let Some(room) = self.look.as_ref().map(|look| look.room) else {
+      return Ok(());
+    };
+    self.front = Some(index);
+    self.arrange(&room, self.cards.len());
+    self.restack()?;
+    match timing {
+      Some(timing) => self.go(None, Stage::Open, timing),
+      None => Ok(()),
+    }
+  }
+
+  /// Lays its `count` cards out on `room`, around the card in front.
+  fn arrange(&mut self, room: &Room, count: usize) {
+    let front = self.front.or(self.displayed).unwrap_or(0);
+    let mut arranged = layout::arrange(&self.v2, room, count, front);
+    // Each card turns the short way round the carousel to its new place.
+    if self.v2.layout.follows_selection() {
+      for (pose, before) in
+        arranged.poses.iter_mut().zip(&self.arranged.poses)
+      {
+        pose.orbit +=
+          360.0 * ((before.orbit - pose.orbit) / 360.0).round();
+      }
+    }
+    self.arranged = arranged;
+  }
+
+  /// Draws its cards back to front, in layouts where they overlap.
+  fn restack(&self) -> crate::Result<()> {
+    let front = self.front.or(self.displayed).unwrap_or(0);
+    let Some(order) =
+      layout::stacking(self.v2.layout, &self.arranged.poses, front)
+    else {
+      return Ok(());
+    };
+    order
+      .into_iter()
+      .filter_map(|index| self.cards.get(index))
+      .try_for_each(Card::raise)
+  }
+
+  /// The card in front, in layouts that bring the selected one there.
+  pub(super) fn front(&self) -> Option<usize> {
+    self
+      .v2
+      .layout
+      .follows_selection()
+      .then(|| self.front.or(self.displayed))
+      .flatten()
   }
 
   /// Moves the DWM thumbnails standing in for captures to where their
@@ -310,16 +385,21 @@ impl Screen {
     let pose = self.arranged.poses.get(index)?;
     let ((x, y, width, height), feed) =
       self.cards.get(index)?.window_on_card(hwnd)?;
-    let (card_width, card_height) = room.card;
-    Some((
-      (
-        pose.x + (x - card_width / 2.0) * pose.scale,
-        pose.y + (y - card_height / 2.0) * pose.scale,
-        width * pose.scale,
-        height * pose.scale,
-      ),
-      feed,
-    ))
+    // Where it shows on a turned or bent card, as an upright rect.
+    let corners = [
+      (x, y),
+      (x + width, y),
+      (x + width, y + height),
+      (x, y + height),
+    ]
+    .map(|point| layout::card_point(pose, &room, point));
+    let (mut left, mut top) = (f32::MAX, f32::MAX);
+    let (mut right, mut bottom) = (f32::MIN, f32::MIN);
+    for (px, py) in corners.into_iter().collect::<Option<Vec<_>>>()? {
+      (left, top) = (left.min(px), top.min(py));
+      (right, bottom) = (right.max(px), bottom.max(py));
+    }
+    Some(((left, top, right - left, bottom - top), feed))
   }
 
   /// Where `point`, in the screen's pixels, lands on card `index`'s
@@ -535,7 +615,14 @@ impl Screen {
       let thumbnail_on = thumbnails
         .filter(|(displayed, _)| *displayed == index)
         .map(|(_, hwnd)| hwnd);
-      card.show(workspace, look, feeds, fonts, thumbnail_on)?;
+      card.show(
+        workspace,
+        look,
+        self.v2.layout.bends(),
+        feeds,
+        fonts,
+        thumbnail_on,
+      )?;
     }
     Ok(added)
   }
@@ -577,6 +664,8 @@ impl Screen {
     }
     self.look = None;
     self.displayed = None;
+    self.front = None;
+    self.arranged.poses.clear();
   }
 
   /// Whether `hwnd` is its window.

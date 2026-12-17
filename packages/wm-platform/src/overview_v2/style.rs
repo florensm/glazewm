@@ -11,6 +11,39 @@ pub enum OverviewV2Layout {
   /// Rows of cards, flat.
   #[default]
   Grid,
+
+  /// The grid on the inside of a curved wall, like a curved monitor, each
+  /// card bent with it.
+  Curve,
+
+  /// A ring turning about the upright axis, the selected card in front,
+  /// each card bent to the ring.
+  Carousel,
+
+  /// A row, the selected card flat in the middle, the rest turned toward
+  /// it.
+  Coverflow,
+}
+
+impl OverviewV2Layout {
+  /// Whether the selected card is brought to the front, turning the rest
+  /// along.
+  #[must_use]
+  pub fn follows_selection(self) -> bool {
+    matches!(self, Self::Carousel | Self::Coverflow)
+  }
+
+  /// Whether cards sit in rows the arrow keys move up and down.
+  #[must_use]
+  pub fn has_rows(self) -> bool {
+    matches!(self, Self::Grid | Self::Curve)
+  }
+
+  /// Whether cards are bent, and so drawn as strips.
+  #[must_use]
+  pub fn bends(self) -> bool {
+    matches!(self, Self::Curve | Self::Carousel)
+  }
 }
 
 /// Overview v2's settings. Lengths are logical pixels.

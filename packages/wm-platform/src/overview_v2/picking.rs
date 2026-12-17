@@ -11,6 +11,7 @@ use windows::Win32::{
 
 use super::{
   input::{digit_workspace, step_by, step_in_grid, Direction, Intent},
+  motion::Timing,
   screen::Screen,
   search::search,
   Overview,
@@ -84,6 +85,7 @@ impl Overview {
     }
     let screen = selection.screen;
     self.selection = Some(selection);
+    self.face_selection(true);
     self.mark();
     if screen != self.keyboard {
       self.keyboard = screen;
@@ -95,6 +97,30 @@ impl Overview {
     if announce {
       let pick = self.pick();
       self.send(OverviewAction::Pick(pick));
+    }
+  }
+
+  /// Brings the selected card to the front of its screen, in layouts with
+  /// one, turning the rest there if `animate`, else with the next motion.
+  pub(super) fn face_selection(&mut self, animate: bool) {
+    let Some(selection) = &self.selection else {
+      return;
+    };
+    let (screen, index) = (
+      selection.screen,
+      self.card_index(selection.screen, &selection.workspace),
+    );
+    let timing = self
+      .frame
+      .as_ref()
+      .map(|frame| Timing::zoom(frame.style.v2.clamped_duration_ms()));
+    let (Some(index), Some(timing)) = (index, timing) else {
+      return;
+    };
+    if let Some(screen) = self.screens.get_mut(screen) {
+      if let Err(err) = screen.face(index, animate.then_some(timing)) {
+        tracing::warn!("Failed to turn a card to the front: {err}");
+      }
     }
   }
 
@@ -373,7 +399,9 @@ impl Overview {
   }
 
   /// Selects what is under the cursor at `point` on `screen`, and leans
-  /// its card toward it.
+  /// its card toward it. In layouts with a card in front, only that one's
+  /// windows are selected by hovering: selecting another card would turn
+  /// it away from under the cursor.
   fn hover(&mut self, screen: usize, point: (f32, f32)) {
     let Some(card) =
       self.screens.get(screen).and_then(|s| s.card_at(point))
@@ -383,6 +411,12 @@ impl Overview {
     };
 
     self.lean(Some((screen, card, point)));
+    if self.screens[screen]
+      .front()
+      .is_some_and(|front| front != card)
+    {
+      return;
+    }
     let window = self.screens[screen].window_at(card, point);
     if let Some(workspace) = self.workspace_name(screen, card) {
       self.select(
@@ -413,7 +447,8 @@ impl Overview {
   }
 
   /// Goes to what was clicked at `point` on `screen`: a window, a card, or
-  /// back to the desktop off every card.
+  /// back to the desktop off every card. A card beside the one in front,
+  /// in layouts with one, is brought to the front instead.
   fn click(&mut self, screen: usize, point: (f32, f32)) {
     let Some(card) =
       self.screens.get(screen).and_then(|s| s.card_at(point))
@@ -421,6 +456,20 @@ impl Overview {
       self.finish(OverviewAction::Cancel);
       return;
     };
+    if self.screens[screen]
+      .front()
+      .is_some_and(|front| front != card)
+    {
+      if let Some(workspace) = self.workspace_name(screen, card) {
+        let selection = Selection {
+          screen,
+          workspace,
+          window: None,
+        };
+        self.select(selection, true);
+      }
+      return;
+    }
     let window = self.screens[screen].window_at(card, point);
     if let Some(workspace) = self.workspace_name(screen, card) {
       self.select(

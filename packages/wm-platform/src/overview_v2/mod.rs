@@ -454,6 +454,7 @@ impl Overview {
     self.frame = Some(frame);
     self.keyboard = focused;
     self.select_focus();
+    self.face_selection(false);
     self.refresh_settings();
 
     let Some(foreground) = self.screens.get(focused).map(Screen::hwnd)
@@ -526,6 +527,7 @@ impl Overview {
     });
     if is_gone {
       self.select_focus();
+      self.face_selection(true);
     }
     // New windows and titles are searched too.
     if !self.query.is_empty() {

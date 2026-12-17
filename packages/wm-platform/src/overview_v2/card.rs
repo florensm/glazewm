@@ -1,5 +1,9 @@
 //! One workspace's card: its wallpaper and windows at full size, clipped
 //! to rounded corners and placed by its pose, with its name under it.
+//!
+//! A bent card shows its face through a `CompositionVisualSurface`, cut
+//! into strips each turned about the vertical alone, so the face is laid
+//! out once and drawn bent without copies of its windows.
 
 use std::{
   collections::{HashMap, HashSet},
@@ -12,14 +16,15 @@ use windows::{
   Foundation::Numerics::Vector3,
   Win32::Foundation::{HWND, RECT},
   UI::Composition::{
-    CompositionRoundedRectangleGeometry, CompositionSurfaceBrush,
-    ContainerVisual, SpriteVisual,
+    CompositionRoundedRectangleGeometry, CompositionStretch,
+    CompositionSurfaceBrush, CompositionVisualSurface, ContainerVisual,
+    SpriteVisual, Visual,
   },
 };
 
 use super::{
   captures::{Feed, Feeds},
-  layout::{Area, Pose, Room},
+  layout::{strip_width, Area, Pose, Room, STRIPS},
   math,
   motion::{size, CardHandles, CardProps, Track},
   ring::{Ring, RingPlace},
@@ -69,8 +74,16 @@ pub(super) struct Card {
   /// Name of the workspace it shows.
   name: String,
 
+  /// Placed by the card's pose; holds its face, or its strips if bent.
   group: ContainerVisual,
+
+  /// What the card shows, flat, in its own pixels.
+  face: ContainerVisual,
   clip: CompositionRoundedRectangleGeometry,
+
+  /// Set up the first time the card bends.
+  strips: Option<Strips>,
+
   wallpaper: SpriteVisual,
   content: ContainerVisual,
   windows: Vec<WindowVisual>,
@@ -108,11 +121,15 @@ impl Card {
     wallpaper: &CompositionSurfaceBrush,
   ) -> crate::Result<Self> {
     let wallpaper_brush = wallpaper.clone();
-    let (group, clip, wallpaper, content, plus, label, props) =
+    let (group, face, body, clip, wallpaper, content, plus, label, props) =
       with_composition_thread(move |compositor, _| {
         let group = compositor.CreateContainerVisual()?;
+        let face = compositor.CreateContainerVisual()?;
+        // Clipped inside the face, not on it: a visual surface draws its
+        // source's subtree, whatever the source's own clip.
+        let body = compositor.CreateContainerVisual()?;
         let clip = compositor.CreateRoundedRectangleGeometry()?;
-        group
+        body
           .SetClip(&compositor.CreateGeometricClipWithGeometry(&clip)?)?;
 
         let wallpaper = compositor.CreateSpriteVisual()?;
@@ -120,10 +137,12 @@ impl Card {
         let content = compositor.CreateContainerVisual()?;
         let plus = compositor.CreateSpriteVisual()?;
         plus.SetIsVisible(false)?;
-        let children = group.Children()?;
+        let children = body.Children()?;
         children.InsertAtTop(&wallpaper)?;
         children.InsertAtTop(&content)?;
         children.InsertAtTop(&plus)?;
+        face.Children()?.InsertAtTop(&body)?;
+        group.Children()?.InsertAtTop(&face)?;
 
         let label = compositor.CreateSpriteVisual()?;
         let props = CardProps::bind(
@@ -132,18 +151,22 @@ impl Card {
           &clip.cast()?,
           &label.cast()?,
         )?;
-        Ok((group, clip, wallpaper, content, plus, label, props))
+        Ok((
+          group, face, body, clip, wallpaper, content, plus, label, props,
+        ))
       })?;
 
     cards.Children()?.InsertAtTop(&group)?;
     labels.Children()?.InsertAtTop(&label)?;
-    let ring = Ring::create(&group)?;
+    let ring = Ring::create(&body)?;
     let window_ring = Ring::create(&content)?;
 
     Ok(Self {
       name: String::new(),
       group,
+      face,
       clip,
+      strips: None,
       wallpaper,
       content,
       windows: Vec::new(),
@@ -164,13 +187,14 @@ impl Card {
     &self.name
   }
 
-  /// Shows `workspace` as `look` has it. Windows it adds show by DWM
-  /// thumbnails on `thumbnail_on`, if given, until their captures' first
-  /// frames.
+  /// Shows `workspace` as `look` has it, bent into strips if `is_bent`.
+  /// Windows it adds show by DWM thumbnails on `thumbnail_on`, if given,
+  /// until their captures' first frames.
   pub fn show(
     &mut self,
     workspace: &OverviewWorkspace,
     look: &CardLook,
+    is_bent: bool,
     feeds: &mut Feeds,
     fonts: &mut Fonts,
     thumbnail_on: Option<HWND>,
@@ -179,8 +203,10 @@ impl Card {
     let (width, height) = look.room.card;
     self.props.set_room(&look.room)?;
     self.group.SetSize(size(width, height))?;
+    self.face.SetSize(size(width, height))?;
     self.clip.SetSize(size(width, height))?;
     self.wallpaper.SetSize(size(width, height))?;
+    self.set_bent(is_bent, &look.room)?;
 
     self.fit = ContentFit::new(&look.work, &workspace.content_rect);
     self
@@ -203,11 +229,47 @@ impl Card {
     Ok(())
   }
 
-  /// Draws it over the other cards.
+  /// Draws it, and its name, over the other cards and theirs.
   pub fn raise(&self) -> crate::Result<()> {
-    let children = self.layers.0.Children()?;
-    children.Remove(&self.group)?;
-    children.InsertAtTop(&self.group)?;
+    let group: Visual = self.group.cast()?;
+    let label: Visual = self.label.cast()?;
+    for (layer, visual) in
+      [(&self.layers.0, group), (&self.layers.1, label)]
+    {
+      let children = layer.Children()?;
+      children.Remove(&visual)?;
+      children.InsertAtTop(&visual)?;
+    }
+    Ok(())
+  }
+
+  /// Shows its face flat, or through strips bent by its pose's `Bend`,
+  /// sized for `room`.
+  fn set_bent(&mut self, is_bent: bool, room: &Room) -> crate::Result<()> {
+    if is_bent && self.strips.is_none() {
+      self.strips = Some(Strips::create(&self.face, &self.props)?);
+    }
+    let Some(strips) = &self.strips else {
+      return Ok(());
+    };
+    if is_bent {
+      strips.size(room)?;
+    }
+    if is_bent == strips.is_shown {
+      return Ok(());
+    }
+
+    let children = self.group.Children()?;
+    if is_bent {
+      children.Remove(&self.face)?;
+      children.InsertAtTop(&strips.holder)?;
+    } else {
+      children.Remove(&strips.holder)?;
+      children.InsertAtTop(&self.face)?;
+    }
+    if let Some(strips) = &mut self.strips {
+      strips.is_shown = is_bent;
+    }
     Ok(())
   }
 
@@ -395,8 +457,13 @@ impl Card {
         pose.y + (on_card.1 - height / 2.0) * pose.scale,
       )
     };
-    // Thumbnails only move and scale: a turned or lifted card hides them.
-    let is_flat = pose.rot_x == 0.0 && pose.rot_y == 0.0 && pose.z == 0.0;
+    // Thumbnails only move and scale: a turned, bent or lifted card hides
+    // them.
+    let is_flat = pose.rot_x == 0.0
+      && pose.rot_y == 0.0
+      && pose.z == 0.0
+      && pose.orbit == 0.0
+      && pose.bend == 0.0;
 
     let (half_width, half_height) =
       (width * pose.scale / 2.0, height * pose.scale / 2.0);
@@ -460,6 +527,69 @@ impl Drop for Card {
     if let Ok(children) = labels.Children() {
       let _ = children.Remove(&self.label);
     }
+  }
+}
+
+/// A bent card's strips: sprites side by side, each painted with its
+/// part of the card's face and placed on the arc by the card's `Bend`.
+struct Strips {
+  holder: ContainerVisual,
+  surface: CompositionVisualSurface,
+  sprites: Vec<(SpriteVisual, CompositionSurfaceBrush)>,
+
+  /// Whether `holder` is on the card in place of its face.
+  is_shown: bool,
+}
+
+impl Strips {
+  /// Strips showing `face`, bound to the card's `props`.
+  fn create(
+    face: &ContainerVisual,
+    props: &CardProps,
+  ) -> crate::Result<Self> {
+    let (face, props) = (face.clone(), props.clone());
+    with_composition_thread(move |compositor, _| {
+      let holder = compositor.CreateContainerVisual()?;
+      let surface = compositor.CreateVisualSurface()?;
+      surface.SetSourceVisual(&face)?;
+
+      let children = holder.Children()?;
+      let mut sprites = Vec::with_capacity(STRIPS);
+      for index in 0..STRIPS {
+        let brush = compositor.CreateSurfaceBrushWithSurface(&surface)?;
+        brush.SetStretch(CompositionStretch::None)?;
+        brush.SetHorizontalAlignmentRatio(0.0)?;
+        brush.SetVerticalAlignmentRatio(0.0)?;
+        let sprite = compositor.CreateSpriteVisual()?;
+        sprite.SetBrush(&brush)?;
+        #[allow(clippy::cast_precision_loss)]
+        let k = (index as f32 + 0.5) / STRIPS as f32 - 0.5;
+        props.bind_strip(&compositor, &sprite.cast()?, k)?;
+        children.InsertAtTop(&sprite)?;
+        sprites.push((sprite, brush));
+      }
+      Ok(Self {
+        holder,
+        surface,
+        sprites,
+        is_shown: false,
+      })
+    })
+  }
+
+  /// Sizes each strip to its part of a card in `room`, a pixel wider than
+  /// its share, so turned neighbours leave no seam.
+  fn size(&self, room: &Room) -> crate::Result<()> {
+    let (width, height) = room.card;
+    let strip = strip_width(room);
+    self.surface.SetSourceSize(size(width, height))?;
+    for (index, (sprite, brush)) in self.sprites.iter().enumerate() {
+      #[allow(clippy::cast_precision_loss)]
+      let left = index as f32 * strip;
+      sprite.SetSize(size((strip + 1.0).min(width - left), height))?;
+      brush.SetOffset(size(-left, 0.0))?;
+    }
+    Ok(())
   }
 }
 

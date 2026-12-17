@@ -76,10 +76,15 @@ pub(crate) fn perspective(x: f32, y: f32, distance: f32) -> Matrix {
   about([x, y, 0.0], &project)
 }
 
-/// Where `m` puts the point (`x`, `y`, 0) on screen; `None` behind the
-/// viewer.
-pub(crate) fn project(m: &Matrix, x: f32, y: f32) -> Option<(f32, f32)> {
-  let column = |c: usize| x * m[0][c] + y * m[1][c] + m[3][c];
+/// Where `m` puts `point` on screen; `None` behind the viewer.
+pub(crate) fn project(
+  matrix: &Matrix,
+  point: [f32; 3],
+) -> Option<(f32, f32)> {
+  let column = |c: usize| {
+    (0..3).map(|row| point[row] * matrix[row][c]).sum::<f32>()
+      + matrix[3][c]
+  };
   let w = column(3);
   (w > 1e-4).then(|| (column(0) / w, column(1) / w))
 }
@@ -135,11 +140,11 @@ mod tests {
   fn perspective_keeps_its_center_and_the_flat_plane() {
     let m = perspective(400.0, 300.0, 1000.0);
     assert!(close(
-      project(&m, 10.0, 20.0).expect("in front"),
+      project(&m, [10.0, 20.0, 0.0]).expect("in front"),
       (10.0, 20.0)
     ));
     let near = mul(&translate(0.0, 0.0, 200.0), &m);
-    let (x, _) = project(&near, 800.0, 300.0).expect("in front");
+    let (x, _) = project(&near, [800.0, 300.0, 0.0]).expect("in front");
     assert!(x > 800.0);
   }
 

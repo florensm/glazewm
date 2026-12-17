@@ -7,7 +7,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 
 use super::{
-  layout::{corners, Pose, Room},
+  layout::{corners, strip_corners, strip_width, Pose, Room, STRIPS},
   math,
 };
 use crate::OverviewWorkspace;
@@ -143,58 +143,91 @@ pub(super) fn lean_toward(
 /// Where `point` on the screen lands on the card in `pose`, in the card's
 /// own pixels from its top-left; `None` off the card.
 ///
-/// Flat cards are inverted exactly; turned ones by the bilinear map of
-/// their corners, close enough at the turns cards take.
+/// Flat and turned cards are inverted exactly; bent ones strip by strip,
+/// as they are drawn.
 pub(super) fn point_on_card(
   pose: &Pose,
   room: &Room,
   point: (f32, f32),
 ) -> Option<(f32, f32)> {
-  let quad = corners(pose, room)?;
-  if !math::contains(&quad, point) {
-    return None;
+  if pose.bend.abs() < 1e-3 {
+    let quad = corners(pose, room)?;
+    if !math::contains(&quad, point) {
+      return None;
+    }
+    let (u, v) = unit_point_in_quad(&quad, point);
+    return Some((u * room.card.0, v * room.card.1));
   }
-  let (u, v) = unit_point_in_quad(&quad, point);
-  Some((u * room.card.0, v * room.card.1))
+
+  let strip = strip_width(room);
+  (0..STRIPS).find_map(|index| {
+    let (quad, left) = strip_corners(pose, room, index)?;
+    if !math::contains(&quad, point) {
+      return None;
+    }
+    let (u, v) = unit_point_in_quad(&quad, point);
+    Some((left + u * strip, v * room.card.1))
+  })
 }
 
 /// (`u`, `v`) from 0 to 1 across and down `quad` (clockwise from its top
-/// left) at `point`, by inverting its bilinear map with a few Newton
-/// steps.
+/// left) at `point`. A flat card, or strip, is seen through a perspective
+/// that maps the unit square onto its quad as a homography, so inverting
+/// that is exact.
 fn unit_point_in_quad(
   quad: &[(f32, f32); 4],
   point: (f32, f32),
 ) -> (f32, f32) {
-  let [p0, p1, p2, p3] = *quad;
-  let at = |u: f32, v: f32| {
-    let top = (p0.0 + (p1.0 - p0.0) * u, p0.1 + (p1.1 - p0.1) * u);
-    let bottom = (p3.0 + (p2.0 - p3.0) * u, p3.1 + (p2.1 - p3.1) * u);
-    (
-      top.0 + (bottom.0 - top.0) * v,
-      top.1 + (bottom.1 - top.1) * v,
-    )
-  };
+  let [(x0, y0), (x1, y1), (x2, y2), (x3, y3)] =
+    quad.map(|(x, y)| (f64::from(x), f64::from(y)));
 
-  let (mut u, mut v) = (0.5_f32, 0.5_f32);
-  for _ in 0..8 {
-    let (x, y) = at(u, v);
-    let (ex, ey) = (x - point.0, y - point.1);
-    // Partial derivatives of the map at (`u`, `v`).
-    let du = (
-      (p1.0 - p0.0) * (1.0 - v) + (p2.0 - p3.0) * v,
-      (p1.1 - p0.1) * (1.0 - v) + (p2.1 - p3.1) * v,
-    );
-    let dv = (
-      (p3.0 - p0.0) * (1.0 - u) + (p2.0 - p1.0) * u,
-      (p3.1 - p0.1) * (1.0 - u) + (p2.1 - p1.1) * u,
-    );
-    let det = du.0 * dv.1 - du.1 * dv.0;
-    if det.abs() < 1e-6 {
-      break;
-    }
-    u -= (ex * dv.1 - ey * dv.0) / det;
-    v -= (ey * du.0 - ex * du.1) / det;
+  // The homography taking (0, 0), (1, 0), (1, 1), (0, 1) to the corners
+  // (Heckbert's square-to-quad), as rows of `[x, y, w] = [u, v, 1] * m`.
+  let (sx, sy) = (x0 - x1 + x2 - x3, y0 - y1 + y2 - y3);
+  let (dx1, dx2, dy1, dy2) = (x1 - x2, x3 - x2, y1 - y2, y3 - y2);
+  let det = dx1 * dy2 - dx2 * dy1;
+  let (along, down) = if det.abs() < 1e-12 {
+    (0.0, 0.0)
+  } else {
+    ((sx * dy2 - dx2 * sy) / det, (dx1 * sy - sx * dy1) / det)
+  };
+  let m = [
+    [x1 - x0 + along * x1, y1 - y0 + along * y1, along],
+    [x3 - x0 + down * x3, y3 - y0 + down * y3, down],
+    [x0, y0, 1.0],
+  ];
+
+  // `[u, v, 1]` is `[x, y, 1]` times `m`'s inverse, up to scale: its
+  // adjugate does.
+  let cofactor = |r0: usize, r1: usize, c0: usize, c1: usize| {
+    m[r0][c0] * m[r1][c1] - m[r0][c1] * m[r1][c0]
+  };
+  let adjugate = [
+    [
+      cofactor(1, 2, 1, 2),
+      -cofactor(0, 2, 1, 2),
+      cofactor(0, 1, 1, 2),
+    ],
+    [
+      -cofactor(1, 2, 0, 2),
+      cofactor(0, 2, 0, 2),
+      -cofactor(0, 1, 0, 2),
+    ],
+    [
+      cofactor(1, 2, 0, 1),
+      -cofactor(0, 2, 0, 1),
+      cofactor(0, 1, 0, 1),
+    ],
+  ];
+  let (px, py) = (f64::from(point.0), f64::from(point.1));
+  let column =
+    |c: usize| px * adjugate[0][c] + py * adjugate[1][c] + adjugate[2][c];
+  let w = column(2);
+  if w.abs() < 1e-12 {
+    return (0.5, 0.5);
   }
+  #[allow(clippy::cast_possible_truncation)]
+  let (u, v) = ((column(0) / w) as f32, (column(1) / w) as f32);
   (u.clamp(0.0, 1.0), v.clamp(0.0, 1.0))
 }
 
@@ -225,7 +258,7 @@ mod tests {
   };
   use crate::{
     overview_v2::{
-      layout::{card_matrix, tests::ROOM, Pose},
+      layout::{card_matrix, card_point, tests::ROOM, Pose},
       math,
     },
     OverviewWorkspace,
@@ -312,10 +345,26 @@ mod tests {
     };
     // A point of the card drawn where the matrix puts it maps back to it.
     let m = card_matrix(&turned, &ROOM);
-    let drawn = math::project(&m, 640.0, 348.0).expect("in front");
+    let drawn = math::project(&m, [640.0, 348.0, 0.0]).expect("in front");
     let back = point_on_card(&turned, &ROOM, drawn).expect("on the card");
-    assert!((back.0 - 640.0).abs() < 2.0, "{back:?}");
-    assert!((back.1 - 348.0).abs() < 2.0, "{back:?}");
+    assert!((back.0 - 640.0).abs() < 0.5, "{back:?}");
+    assert!((back.1 - 348.0).abs() < 0.5, "{back:?}");
+  }
+
+  #[test]
+  fn points_map_back_onto_bent_cards() {
+    let bent = Pose {
+      bend: 40.0,
+      rot_y: 10.0,
+      ..Pose::flat((1280.0, 700.0), 0.3)
+    };
+    for on_card in [(300.0, 200.0), (1280.0, 696.0), (2400.0, 1300.0)] {
+      let drawn = card_point(&bent, &ROOM, on_card).expect("in front");
+      let back = point_on_card(&bent, &ROOM, drawn).expect("on the card");
+      assert!((back.0 - on_card.0).abs() < 4.0, "{back:?} {on_card:?}");
+      assert!((back.1 - on_card.1).abs() < 4.0, "{back:?} {on_card:?}");
+    }
+    assert_eq!(point_on_card(&bent, &ROOM, (5.0, 5.0)), None);
   }
 
   #[test]

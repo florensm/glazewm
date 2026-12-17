@@ -585,17 +585,18 @@ pub(super) static GENERAL: &[Setting<OverviewConfig>] = &[
   setting(
     "v2.layout",
     Group::V2,
-    choice(&["\"grid\""]),
+    choice(&["\"grid\"", "\"curve\"", "\"carousel\"", "\"coverflow\""]),
     field!(v2.layout),
     never,
-    "How the workspaces' cards are laid out.",
+    "How the workspaces' cards are laid out: rows, rows on a curved wall, \
+     a turning ring, or a row turned toward the selected card.",
   ),
   setting(
     "v2.grid_columns",
     Group::V2,
     number(0.0, 12.0, 1.0, Unit::None),
     field!(v2.grid_columns),
-    needs_v2_grid,
+    needs_v2_rows,
     "Columns of the grid; 0 picks however many show the cards largest.",
   ),
   setting(
@@ -1176,9 +1177,9 @@ pub(super) static GENERAL: &[Setting<OverviewConfig>] = &[
   ),
 ];
 
-fn needs_v2_grid(overview: &OverviewConfig) -> Option<&'static str> {
-  (overview.v2.layout != wm_platform::OverviewV2Layout::Grid)
-    .then_some("Only with layout: grid.")
+fn needs_v2_rows(overview: &OverviewConfig) -> Option<&'static str> {
+  (!overview.v2.layout.has_rows())
+    .then_some("Only with layout: grid or curve.")
 }
 
 fn classic_only(overview: &OverviewConfig) -> Option<&'static str> {

@@ -5,6 +5,9 @@
 //! matrix: at `Pose::real` it covers that area exactly, which the zoom in
 //! and out goes from and to.
 
+mod carousel;
+mod coverflow;
+mod curve;
 mod grid;
 
 use super::{
@@ -16,11 +19,19 @@ use super::{
 /// turned cards more.
 const VIEW_DISTANCE: f32 = 1.3;
 
+/// The carousel's radius, in screen widths.
+const RING_RADIUS: f32 = 0.42;
+
+/// Vertical strips a bent card is drawn as, each flat and turned a little
+/// more than the last.
+pub(super) const STRIPS: usize = 12;
+
 /// A rectangle in pixels: x, y, width and height.
 pub(super) type Area = (f32, f32, f32, f32);
 
 /// One card's place: its middle (`x`, `y`, `z`, in screen pixels, positive
-/// `z` toward the viewer), its scale, turns in degrees, and opacity.
+/// `z` toward the viewer), its scale, turns in degrees, its turn about the
+/// carousel's axis, how far it is bent, and its opacity.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Pose {
   pub x: f32,
@@ -29,6 +40,15 @@ pub(super) struct Pose {
   pub scale: f32,
   pub rot_x: f32,
   pub rot_y: f32,
+
+  /// Degrees about the upright axis through `Room::pivot`.
+  pub orbit: f32,
+
+  /// The arc the card's width is bent into, in degrees: positive brings
+  /// its sides toward the viewer, as on a curved monitor; negative takes
+  /// them away.
+  pub bend: f32,
+
   pub opacity: f32,
 }
 
@@ -42,6 +62,8 @@ impl Pose {
       scale,
       rot_x: 0.0,
       rot_y: 0.0,
+      orbit: 0.0,
+      bend: 0.0,
       opacity: 1.0,
     }
   }
@@ -109,6 +131,16 @@ impl Room {
   fn view_distance(&self) -> f32 {
     VIEW_DISTANCE * self.size.0
   }
+
+  pub fn ring_radius(&self) -> f32 {
+    RING_RADIUS * self.size.0
+  }
+
+  /// The point the carousel turns about: behind the screen's middle by
+  /// its radius, so the card in front sits on the screen.
+  pub fn pivot(&self) -> [f32; 3] {
+    [self.size.0 / 2.0, 0.0, -self.ring_radius()]
+  }
 }
 
 /// Room a card's name takes under it, in logical pixels: its line and the
@@ -126,17 +158,43 @@ pub(super) struct Arranged {
   pub columns: usize,
 }
 
-/// Each of `count` cards' pose in `style`'s layout on `room`.
+/// Each of `count` cards' pose in `style`'s layout on `room`, card
+/// `front` in front in layouts that have one.
 pub(super) fn arrange(
   style: &OverviewV2Style,
   room: &Room,
   count: usize,
+  front: usize,
 ) -> Arranged {
+  let columns = style.clamped_grid_columns();
   match style.layout {
-    OverviewV2Layout::Grid => {
-      grid::arrange(room, count, style.clamped_grid_columns())
-    }
+    OverviewV2Layout::Grid => grid::arrange(room, count, columns),
+    OverviewV2Layout::Curve => curve::arrange(room, count, columns),
+    OverviewV2Layout::Carousel => carousel::arrange(room, count, front),
+    OverviewV2Layout::Coverflow => coverflow::arrange(room, count, front),
   }
+}
+
+/// The order to draw `poses` in, back first, card `front` in front in
+/// layouts that have one; `None` where the cards never overlap.
+pub(super) fn stacking(
+  layout: OverviewV2Layout,
+  poses: &[Pose],
+  front: usize,
+) -> Option<Vec<usize>> {
+  if !layout.follows_selection() {
+    return None;
+  }
+  #[allow(clippy::cast_precision_loss)]
+  let depth = |index: usize| -> f32 {
+    match layout {
+      OverviewV2Layout::Carousel => poses[index].orbit.to_radians().cos(),
+      _ => -(index as f32 - front as f32).abs(),
+    }
+  };
+  let mut order = (0..poses.len()).collect::<Vec<_>>();
+  order.sort_by(|&a, &b| depth(a).total_cmp(&depth(b)));
+  Some(order)
 }
 
 /// Where composition draws a card in `pose` on `room`: the product the
@@ -149,6 +207,7 @@ pub(super) fn card_matrix(pose: &Pose, room: &Room) -> Matrix {
     math::rotate_x(pose.rot_x),
     math::rotate_y(pose.rot_y),
     math::translate(pose.x, pose.y, pose.z),
+    math::about(room.pivot(), &math::rotate_y(pose.orbit)),
     view_matrix(room),
   ];
   steps
@@ -156,20 +215,81 @@ pub(super) fn card_matrix(pose: &Pose, room: &Room) -> Matrix {
     .fold(math::IDENTITY, |done, step| math::mul(&done, step))
 }
 
+/// Where point (`x`, `y`) of a card in `pose`, in its own pixels, is on
+/// screen, bent with it; `None` behind the viewer.
+pub(super) fn card_point(
+  pose: &Pose,
+  room: &Room,
+  (x, y): (f32, f32),
+) -> Option<(f32, f32)> {
+  let width = room.card.0;
+  let (_, along, toward) = strip_on_arc(pose.bend, width, x - width / 2.0);
+  math::project(&card_matrix(pose, room), [width / 2.0 + along, y, toward])
+}
+
 /// A card's corners on screen, clockwise from its top left; `None` if any
-/// is behind the viewer.
+/// is behind the viewer. A bent card's are its ends'.
 pub(super) fn corners(
   pose: &Pose,
   room: &Room,
 ) -> Option<[(f32, f32); 4]> {
-  let m = card_matrix(pose, room);
   let (width, height) = room.card;
   Some([
-    math::project(&m, 0.0, 0.0)?,
-    math::project(&m, width, 0.0)?,
-    math::project(&m, width, height)?,
-    math::project(&m, 0.0, height)?,
+    card_point(pose, room, (0.0, 0.0))?,
+    card_point(pose, room, (width, 0.0))?,
+    card_point(pose, room, (width, height))?,
+    card_point(pose, room, (0.0, height))?,
   ])
+}
+
+/// Strip `index` of a bent card's `STRIPS` on screen, clockwise from its
+/// top left, and its left edge in the card's pixels; `None` if any corner
+/// is behind the viewer.
+pub(super) fn strip_corners(
+  pose: &Pose,
+  room: &Room,
+  index: usize,
+) -> Option<([(f32, f32); 4], f32)> {
+  let (width, height) = room.card;
+  let strip = strip_width(room);
+  #[allow(clippy::cast_precision_loss)]
+  let (left, right) = (index as f32 * strip, (index + 1) as f32 * strip);
+  let right = right.min(width);
+  Some((
+    [
+      card_point(pose, room, (left, 0.0))?,
+      card_point(pose, room, (right, 0.0))?,
+      card_point(pose, room, (right, height))?,
+      card_point(pose, room, (left, height))?,
+    ],
+    left,
+  ))
+}
+
+/// Width of each of a bent card's strips, in its own pixels.
+#[allow(clippy::cast_precision_loss)]
+pub(super) fn strip_width(room: &Room) -> f32 {
+  room.card.0 / STRIPS as f32
+}
+
+/// Where the strip of a card `width` wide whose middle is `x` from the
+/// card's middle goes when the card is bent into an arc of `bend` degrees:
+/// its turn about the vertical, in degrees, and its middle's new `x` and
+/// `z`, both from the card's middle. Matches `motion::STRIP_TRANSFORM`.
+pub(super) fn strip_on_arc(
+  bend: f32,
+  width: f32,
+  x: f32,
+) -> (f32, f32, f32) {
+  let angle = bend.to_radians() * x / width.max(1.0);
+  if angle.abs() < 1e-5 {
+    return (0.0, x, 0.0);
+  }
+  (
+    -angle.to_degrees(),
+    x * angle.sin() / angle,
+    x * (1.0 - angle.cos()) / angle,
+  )
 }
 
 /// The perspective every card is seen in, from in front of the screen's
@@ -181,7 +301,8 @@ pub(super) fn view_matrix(room: &Room) -> Matrix {
 
 #[cfg(test)]
 pub(super) mod tests {
-  use super::{corners, Pose, Room};
+  use super::{corners, stacking, strip_on_arc, Pose, Room};
+  use crate::overview_v2::style::OverviewV2Layout;
 
   pub const ROOM: Room = Room {
     size: (2560.0, 1440.0),
@@ -203,5 +324,50 @@ pub(super) mod tests {
         "{got:?} != {want:?}"
       );
     }
+  }
+
+  /// Whether `quad` lies within the screen, give or take a pixel.
+  pub fn on_screen(quad: &[(f32, f32); 4]) -> bool {
+    quad.iter().all(|&(x, y)| {
+      (-1.0..=ROOM.size.0 + 1.0).contains(&x)
+        && (-1.0..=ROOM.size.1 + 1.0).contains(&y)
+    })
+  }
+
+  #[test]
+  fn a_bent_strip_follows_the_arc() {
+    let (angle, x, z) = strip_on_arc(60.0, 600.0, 300.0);
+    let radius = 600.0 / 60f32.to_radians();
+    assert!((angle + 30.0).abs() < 1e-3);
+    assert!((x - radius * 0.5).abs() < 1e-2);
+    assert!(z > 0.0, "sides come toward the viewer");
+    assert_eq!(strip_on_arc(0.0, 600.0, 120.0), (0.0, 120.0, 0.0));
+    let (_, _, away) = strip_on_arc(-60.0, 600.0, 300.0);
+    assert!(away < 0.0);
+  }
+
+  #[test]
+  fn a_card_turned_about_the_pivot_moves_aside_and_back() {
+    let card = Pose::flat(ROOM.center(), 0.3);
+    let front = corners(&card, &ROOM).expect("in front");
+    let side = Pose {
+      orbit: 60.0,
+      ..card
+    };
+    let quad = corners(&side, &ROOM).expect("in front");
+    assert!(quad[0].0 > front[0].0, "moves right");
+    for (top, bottom) in [(0, 3), (1, 2)] {
+      let height = |q: &[(f32, f32); 4]| q[bottom].1 - q[top].1;
+      assert!(height(&quad) < height(&front), "goes back");
+    }
+  }
+
+  #[test]
+  fn only_layouts_with_a_front_restack() {
+    let poses = [Pose::real((0.0, 0.0)); 3];
+    assert_eq!(stacking(OverviewV2Layout::Grid, &poses, 1), None);
+    let order =
+      stacking(OverviewV2Layout::Coverflow, &poses, 1).expect("restacks");
+    assert_eq!(order.last(), Some(&1));
   }
 }

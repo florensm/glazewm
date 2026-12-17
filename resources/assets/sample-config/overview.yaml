@@ -10,9 +10,9 @@ overview:
 
   # Overview v2's own settings (see docs/config/Overview.md).
   v2:
-    # 'grid'.
+    # 'grid', 'curve', 'carousel' or 'coverflow'.
     layout: "grid"
-    # Columns of the grid; 0 picks them.
+    # Columns of 'grid' and 'curve'; 0 picks them.
     grid_columns: 0
     gap: 40
     margin: 64

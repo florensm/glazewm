@@ -243,7 +243,7 @@ overview:
 
 ### v2
 
-How overview v2 looks. It shows every workspace of each monitor as a live card in a grid, over
+How overview v2 looks. It shows every workspace of each monitor as a live card, laid out by `layout`, over
 the wallpaper dimmed. It zooms out of the displayed workspace on open, and into the picked one
 on close; the windows of the displayed workspace show from the first frame, and every window's
 live picture keeps running a few seconds after a close, so a quick reopen shows them at once.
@@ -275,9 +275,17 @@ and the colors). `↑` `↓` select, `←` `→` change, `Enter` saves into the 
 `Backspace` undoes a setting, and `Escape` or `F2` closes it. Changes show at once. Its cards' corners and names take `corner_radius`, `font_family` and the text color from the
 classic settings. Lengths are logical pixels.
 
-- `layout`: `grid` (default).
-- `grid_columns`: columns of the grid, `1` to `12`. `0` (default) picks the most that show
-  the cards largest.
+- `layout`: how the cards are laid out.
+  - `grid` (default): rows of flat cards.
+  - `curve`: the grid on the inside of a curved wall, like a curved monitor, each card bent
+    with it.
+  - `carousel`: a ring turning about the upright axis, each card bent to the ring. The
+    selected card turns to the front; the arrow keys and the wheel turn the ring, and a click
+    on a card beside the front one turns it to the front (a click on the front one picks).
+  - `coverflow`: a row, the selected card flat in the middle and the rest turned toward it,
+    moved as the carousel.
+- `grid_columns`: columns of `grid` and `curve`, `1` to `12`. `0` (default) picks the most
+  that show the cards largest.
 - `gap`: space between cards, `0` to `200`. Default: `40`.
 - `margin`: space kept free along the screen's edges, `0` to `300`. Default: `64`.
 - `dim`: how dark the wallpaper turns, `0` to `1`. Default: `0.45`.
