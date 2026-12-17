@@ -132,7 +132,7 @@ running it. The WM must never crash; check `errors.log` and Event Viewer after e
    `OverviewAction`s. Hover tilt toward the cursor (the `lean` setting).
 6. **Search.** (Done.) Typing filters by title and app; misses grey and dim on their cards; Enter
    picks the best match. A search box drawn on screen.
-7. **Dragging.** Drag a window to another card: `MoveWindow` / `PlaceWindow`.
+7. **Dragging.** (Done.) Drag a window to another card: `MoveWindow` / `PlaceWindow`.
 8. **Multi-monitor and settings.** One screen per monitor; the `F2` settings panel for v2's
    settings (`wm/src/overview/settings/`).
 9. **3D layouts.** Curve first (bent cards: a card drawn as ~12 vertical strips of the same

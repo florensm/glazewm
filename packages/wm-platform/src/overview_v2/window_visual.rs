@@ -22,6 +22,9 @@ use crate::{
   Color, Rect,
 };
 
+/// How opaque a window stays on its card while dragged off it.
+const LIFTED_OPACITY: f32 = 0.35;
+
 /// How opaque a search's miss stays.
 const MISS_OPACITY: f32 = 0.35;
 
@@ -75,12 +78,13 @@ impl WindowVisual {
       sprite.SetBrush(&brush)?;
       let props = sprite.Properties()?;
       props.InsertScalar(h!("Alpha"), 1.0)?;
+      props.InsertScalar(h!("Lift"), 1.0)?;
       let miss =
         Spring::bind(&compositor, &props, "Miss", MISS_SPRING, 0.01)?;
 
       let fade = compositor.CreateExpressionAnimationWithExpression(
         &HSTRING::from(format!(
-          "f.Ready * s.Alpha * (1 - s.Miss * {})",
+          "f.Ready * s.Alpha * s.Lift * (1 - s.Miss * {})",
           1.0 - MISS_OPACITY
         )),
       )?;
@@ -123,6 +127,18 @@ impl WindowVisual {
 
   pub fn hwnd(&self) -> isize {
     self.hwnd
+  }
+
+  /// Shows it faint while dragged off its card, or whole again.
+  pub fn set_lifted(&self, is_lifted: bool) -> crate::Result<()> {
+    let lift = if is_lifted { LIFTED_OPACITY } else { 1.0 };
+    self.sprite.Properties()?.InsertScalar(h!("Lift"), lift)?;
+    Ok(())
+  }
+
+  /// The capture it shows.
+  pub fn feed(&self) -> &Rc<Feed> {
+    &self.feed
   }
 
   /// Greys and fades it out as a search's miss, or brings it back.

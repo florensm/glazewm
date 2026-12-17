@@ -8,7 +8,7 @@ use windows::{
   },
 };
 
-use super::motion::size;
+use super::{layout::Area, motion::size};
 use crate::{
   platform_impl::composition::{to_ui_color, with_composition_thread},
   Color,
@@ -18,7 +18,7 @@ use crate::{
 /// height), `thickness` wide, its outer corners rounded by `radius`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct RingPlace {
-  pub rect: (f32, f32, f32, f32),
+  pub rect: Area,
   pub thickness: f32,
   pub radius: f32,
 }

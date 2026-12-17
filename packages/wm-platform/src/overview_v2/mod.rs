@@ -11,6 +11,7 @@
 
 mod captures;
 mod card;
+mod drag;
 mod input;
 mod layout;
 mod math;
@@ -52,6 +53,7 @@ use windows::{
 
 use self::{
   captures::Feeds,
+  drag::{Drag, Press},
   input::{key_intent, Intent},
   motion::Timing,
   picking::Selection,
@@ -370,8 +372,11 @@ struct Overview {
   /// Whether the selection is ringed: once the open zoom ends.
   is_marked: bool,
 
-  /// Where the left button went down: a screen's index and the point.
-  press: Option<(usize, (f32, f32))>,
+  /// Where the left button went down.
+  press: Option<Press>,
+
+  /// The window being dragged.
+  drag: Option<Drag>,
 
   /// Index of the screen with the keyboard, which shows the search.
   keyboard: usize,
@@ -395,6 +400,7 @@ impl Overview {
       selection: None,
       is_marked: false,
       press: None,
+      drag: None,
       keyboard: 0,
       query: String::new(),
     }
@@ -635,6 +641,7 @@ impl Overview {
     self.is_marked = false;
     self.selection = None;
     self.press = None;
+    self.end_drag();
     self.query.clear();
     if self.frame.take().is_none() {
       return;

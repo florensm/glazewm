@@ -4,12 +4,14 @@
 use windows::Win32::{
   Foundation::{HWND, LPARAM, WPARAM},
   UI::WindowsAndMessaging::{
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_CAPTURECHANGED, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    WM_MOUSEWHEEL,
   },
 };
 
 use super::{
   input::{digit_workspace, step_by, step_in_grid, Intent},
+  screen::Screen,
   search::search,
   Overview,
 };
@@ -76,7 +78,7 @@ impl Overview {
   }
 
   /// Selects `selection`, ringing it, and tells the WM if `announce`.
-  fn select(&mut self, selection: Selection, announce: bool) {
+  pub(super) fn select(&mut self, selection: Selection, announce: bool) {
     if self.selection.as_ref() == Some(&selection) {
       return;
     }
@@ -287,24 +289,33 @@ impl Overview {
     wparam: WPARAM,
     lparam: LPARAM,
   ) -> bool {
-    let Some(screen) =
+    let Some(receiver) =
       self.screens.iter().position(|screen| screen.is(hwnd))
     else {
       return false;
     };
-    let point = client_point(lparam);
+    let (screen, point) = self.locate(receiver, client_point(lparam));
 
     match msg {
-      WM_MOUSEMOVE => self.hover(screen, point),
-      WM_LBUTTONDOWN => self.press = Some((screen, point)),
+      WM_MOUSEMOVE => {
+        if !(self.press.is_some() && self.on_drag_move(screen, point)) {
+          self.hover(screen, point);
+        }
+      }
+      WM_LBUTTONDOWN => self.on_press(hwnd, screen, point),
       WM_LBUTTONUP => {
-        if self
-          .press
-          .take()
-          .is_some_and(|(pressed, _)| pressed == screen)
-        {
+        let press = self.press.take();
+        if self.drag.is_some() {
+          self.drop_at(screen, point);
+        } else if press.is_some_and(|press| press.screen == screen) {
           self.click(screen, point);
         }
+        Self::release_capture();
+      }
+      // Another window took the mouse mid-drag.
+      WM_CAPTURECHANGED => {
+        self.press = None;
+        self.end_drag();
       }
       WM_MOUSEWHEEL => {
         // The high word of `wparam` is the wheel's turn, in notches of
@@ -323,6 +334,37 @@ impl Overview {
       _ => return false,
     }
     true
+  }
+
+  /// The screen under `point`, in screen `receiver`'s pixels, and the
+  /// point in its pixels: with the mouse captured, `receiver` gets every
+  /// move, wherever the cursor is.
+  #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+  fn locate(
+    &self,
+    receiver: usize,
+    point: (f32, f32),
+  ) -> (usize, (f32, f32)) {
+    let Some(origin) = self.screens.get(receiver).map(Screen::bounds)
+    else {
+      return (receiver, point);
+    };
+    let global =
+      (origin.x() as f32 + point.0, origin.y() as f32 + point.1);
+    let at = crate::Point {
+      x: global.0.floor() as i32,
+      y: global.1.floor() as i32,
+    };
+    let screen = self
+      .screens
+      .iter()
+      .position(|screen| screen.bounds().contains_point(&at))
+      .unwrap_or(receiver);
+    let bounds = self.screens[screen].bounds();
+    (
+      screen,
+      (global.0 - bounds.x() as f32, global.1 - bounds.y() as f32),
+    )
   }
 
   /// Selects what is under the cursor at `point` on `screen`, and leans
@@ -467,7 +509,11 @@ impl Overview {
       .position(|workspace| workspace.name == name)
   }
 
-  fn workspace_name(&self, screen: usize, card: usize) -> Option<String> {
+  pub(super) fn workspace_name(
+    &self,
+    screen: usize,
+    card: usize,
+  ) -> Option<String> {
     let frame = self.frame.as_ref()?;
     let workspace = frame.screens.get(screen)?.workspaces.get(card)?;
     Some(workspace.name.clone())

@@ -259,7 +259,12 @@ Search: typing searches every window's title and app name (each word must match)
 workspaces' names. Windows it misses go grey and fade on their cards, which stay where they
 are; the best match is selected, so `Enter` goes to it. A box at the top of the screen shows
 the query and how many windows match. `Backspace` takes a character back, `Ctrl` +
-`Backspace` a word, and the first `Escape` clears the search. Its cards' corners and names take `corner_radius`, `font_family` and the text color from the
+`Backspace` a word, and the first `Escape` clears the search.
+
+Dragging: drag a window off its card and drop it on another card to move it to that workspace,
+where it lands beside the window under the cursor, as dropping it on the desktop would put it;
+dropped on its own card, it moves there. A workspace not active yet just takes it. Dropped off
+every card, it stays where it was. Its cards' corners and names take `corner_radius`, `font_family` and the text color from the
 classic settings. Lengths are logical pixels.
 
 - `layout`: `grid` (default).

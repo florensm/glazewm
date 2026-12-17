@@ -16,6 +16,9 @@ use super::{
 /// turned cards more.
 const VIEW_DISTANCE: f32 = 1.3;
 
+/// A rectangle in pixels: x, y, width and height.
+pub(super) type Area = (f32, f32, f32, f32);
+
 /// One card's place: its middle (`x`, `y`, `z`, in screen pixels, positive
 /// `z` toward the viewer), its scale, turns in degrees, and opacity.
 #[derive(Clone, Copy, Debug, PartialEq)]

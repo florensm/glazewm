@@ -3,6 +3,7 @@
 
 use std::{
   collections::{HashMap, HashSet},
+  rc::Rc,
   time::Instant,
 };
 
@@ -17,8 +18,8 @@ use windows::{
 };
 
 use super::{
-  captures::Feeds,
-  layout::{Pose, Room},
+  captures::{Feed, Feeds},
+  layout::{Area, Pose, Room},
   math,
   motion::{size, CardHandles, CardProps, Track},
   ring::{Ring, RingPlace},
@@ -308,6 +309,48 @@ impl Card {
     self.windows.iter().try_for_each(|window| {
       window.set_miss(matches.is_some_and(|m| !m.contains(&window.hwnd())))
     })
+  }
+
+  /// Window `hwnd`'s rect on the card, in its own pixels (x, y, width,
+  /// height), and its capture.
+  #[allow(clippy::cast_precision_loss)]
+  pub fn window_on_card(&self, hwnd: isize) -> Option<(Area, Rc<Feed>)> {
+    let window = self.windows.iter().find(|w| w.hwnd() == hwnd)?;
+    let (rect, fit) = (window.rect(), &self.fit);
+    Some((
+      (
+        fit.offset.0 + rect.x() as f32 * fit.scale,
+        fit.offset.1 + rect.y() as f32 * fit.scale,
+        rect.width() as f32 * fit.scale,
+        rect.height() as f32 * fit.scale,
+      ),
+      window.feed().clone(),
+    ))
+  }
+
+  /// Shows window `hwnd` faint while dragged off it, or whole again.
+  pub fn set_lifted(
+    &self,
+    hwnd: isize,
+    is_lifted: bool,
+  ) -> crate::Result<()> {
+    self
+      .windows
+      .iter()
+      .filter(|window| window.hwnd() == hwnd)
+      .try_for_each(|window| window.set_lifted(is_lifted))
+  }
+
+  /// Where `point`, in the card's own pixels, is on its workspace, in the
+  /// screen coordinates its windows sit at.
+  #[allow(clippy::cast_possible_truncation)]
+  pub fn workspace_point(&self, point: (f32, f32)) -> crate::Point {
+    let fit = &self.fit;
+    let scale = fit.scale.max(0.01);
+    crate::Point {
+      x: fit.origin.0 + ((point.0 - fit.offset.0) / scale).round() as i32,
+      y: fit.origin.1 + ((point.1 - fit.offset.1) / scale).round() as i32,
+    }
   }
 
   /// The top-most window at `point`, in the card's own pixels.

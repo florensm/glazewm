@@ -1,7 +1,7 @@
 //! One monitor's screen: a full-screen, topmost window, its wallpaper
 //! dimmed behind a card per workspace.
 
-use std::{collections::HashSet, sync::OnceLock, time::Instant};
+use std::{collections::HashSet, rc::Rc, sync::OnceLock, time::Instant};
 
 use windows::{
   core::{w, ComInterface},
@@ -22,10 +22,10 @@ use windows::{
 };
 
 use super::{
-  captures::Feeds,
+  captures::{Feed, Feeds},
   card::{Card, CardLook},
   input,
-  layout::{self, Arranged, Pose, Room},
+  layout::{self, Area, Arranged, Pose, Room},
   motion::{size, CardTarget, Motion, Timing, Track},
   screen_proc,
   search_box::{SearchBox, SearchLook},
@@ -277,6 +277,62 @@ impl Screen {
     let pose = self.arranged.poses.get(index)?;
     let on_card = input::point_on_card(pose, &room, point)?;
     self.cards.get(index)?.window_at(on_card)
+  }
+
+  /// Bounds of the monitor it covers, in physical pixels.
+  pub(super) fn bounds(&self) -> &Rect {
+    &self.bounds
+  }
+
+  /// The layer over its cards, for what is dragged across them.
+  pub(super) fn chrome(&self) -> &ContainerVisual {
+    &self.visuals.chrome
+  }
+
+  /// Window `hwnd` of card `index` where it rests in the overview, in the
+  /// screen's pixels (x, y, width, height), and its capture.
+  pub(super) fn window_on_screen(
+    &self,
+    index: usize,
+    hwnd: isize,
+  ) -> Option<(Area, Rc<Feed>)> {
+    let room = self.look.as_ref()?.room;
+    let pose = self.arranged.poses.get(index)?;
+    let ((x, y, width, height), feed) =
+      self.cards.get(index)?.window_on_card(hwnd)?;
+    let (card_width, card_height) = room.card;
+    Some((
+      (
+        pose.x + (x - card_width / 2.0) * pose.scale,
+        pose.y + (y - card_height / 2.0) * pose.scale,
+        width * pose.scale,
+        height * pose.scale,
+      ),
+      feed,
+    ))
+  }
+
+  /// Where `point`, in the screen's pixels, lands on card `index`'s
+  /// workspace, in the screen coordinates its windows sit at.
+  pub(super) fn workspace_point(
+    &self,
+    index: usize,
+    point: (f32, f32),
+  ) -> Option<crate::Point> {
+    let room = self.look.as_ref()?.room;
+    let pose = self.arranged.poses.get(index)?;
+    let on_card = input::point_on_card(pose, &room, point)?;
+    Some(self.cards.get(index)?.workspace_point(on_card))
+  }
+
+  /// Shows window `hwnd` faint wherever it is while dragged, or whole
+  /// again.
+  pub(super) fn set_lifted(&self, hwnd: isize, is_lifted: bool) {
+    for card in &self.cards {
+      if let Err(err) = card.set_lifted(hwnd, is_lifted) {
+        tracing::debug!("Failed to lift a window: {err}");
+      }
+    }
   }
 
   /// Cards per row, which the arrow keys move up and down by.
