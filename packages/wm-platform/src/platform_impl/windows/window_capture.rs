@@ -2,16 +2,21 @@
 //! turned stand-ins and the overview show (see `turned_stand_in` and
 //! `overview::thumbnail`).
 //!
-//! Each capture's frame pool is made on the composition thread, whose
-//! dispatcher queue then delivers its frames there: each is drawn as it
-//! arrives, with that thread's D2D device (see `graphics_device`), and
-//! other threads only read whether one has been drawn yet, and its size.
+//! Capture objects are made and closed on a thread of their own in the
+//! multithreaded apartment, and their pools are free-threaded. Made on
+//! the composition thread, the capture classes' calls cross apartments,
+//! and the wait for them dispatches that thread's queue re-entrantly,
+//! which makes `CoreMessaging` fail fast (`0xe0464645`). Each frame is
+//! drawn on the composition thread, with its D2D device (see
+//! `graphics_device`); other threads only read whether one has been drawn
+//! yet, and its size.
 
 use std::{
   sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
-    Arc, Mutex,
+    mpsc, Arc, Mutex, OnceLock,
   },
+  thread,
   time::Duration,
 };
 
@@ -20,8 +25,8 @@ use windows::{
   Foundation::{EventRegistrationToken, TypedEventHandler},
   Graphics::{
     Capture::{
-      Direct3D11CaptureFramePool, GraphicsCaptureItem,
-      GraphicsCaptureSession,
+      Direct3D11CaptureFrame, Direct3D11CaptureFramePool,
+      GraphicsCaptureItem, GraphicsCaptureSession,
     },
     DirectX::{DirectXAlphaMode, DirectXPixelFormat},
     SizeInt32,
@@ -39,12 +44,17 @@ use windows::{
         ID2D1DeviceContext, D2D1_BITMAP_OPTIONS_NONE,
         D2D1_BITMAP_PROPERTIES1, D2D1_INTERPOLATION_MODE_LINEAR,
       },
-      Dxgi::{Common::DXGI_FORMAT_B8G8R8A8_UNORM, IDXGISurface},
+      Dxgi::{
+        Common::DXGI_FORMAT_B8G8R8A8_UNORM, IDXGIDevice, IDXGISurface,
+      },
     },
-    System::WinRT::{
-      Composition::ICompositionDrawingSurfaceInterop,
-      Direct3D11::IDirect3DDxgiInterfaceAccess,
-      Graphics::Capture::IGraphicsCaptureItemInterop,
+    System::{
+      Com::{CoInitializeEx, COINIT_MULTITHREADED},
+      WinRT::{
+        Composition::ICompositionDrawingSurfaceInterop,
+        Direct3D11::IDirect3DDxgiInterfaceAccess,
+        Graphics::Capture::IGraphicsCaptureItemInterop,
+      },
     },
   },
   UI::Composition::{
@@ -54,7 +64,7 @@ use windows::{
 
 use super::{
   composition::{post_to_composition_thread, with_composition_thread},
-  graphics_device::{with_graphics_device, GraphicsDevice},
+  graphics_device::{direct3d_of, with_graphics_device},
 };
 
 /// Frames a pool buffers: one drawn while the next arrives.
@@ -117,45 +127,82 @@ pub(crate) struct WindowCapture {
 }
 
 impl WindowCapture {
-  /// Starts capturing `source`, into a surface of its size then, its alpha
-  /// taken as `alpha` says. Fails for a window that can't be captured,
-  /// e.g. a minimized one.
+  /// Starts capturing `source`, its alpha taken as `alpha` says. Fails
+  /// for a window that can't be captured, e.g. a minimized one.
   pub(crate) fn start(
     source: HWND,
     alpha: CaptureAlpha,
   ) -> crate::Result<Self> {
     let source = source.0;
 
-    with_composition_thread(move |compositor, _| {
-      with_graphics_device(&compositor, |device| {
-        Self::start_here(&compositor, device, HWND(source), alpha)
-      })
+    // Sized by its first frame.
+    let (compositor, surface, ready, dxgi) =
+      with_composition_thread(move |compositor, _| {
+        with_graphics_device(&compositor, |device| {
+          let surface = device.composition.CreateDrawingSurface2(
+            SizeInt32 {
+              Width: 1,
+              Height: 1,
+            },
+            PIXEL_FORMAT,
+            alpha.surface(),
+          )?;
+          let ready = compositor.CreatePropertySet()?;
+          ready.InsertScalar(h!("Ready"), 0.0)?;
+          Ok((compositor.clone(), surface, ready, device.dxgi()?))
+        })
+      })?;
+
+    let shown = Shown {
+      has_frame: Arc::new(AtomicBool::new(false)),
+      size: Arc::new(AtomicU64::new(0)),
+      ready: ready.clone(),
+    };
+    let (has_frame, size) = (shown.has_frame.clone(), shown.size.clone());
+    let drawing = Drawing {
+      compositor,
+      surface: surface.clone(),
+      alpha,
+      shown,
+      is_marked: Arc::new(AtomicBool::new(false)),
+    };
+
+    let (pool, session, frame_arrived) =
+      run_on_capture_thread(move || {
+        Self::start_capture(HWND(source), &dxgi, drawing)
+      })?;
+
+    Ok(Self {
+      surface,
+      pool,
+      session,
+      frame_arrived,
+      has_frame,
+      size,
+      ready,
     })
   }
 
-  /// [`start`](Self::start), on the composition thread.
-  fn start_here(
-    compositor: &Compositor,
-    device: &GraphicsDevice,
+  /// Makes and starts the capture, on the capture thread.
+  fn start_capture(
     source: HWND,
-    alpha: CaptureAlpha,
-  ) -> windows::core::Result<Self> {
+    dxgi: &IDXGIDevice,
+    drawing: Drawing,
+  ) -> windows::core::Result<(
+    Direct3D11CaptureFramePool,
+    GraphicsCaptureSession,
+    EventRegistrationToken,
+  )> {
     let interop =
       factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?;
     // SAFETY: `source` is a window handle; a stale one fails the call.
     let item: GraphicsCaptureItem =
       unsafe { interop.CreateForWindow(source)? };
     let size = item.Size()?;
+    drawing.shown.size.store(pack_size(size), Ordering::Release);
 
-    let surface = device.composition.CreateDrawingSurface2(
-      size,
-      PIXEL_FORMAT,
-      alpha.surface(),
-    )?;
-    // Not free-threaded: frames arrive on this thread, through its
-    // dispatcher queue.
-    let pool = Direct3D11CaptureFramePool::Create(
-      &device.direct3d()?,
+    let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
+      &direct3d_of(dxgi)?,
       PIXEL_FORMAT,
       POOL_FRAMES,
       size,
@@ -167,33 +214,10 @@ impl WindowCapture {
     }
     let _ = session.SetIsCursorCaptureEnabled(false);
 
-    let ready = compositor.CreatePropertySet()?;
-    ready.InsertScalar(h!("Ready"), 0.0)?;
-    let shown = Shown {
-      has_frame: Arc::new(AtomicBool::new(false)),
-      size: Arc::new(AtomicU64::new(pack_size(size))),
-      ready: ready.clone(),
-    };
-    let (has_frame, packed) =
-      (shown.has_frame.clone(), shown.size.clone());
-    let frame_arrived = pool.FrameArrived(&frame_handler(
-      compositor.clone(),
-      surface.clone(),
-      size,
-      alpha,
-      shown,
-    ))?;
+    let frame_arrived =
+      pool.FrameArrived(&frame_handler(dxgi.clone(), size, drawing))?;
     session.StartCapture()?;
-
-    Ok(Self {
-      surface,
-      pool,
-      session,
-      frame_arrived,
-      has_frame,
-      size: packed,
-      ready,
-    })
+    Ok((pool, session, frame_arrived))
   }
 
   pub(crate) fn surface(&self) -> &CompositionDrawingSurface {
@@ -226,6 +250,7 @@ impl WindowCapture {
 }
 
 /// What a capture's frames show other threads.
+#[derive(Clone)]
 struct Shown {
   has_frame: Arc<AtomicBool>,
   size: Arc<AtomicU64>,
@@ -243,62 +268,90 @@ fn unpack_size(packed: u64) -> (i32, i32) {
 }
 
 impl Drop for WindowCapture {
-  /// Stops the capture on the composition thread. The pool is bound to
-  /// that thread's dispatcher queue, and closing or releasing it from
-  /// another thread makes `CoreMessaging` fail fast (`0xe0464645`),
-  /// taking the WM down.
+  /// Stops the capture on the capture thread, so the composition thread
+  /// never waits on the capture classes.
   fn drop(&mut self) {
     let pool = self.pool.clone();
     let session = self.session.clone();
     let frame_arrived = self.frame_arrived;
 
-    let posted = post_to_composition_thread(move || {
+    post_to_capture_thread(move || {
       let _ = pool.RemoveFrameArrived(frame_arrived);
       let _ = session.Close();
       let _ = pool.Close();
     });
-    if let Err(err) = posted {
-      tracing::warn!("Failed to stop a window capture: {err}");
-    }
   }
 }
 
-/// Draws each frame arriving at a pool into `surface`, which takes the
-/// window's size, and sets `has_frame` once the first has been committed.
-fn frame_handler(
+/// What drawing a capture's frames needs, on the composition thread.
+#[derive(Clone)]
+struct Drawing {
   compositor: Compositor,
   surface: CompositionDrawingSurface,
-  size: SizeInt32,
   alpha: CaptureAlpha,
   shown: Shown,
+  /// Set once the first frame's mark is queued.
+  is_marked: Arc<AtomicBool>,
+}
+
+/// Takes each frame arriving at a pool, on the pool's own thread, and
+/// queues it to be drawn on the composition thread. Makes the pool anew
+/// at the window's size when that changed, so later frames aren't cut.
+fn frame_handler(
+  dxgi: IDXGIDevice,
+  size: SizeInt32,
+  drawing: Drawing,
 ) -> TypedEventHandler<Direct3D11CaptureFramePool, IInspectable> {
   let pool_size = Mutex::new(size);
-  let is_marked = AtomicBool::new(false);
 
   TypedEventHandler::new(
     move |pool: &Option<Direct3D11CaptureFramePool>, _| {
       let Some(pool) = pool else {
         return Ok(());
       };
+      // No new frame comes back as a null result, reported as an error
+      // carrying `S_OK`.
+      let frame = match pool.TryGetNextFrame() {
+        Ok(frame) if !frame.as_raw().is_null() => frame,
+        Ok(_) => return Ok(()),
+        Err(err) if err.code().is_ok() => return Ok(()),
+        Err(err) => return Err(err),
+      };
+      let content = frame.ContentSize()?;
+
+      let drawing = drawing.clone();
+      let posted = post_to_composition_thread(move || {
+        match draw_frame(&drawing, &frame) {
+          Ok(Some(drawn)) => {
+            drawing
+              .shown
+              .size
+              .store(pack_size(drawn), Ordering::Release);
+            if !drawing.is_marked.swap(true, Ordering::AcqRel) {
+              mark_after_commit(&drawing.compositor, &drawing.shown);
+            }
+          }
+          Ok(None) => {}
+          Err(err) => tracing::debug!("Captured frame not drawn: {err}"),
+        }
+      });
+      if let Err(err) = posted {
+        tracing::debug!("Captured frame not drawn: {err}");
+      }
+
       let Ok(mut pool_size) = pool_size.lock() else {
         return Ok(());
       };
-
-      match draw_next_frame(
-        &compositor,
-        pool,
-        &surface,
-        alpha,
-        &mut pool_size,
-      ) {
-        Ok(Some(drawn)) => {
-          shown.size.store(pack_size(drawn), Ordering::Release);
-          if !is_marked.swap(true, Ordering::AcqRel) {
-            mark_after_commit(&compositor, &shown);
-          }
-        }
-        Ok(None) => {}
-        Err(err) => tracing::debug!("Captured frame not drawn: {err}"),
+      let is_resized = content.Width != pool_size.Width
+        || content.Height != pool_size.Height;
+      if is_resized && content.Width > 0 && content.Height > 0 {
+        pool.Recreate(
+          &direct3d_of(&dxgi)?,
+          PIXEL_FORMAT,
+          POOL_FRAMES,
+          content,
+        )?;
+        *pool_size = content;
       }
       Ok(())
     },
@@ -335,29 +388,17 @@ fn mark_after_commit(compositor: &Compositor, shown: &Shown) {
   }
 }
 
-/// Draws the newest frame of `pool`, if any, into `surface`, resized to
-/// it, and makes the pool anew at the window's size when that changed, so
-/// later frames aren't cut. Returns the size drawn, if one was.
-fn draw_next_frame(
-  compositor: &Compositor,
-  pool: &Direct3D11CaptureFramePool,
-  surface: &CompositionDrawingSurface,
-  alpha: CaptureAlpha,
-  pool_size: &mut SizeInt32,
+/// Draws `frame` into the surface, resized to it. Returns the size
+/// drawn, if one was.
+fn draw_frame(
+  drawing: &Drawing,
+  frame: &Direct3D11CaptureFrame,
 ) -> windows::core::Result<Option<SizeInt32>> {
-  // No new frame comes back as a null result, reported as an error
-  // carrying `S_OK`.
-  let frame = match pool.TryGetNextFrame() {
-    Ok(frame) if !frame.as_raw().is_null() => frame,
-    Ok(_) => return Ok(None),
-    Err(err) if err.code().is_ok() => return Ok(None),
-    Err(err) => return Err(err),
-  };
   let content = frame.ContentSize()?;
   let texture = frame.Surface()?;
   let held = texture.Description()?;
   // A window grown since the pool was made overflows its buffers: what
-  // fits shows until the next frame, from the pool made anew below.
+  // fits shows until a frame from the pool made anew.
   let drawn = SizeInt32 {
     Width: content.Width.min(held.Width),
     Height: content.Height.min(held.Height),
@@ -372,26 +413,85 @@ fn draw_next_frame(
       .GetInterface()?
   };
 
-  with_graphics_device(compositor, |device| {
+  let surface = &drawing.surface;
+  with_graphics_device(&drawing.compositor, |_| {
     let current = surface.SizeInt32()?;
     if current.Width != drawn.Width || current.Height != drawn.Height {
       surface.Resize(drawn)?;
     }
-    draw_into(surface, &source, drawn, alpha)?;
-    let is_resized = content.Width != pool_size.Width
-      || content.Height != pool_size.Height;
-    if is_resized && content.Width > 0 && content.Height > 0 {
-      pool.Recreate(
-        &device.direct3d()?,
-        PIXEL_FORMAT,
-        POOL_FRAMES,
-        content,
-      )?;
-      *pool_size = content;
-    }
-    Ok(())
+    draw_into(surface, &source, drawn, drawing.alpha)
   })?;
   Ok(Some(drawn))
+}
+
+/// Runs `f` on the capture thread and waits for its result.
+fn run_on_capture_thread<T, F>(f: F) -> crate::Result<T>
+where
+  T: Send + 'static,
+  F: FnOnce() -> windows::core::Result<T> + Send + 'static,
+{
+  let (tx, rx) = mpsc::channel();
+  let sender = capture_thread().ok_or_else(|| {
+    crate::Error::Platform("Capture thread unavailable.".to_string())
+  })?;
+  sender
+    .send(Box::new(move || {
+      let _ = tx.send(f());
+    }))
+    .map_err(|_| {
+      crate::Error::Platform("Capture thread stopped.".to_string())
+    })?;
+  Ok(rx.recv_timeout(CAPTURE_THREAD_WAIT)??)
+}
+
+/// Queues `f` on the capture thread without waiting for it.
+fn post_to_capture_thread(f: impl FnOnce() + Send + 'static) {
+  let sent = capture_thread().map(|sender| sender.send(Box::new(f)));
+  if !matches!(sent, Some(Ok(()))) {
+    tracing::warn!(
+      "Capture thread unavailable; a capture is left running."
+    );
+  }
+}
+
+/// Longest a capture's start is waited for.
+const CAPTURE_THREAD_WAIT: Duration = Duration::from_secs(5);
+
+type CaptureJob = Box<dyn FnOnce() + Send>;
+
+/// The capture thread's queue, starting the thread on first use: a
+/// thread of the multithreaded apartment, where the capture classes live,
+/// so calls on them never wait on another apartment.
+fn capture_thread() -> Option<&'static mpsc::Sender<CaptureJob>> {
+  static SENDER: OnceLock<Option<mpsc::Sender<CaptureJob>>> =
+    OnceLock::new();
+
+  SENDER
+    .get_or_init(|| {
+      let (tx, rx) = mpsc::channel::<CaptureJob>();
+      let spawned = thread::Builder::new()
+        .name("window-capture".to_string())
+        .spawn(move || {
+          // SAFETY: Called once, before any COM use on this thread.
+          if let Err(err) =
+            unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }
+          {
+            tracing::warn!("Capture thread can't join the MTA: {err}");
+            return;
+          }
+          for job in rx {
+            job();
+          }
+        });
+      match spawned {
+        Ok(_) => Some(tx),
+        Err(err) => {
+          tracing::warn!("Failed to start the capture thread: {err}");
+          None
+        }
+      }
+    })
+    .as_ref()
 }
 
 /// Draws the `frame_size` top-left of `source` over all of `surface`.

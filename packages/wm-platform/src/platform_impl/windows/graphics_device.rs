@@ -28,8 +28,8 @@ use windows::{
         D3D_DRIVER_TYPE, D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP,
       },
       Direct3D11::{
-        D3D11CreateDevice, ID3D11Device, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-        D3D11_SDK_VERSION,
+        D3D11CreateDevice, ID3D11Device, ID3D11Multithread,
+        D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION,
       },
       Dxgi::{IDXGIDevice, DXGI_ADAPTER_DESC},
       Imaging::{CLSID_WICImagingFactory, IWICImagingFactory},
@@ -66,16 +66,23 @@ pub(crate) struct GraphicsDevice {
 }
 
 impl GraphicsDevice {
-  /// The Direct3D device as a `WinRT` one, which a capture frame pool
-  /// makes its frames on. Not `Send`, so made where it is used.
-  pub(crate) fn direct3d(&self) -> windows::core::Result<IDirect3DDevice> {
-    let dxgi: IDXGIDevice = self.d3d.cast()?;
-    // SAFETY: `dxgi` is the DXGI side of a live device.
-    unsafe { CreateDirect3D11DeviceFromDXGIDevice(&dxgi)? }.cast()
+  /// The device's DXGI side, which, unlike its `WinRT` one (see
+  /// [`direct3d_of`]), can go to another thread.
+  pub(crate) fn dxgi(&self) -> windows::core::Result<IDXGIDevice> {
+    self.d3d.cast()
   }
 
   fn create(compositor: &Compositor) -> windows::core::Result<Self> {
     let d3d = create_d3d_device()?;
+    // Free-threaded capture frame pools copy frames in on their own
+    // threads, with this device's context, while this thread draws.
+    // SAFETY: Every D3D11 device of Windows 10 or later implements
+    // `ID3D11Multithread`.
+    unsafe {
+      d3d
+        .cast::<ID3D11Multithread>()?
+        .SetMultithreadProtected(true);
+    }
 
     // SAFETY: Every D3D11 device implements `IDXGIDevice`.
     let dxgi: IDXGIDevice = d3d.cast()?;
@@ -116,6 +123,14 @@ impl GraphicsDevice {
       imaging,
     })
   }
+}
+
+/// The `WinRT` Direct3D device of `dxgi`, e.g. for a capture frame pool.
+pub(crate) fn direct3d_of(
+  dxgi: &IDXGIDevice,
+) -> windows::core::Result<IDirect3DDevice> {
+  // SAFETY: `dxgi` is the DXGI side of a live device.
+  unsafe { CreateDirect3D11DeviceFromDXGIDevice(dxgi)? }.cast()
 }
 
 /// Creates a BGRA-capable D3D11 device, preferring the GPU and falling
