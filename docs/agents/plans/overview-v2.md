@@ -126,7 +126,7 @@ running it. The WM must never crash; check `errors.log` and Event Viewer after e
    the others fade and scale in. Closing: the picked card zooms to full screen, then the real
    desktop shows. Compositor animations only; measure work per frame with the existing
    `perf` profiler on the desktop PC (never set `GLAZEWM_PERF` on the laptop).
-4. **Instant open.** DWM thumbnails (`dwm_thumbnail.rs`) for the first moments, swapped for
+4. **Instant open.** (Done.) DWM thumbnails (`dwm_thumbnail.rs`) for the first moments, swapped for
    captures as their first frames land; captures kept a few seconds after closing.
 5. **Picking.** Arrows, wheel, mouse hover and click, Enter, digit keys, Esc; sends
    `OverviewAction`s. Hover tilt toward the cursor (the `lean` setting).

@@ -2,7 +2,7 @@
 //! each card's transform, clip and name, so moving a card is setting or
 //! animating a few properties and the compositor does the rest.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use windows::{
   core::{h, ComInterface, HSTRING},
@@ -62,6 +62,33 @@ impl Timing {
 /// `CubicBezierEasingFunction` takes it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct CubicBezier(pub f32, pub f32, pub f32, pub f32);
+
+impl CubicBezier {
+  /// How far along the motion is at `t`, the part of its duration gone,
+  /// from 0 to 1.
+  pub fn at(&self, t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    let CubicBezier(x1, y1, x2, y2) = *self;
+    let bezier = |a: f32, b: f32, s: f32| {
+      let inverse = 1.0 - s;
+      3.0 * inverse * inverse * s * a
+        + 3.0 * inverse * s * s * b
+        + s * s * s
+    };
+
+    // The curve's `s` at `x` = `t`, by bisection: `x` rises with `s`.
+    let (mut low, mut high) = (0.0_f32, 1.0_f32);
+    for _ in 0..24 {
+      let middle = f32::midpoint(low, high);
+      if bezier(x1, x2, middle) < t {
+        low = middle;
+      } else {
+        high = middle;
+      }
+    }
+    bezier(y1, y2, f32::midpoint(low, high))
+  }
+}
 
 /// A card's pose as properties of a property set, which its visuals'
 /// expressions read.
@@ -290,5 +317,108 @@ pub(super) fn size(width: f32, height: f32) -> Vector2 {
   Vector2 {
     X: width,
     Y: height,
+  }
+}
+
+/// Where a card is along its last motion, mirrored for what composition
+/// can't move itself (the DWM thumbnails of the first moments of an open).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Track {
+  from: Pose,
+  to: Pose,
+  start: Instant,
+  timing: Timing,
+}
+
+impl Track {
+  /// Resting at `pose`.
+  pub fn at_rest(pose: Pose) -> Self {
+    Self {
+      from: pose,
+      to: pose,
+      start: Instant::now(),
+      timing: Timing::zoom(0),
+    }
+  }
+
+  /// From `from` to `to` along `timing`, starting now.
+  pub fn new(from: Pose, to: Pose, timing: Timing) -> Self {
+    Self {
+      from,
+      to,
+      start: Instant::now(),
+      timing,
+    }
+  }
+
+  /// The pose at `now`.
+  pub fn pose(&self, now: Instant) -> Pose {
+    let duration = self.timing.duration.as_secs_f32();
+    if duration <= 0.0 {
+      return self.to;
+    }
+    let gone = now.saturating_duration_since(self.start).as_secs_f32();
+    let t = self.timing.curve.at(gone / duration);
+    let lerp = |a: f32, b: f32| a + (b - a) * t;
+    let (from, to) = (&self.from, &self.to);
+    Pose {
+      x: lerp(from.x, to.x),
+      y: lerp(from.y, to.y),
+      z: lerp(from.z, to.z),
+      scale: lerp(from.scale, to.scale),
+      rot_x: lerp(from.rot_x, to.rot_x),
+      rot_y: lerp(from.rot_y, to.rot_y),
+      opacity: lerp(from.opacity, to.opacity),
+    }
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use std::time::{Duration, Instant};
+
+  use super::{CubicBezier, Timing, Track, ZOOM_CURVE};
+  use crate::overview_v2::layout::Pose;
+
+  #[test]
+  fn curves_run_from_start_to_end() {
+    for curve in [ZOOM_CURVE, CubicBezier(0.42, 0.0, 0.58, 1.0)] {
+      assert!(curve.at(0.0).abs() < 1e-3);
+      assert!((curve.at(1.0) - 1.0).abs() < 1e-3);
+      // Never backwards.
+      let mut last = 0.0;
+      for step in 0_u8..=20 {
+        let now = curve.at(f32::from(step) / 20.0);
+        assert!(now >= last - 1e-4);
+        last = now;
+      }
+    }
+  }
+
+  #[test]
+  fn linear_control_points_make_a_line() {
+    let linear = CubicBezier(0.25, 0.25, 0.75, 0.75);
+    for t in [0.1, 0.3, 0.5, 0.8] {
+      assert!((linear.at(t) - t).abs() < 1e-3, "{t}");
+    }
+  }
+
+  #[test]
+  fn the_zoom_curve_gets_most_of_the_way_early() {
+    assert!(ZOOM_CURVE.at(0.3) > 0.7);
+  }
+
+  #[test]
+  fn a_track_goes_from_its_start_to_its_end() {
+    let (from, to) =
+      (Pose::real((100.0, 100.0)), Pose::flat((0.0, 0.0), 0.5));
+    let track = Track::new(from, to, Timing::zoom(400));
+    let start = track.pose(track.start);
+    assert!(
+      (start.x - from.x).abs() < 1e-3 && (start.scale - 1.0).abs() < 1e-3
+    );
+    let end = track.pose(track.start + Duration::from_millis(400));
+    assert!((end.x - to.x).abs() < 1e-3 && (end.scale - 0.5).abs() < 1e-3);
+    assert_eq!(Track::at_rest(to).pose(Instant::now()), to);
   }
 }

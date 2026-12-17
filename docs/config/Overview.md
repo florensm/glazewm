@@ -245,7 +245,9 @@ overview:
 
 How overview v2 looks. It shows every workspace of each monitor as a live card in a grid, over
 the wallpaper dimmed. It zooms out of the displayed workspace on open, and into the picked one
-on close. It closes on `Escape`, the `toggle-overview` key, or clicking another window. Its
+on close; the windows of the displayed workspace show from the first frame, and every window's
+live picture keeps running a few seconds after a close, so a quick reopen shows them at once.
+It closes on `Escape`, the `toggle-overview` key, or clicking another window. Its
 cards' corners and names take `corner_radius`, `font_family` and the text color from the
 classic settings. Lengths are logical pixels.
 

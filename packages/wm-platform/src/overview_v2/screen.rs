@@ -1,7 +1,7 @@
 //! One monitor's screen: a full-screen, topmost window, its wallpaper
 //! dimmed behind a card per workspace.
 
-use std::sync::OnceLock;
+use std::{sync::OnceLock, time::Instant};
 
 use windows::{
   core::{w, ComInterface},
@@ -25,7 +25,7 @@ use super::{
   captures::Feeds,
   card::{Card, CardLook},
   layout::{self, Arranged, Pose, Room},
-  motion::{size, CardTarget, Motion},
+  motion::{size, CardTarget, Motion, Timing, Track},
   screen_proc,
 };
 use crate::{
@@ -115,7 +115,9 @@ impl Screen {
 
   /// Shows `screen`'s workspaces as `style` has them, a card each, and
   /// covers its monitor, moving there at once if `is_shown`. Cards it
-  /// adds are put at `stage`, faded out.
+  /// adds are put at `stage`, faded out; at `Stage::Real`, the displayed
+  /// card's windows show by DWM thumbnails until their captures' first
+  /// frames.
   pub(super) fn show(
     &mut self,
     screen: &OverviewScreen,
@@ -145,21 +147,67 @@ impl Screen {
       .workspaces
       .iter()
       .position(|workspace| workspace.is_displayed);
-    let added = self.sync_cards(screen, &look, feeds, fonts)?;
+    let thumbnails = (stage == Stage::Real)
+      .then_some(self.displayed)
+      .flatten()
+      .map(|index| (index, self.window.0));
+    let added =
+      self.sync_cards(screen, &look, feeds, fonts, thumbnails)?;
     self.look = Some(look);
 
-    let mut appear = Motion::default();
     for index in added {
-      if let Some(mut target) = self.target(index, stage) {
-        target.pose.opacity = 0.0;
-        appear.card(self.cards[index].handles()?, None, target);
-      }
+      let Some(mut target) = self.target(index, stage) else {
+        continue;
+      };
+      target.pose.opacity = 0.0;
+      let card = &mut self.cards[index];
+      let mut appear = Motion::default();
+      appear.card(card.handles()?, None, target);
+      appear.jump()?;
+      card.track = Track::at_rest(target.pose);
     }
-    appear.jump()
+    Ok(())
+  }
+
+  /// Moves everything from `from`, or from where it is, to `to` along
+  /// `timing`.
+  pub(super) fn go(
+    &mut self,
+    from: Option<Stage>,
+    to: Stage,
+    timing: Timing,
+  ) -> crate::Result<()> {
+    let now = Instant::now();
+    for index in 0..self.cards.len() {
+      let Some(target) = self.target(index, to) else {
+        continue;
+      };
+      let start =
+        from.and_then(|from| self.target(index, from)).map_or_else(
+          || self.cards[index].track.pose(now),
+          |start| start.pose,
+        );
+      self.cards[index].track = Track::new(start, target.pose, timing);
+    }
+    self.motion(from, to)?.run(timing)
+  }
+
+  /// Moves the DWM thumbnails standing in for captures to where their
+  /// cards are now. Returns whether any is left.
+  pub(super) fn place_thumbnails(&mut self) -> bool {
+    let Some(room) = self.look.as_ref().map(|look| look.room) else {
+      return false;
+    };
+    let now = Instant::now();
+    let mut is_left = false;
+    for card in &mut self.cards {
+      is_left |= card.place_thumbnails(now, &room);
+    }
+    is_left
   }
 
   /// Everything of it going from `from`, if given, to `to`.
-  pub(super) fn motion(
+  fn motion(
     &self,
     from: Option<Stage>,
     to: Stage,
@@ -249,6 +297,7 @@ impl Screen {
     look: &CardLook,
     feeds: &mut Feeds,
     fonts: &mut Fonts,
+    thumbnails: Option<(usize, HWND)>,
   ) -> crate::Result<Vec<usize>> {
     let mut old = std::mem::take(&mut self.cards);
     let mut added = Vec::new();
@@ -271,9 +320,13 @@ impl Screen {
     }
     drop(old);
 
-    for (card, workspace) in self.cards.iter_mut().zip(&screen.workspaces)
+    for (index, (card, workspace)) in
+      self.cards.iter_mut().zip(&screen.workspaces).enumerate()
     {
-      card.show(workspace, look, feeds, fonts)?;
+      let thumbnail_on = thumbnails
+        .filter(|(displayed, _)| *displayed == index)
+        .map(|(_, hwnd)| hwnd);
+      card.show(workspace, look, feeds, fonts, thumbnail_on)?;
     }
     Ok(added)
   }

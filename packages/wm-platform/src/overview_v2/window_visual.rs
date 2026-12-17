@@ -1,33 +1,49 @@
 //! One window on a card: its live capture, where it sits on its
-//! workspace, faded in as the capture's first frame lands.
+//! workspace, faded in as the capture's first frame lands, or shown by a
+//! DWM thumbnail until then.
 
 use std::rc::Rc;
 
 use windows::{
   core::h,
   Foundation::Numerics::Vector3,
+  Win32::Foundation::{HWND, RECT},
   UI::Composition::{ContainerVisual, SpriteVisual},
 };
 
 use super::{captures::Feed, motion::size};
-use crate::{platform_impl::composition::with_composition_thread, Rect};
+use crate::{
+  dwm_thumbnail::{clip_rects, Look, Thumbnail},
+  overview::thumbnails::visible_frame,
+  platform_impl::composition::with_composition_thread,
+  Rect,
+};
 
 /// A window's visual on a card's content.
 pub(super) struct WindowVisual {
   hwnd: isize,
   sprite: SpriteVisual,
   /// Kept running while shown.
-  _feed: Rc<Feed>,
+  feed: Rc<Feed>,
   parent: ContainerVisual,
+
+  /// Where it is, in its card's content's pixels, and how opaque.
+  rect: Rect,
+  alpha: f32,
+
+  /// Shows the window until its capture's first frame lands.
+  thumbnail: Option<Thumbnail>,
 }
 
 impl WindowVisual {
   /// A visual of `feed`, window `hwnd`'s capture, not yet added to
-  /// `parent`.
+  /// `parent`. Until the capture's first frame, a DWM thumbnail on
+  /// `thumbnail_on`, if given, shows the window instead.
   pub fn create(
     hwnd: isize,
     feed: Rc<Feed>,
     parent: &ContainerVisual,
+    thumbnail_on: Option<HWND>,
   ) -> crate::Result<Self> {
     let (brush, ready) = (feed.brush().clone(), feed.ready().clone());
     let sprite = with_composition_thread(move |compositor, _| {
@@ -45,11 +61,20 @@ impl WindowVisual {
       Ok(sprite)
     })?;
 
+    // Hidden until placed.
+    let thumbnail =
+      thumbnail_on.filter(|_| !feed.has_frame()).and_then(|dest| {
+        Thumbnail::register_held(dest, HWND(hwnd), Look::default(), false)
+      });
+
     Ok(Self {
       hwnd,
       sprite,
-      _feed: feed,
+      feed,
       parent: parent.clone(),
+      rect: Rect::from_xy(0, 0, 0, 0),
+      alpha: 1.0,
+      thumbnail,
     })
   }
 
@@ -59,7 +84,9 @@ impl WindowVisual {
 
   /// Puts it at `rect`, in its card's content's pixels, `alpha` opaque.
   #[allow(clippy::cast_precision_loss)]
-  pub fn place(&self, rect: &Rect, alpha: f32) -> crate::Result<()> {
+  pub fn place(&mut self, rect: &Rect, alpha: f32) -> crate::Result<()> {
+    self.rect = rect.clone();
+    self.alpha = alpha.clamp(0.0, 1.0);
     self.sprite.SetOffset(Vector3 {
       X: rect.x() as f32,
       Y: rect.y() as f32,
@@ -71,8 +98,68 @@ impl WindowVisual {
     self
       .sprite
       .Properties()?
-      .InsertScalar(h!("Alpha"), alpha.clamp(0.0, 1.0))?;
+      .InsertScalar(h!("Alpha"), self.alpha)?;
     Ok(())
+  }
+
+  /// Moves its thumbnail to `to_screen` of where it is, cut to `clip`,
+  /// `opacity` opaque; hidden for `None`, e.g. while its card is turned.
+  /// Lets the thumbnail go once the capture has a frame. Returns whether
+  /// it still has one.
+  #[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss
+  )]
+  pub fn place_thumbnail(
+    &mut self,
+    to_screen: Option<&dyn Fn(f32, f32) -> (f32, f32)>,
+    clip: &RECT,
+    opacity: f32,
+  ) -> bool {
+    let Some(thumbnail) = &mut self.thumbnail else {
+      return false;
+    };
+    if self.feed.has_frame() {
+      // Shown at once: the thumbnail showed the window until now.
+      self.feed.show_ready();
+      self.thumbnail = None;
+      return false;
+    }
+
+    let rect = &self.rect;
+    let placed = to_screen.zip(visible_frame(HWND(self.hwnd))).and_then(
+      |(to_screen, source)| {
+        let (left, top) = to_screen(rect.x() as f32, rect.y() as f32);
+        let (right, bottom) = to_screen(
+          (rect.x() + rect.width()) as f32,
+          (rect.y() + rect.height()) as f32,
+        );
+        let dest = RECT {
+          left: left.round() as i32,
+          top: top.round() as i32,
+          right: right.round() as i32,
+          bottom: bottom.round() as i32,
+        };
+        clip_rects(source, dest, clip)
+      },
+    );
+
+    let Some((source, dest)) = placed else {
+      thumbnail.hide();
+      return true;
+    };
+    let result = thumbnail.set(Look {
+      source: Some(source),
+      dest,
+      opacity: (opacity * self.alpha * 255.0).round().clamp(0.0, 255.0)
+        as u8,
+      visible: true,
+    });
+    if let Err(err) = result {
+      tracing::debug!("Failed to place a thumbnail: {err}");
+    }
+    true
   }
 
   /// Adds it on top of its parent's visuals, which must not hold it.

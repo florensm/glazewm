@@ -38,9 +38,9 @@ use windows::{
         CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
         GetMessageW, KillTimer, PostMessageW, PostQuitMessage,
         SetForegroundWindow, SetTimer, TranslateMessage, HWND_MESSAGE,
-        MSG, SC_KEYMENU, WA_INACTIVE, WINDOW_EX_STYLE, WINDOW_STYLE,
-        WM_ACTIVATE, WM_APP, WM_CLOSE, WM_DESTROY, WM_KEYDOWN,
-        WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_TIMER,
+        MSG, SC_KEYMENU, USER_TIMER_MINIMUM, WA_INACTIVE, WINDOW_EX_STYLE,
+        WINDOW_STYLE, WM_ACTIVATE, WM_APP, WM_CLOSE, WM_DESTROY,
+        WM_KEYDOWN, WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_TIMER,
       },
     },
   },
@@ -84,6 +84,18 @@ const CLOSE_TIMER: usize = 1;
 /// Timer on the control window that closes the overview if the WM never
 /// hides it after its last action.
 const DONE_TIMER: usize = 2;
+
+/// Timer on the control window that moves DWM thumbnails with their
+/// cards, while any stands in for a capture.
+const THUMBNAIL_TIMER: usize = 3;
+
+/// Timer on the control window that stops the captures kept after a
+/// close.
+const LINGER_TIMER: usize = 4;
+
+/// How long captures run on after a close, so a quick reopen shows them
+/// at once.
+const LINGER: Duration = Duration::from_secs(3);
 
 /// How long the overview waits for the WM to hide it after its last
 /// action.
@@ -365,14 +377,19 @@ impl Overview {
     self.close();
     self.session = session;
     self.is_done = false;
+    // SAFETY: The timer is on the thread's own control window.
+    unsafe {
+      let _ = KillTimer(self.control, LINGER_TIMER);
+    }
+    self.feeds.retry_failed();
 
     // Shown first as the real desktop, to zoom out of.
     let shown =
       self
         .sync_screens(&frame, false, Stage::Real)
         .and_then(|()| {
-          self.screens.iter().try_for_each(|screen| {
-            screen.motion(None, Stage::Real)?.jump()
+          self.screens.iter_mut().try_for_each(|screen| {
+            screen.go(None, Stage::Real, Timing::zoom(0))
           })
         });
     if let Err(err) = shown {
@@ -382,6 +399,8 @@ impl Overview {
       return;
     }
 
+    // Thumbnails show the windows whose captures have no frame yet.
+    let has_thumbnails = self.place_thumbnails();
     for screen in &self.screens {
       screen.raise();
     }
@@ -417,6 +436,12 @@ impl Overview {
     }
 
     self.zoom(Some(Stage::Real), Stage::Open);
+    if has_thumbnails {
+      // SAFETY: The timer is on the thread's own control window.
+      unsafe {
+        SetTimer(self.control, THUMBNAIL_TIMER, USER_TIMER_MINIMUM, None);
+      }
+    }
 
     tracing::debug!(
       "Overview v2 opened, session {session}, in {:.1} ms.",
@@ -478,17 +503,26 @@ impl Overview {
 
   /// Moves every screen from `from`, or from where it is, to `to`, as the
   /// shown frame's style times it.
-  fn zoom(&self, from: Option<Stage>, to: Stage) {
+  fn zoom(&mut self, from: Option<Stage>, to: Stage) {
     let Some(frame) = &self.frame else {
       return;
     };
     let timing = Timing::zoom(frame.style.v2.clamped_duration_ms());
-    for screen in &self.screens {
-      if let Err(err) = screen.motion(from, to).and_then(|m| m.run(timing))
-      {
+    for screen in &mut self.screens {
+      if let Err(err) = screen.go(from, to, timing) {
         tracing::warn!("Failed to move an overview v2 screen: {err}");
       }
     }
+  }
+
+  /// Moves the DWM thumbnails standing in for captures with their cards.
+  /// Returns whether any is left.
+  fn place_thumbnails(&mut self) -> bool {
+    let mut is_left = false;
+    for screen in &mut self.screens {
+      is_left |= screen.place_thumbnails();
+    }
+    is_left
   }
 
   /// Keeps a screen per monitor of `frame`, each showing that monitor's
@@ -531,6 +565,7 @@ impl Overview {
     unsafe {
       let _ = KillTimer(self.control, CLOSE_TIMER);
       let _ = KillTimer(self.control, DONE_TIMER);
+      let _ = KillTimer(self.control, THUMBNAIL_TIMER);
     }
     self.is_closing = false;
     if self.frame.take().is_none() {
@@ -540,7 +575,13 @@ impl Overview {
     for screen in &mut self.screens {
       screen.hide();
     }
-    self.feeds.clear();
+    // SAFETY: The timer is on the thread's own control window.
+    if unsafe {
+      SetTimer(self.control, LINGER_TIMER, millis(LINGER), None)
+    } == 0
+    {
+      self.feeds.clear();
+    }
     (self.on_action)(self.session, OverviewAction::Hidden);
   }
 
@@ -620,6 +661,23 @@ impl Overview {
         self.hide_on(*frame);
       }
       WM_TIMER if wparam.0 == CLOSE_TIMER => self.close(),
+      WM_TIMER if wparam.0 == THUMBNAIL_TIMER => {
+        if !self.place_thumbnails() {
+          // SAFETY: The timer is on the thread's own control window.
+          unsafe {
+            let _ = KillTimer(self.control, THUMBNAIL_TIMER);
+          }
+        }
+      }
+      WM_TIMER if wparam.0 == LINGER_TIMER => {
+        // SAFETY: The timer is on the thread's own control window.
+        unsafe {
+          let _ = KillTimer(self.control, LINGER_TIMER);
+        }
+        if self.frame.is_none() {
+          self.feeds.clear();
+        }
+      }
       WM_TIMER if wparam.0 == DONE_TIMER => {
         tracing::warn!("The WM never hid overview v2; closing it.");
         self.close();

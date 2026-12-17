@@ -1,11 +1,12 @@
 //! One workspace's card: its wallpaper and windows at full size, clipped
 //! to rounded corners and placed by its pose, with its name under it.
 
-use std::collections::HashMap;
+use std::{collections::HashMap, time::Instant};
 
 use windows::{
   core::ComInterface,
   Foundation::Numerics::Vector3,
+  Win32::Foundation::{HWND, RECT},
   UI::Composition::{
     CompositionRoundedRectangleGeometry, CompositionSurfaceBrush,
     ContainerVisual, SpriteVisual,
@@ -14,9 +15,9 @@ use windows::{
 
 use super::{
   captures::Feeds,
-  layout::Room,
+  layout::{Pose, Room},
   math,
-  motion::{size, CardHandles, CardProps},
+  motion::{size, CardHandles, CardProps, Track},
   text::TextPicture,
   window_visual::WindowVisual,
 };
@@ -62,6 +63,9 @@ pub(super) struct Card {
   content: ContainerVisual,
   windows: Vec<WindowVisual>,
 
+  /// How its workspace's content maps onto it.
+  fit: ContentFit,
+
   /// The "+" on a card of a workspace not active yet.
   plus: SpriteVisual,
   plus_text: TextPicture,
@@ -70,6 +74,9 @@ pub(super) struct Card {
   label_text: TextPicture,
 
   props: CardProps,
+
+  /// Where it is along its last motion.
+  pub track: Track,
 
   /// The layers it was added to, to leave on drop.
   layers: (ContainerVisual, ContainerVisual),
@@ -121,11 +128,13 @@ impl Card {
       wallpaper,
       content,
       windows: Vec::new(),
+      fit: ContentFit::default(),
       plus,
       plus_text: TextPicture::new()?,
       label,
       label_text: TextPicture::new()?,
       props,
+      track: Track::at_rest(Pose::real((0.0, 0.0))),
       layers: (cards.clone(), labels.clone()),
     })
   }
@@ -134,13 +143,16 @@ impl Card {
     &self.name
   }
 
-  /// Shows `workspace` as `look` has it.
+  /// Shows `workspace` as `look` has it. Windows it adds show by DWM
+  /// thumbnails on `thumbnail_on`, if given, until their captures' first
+  /// frames.
   pub fn show(
     &mut self,
     workspace: &OverviewWorkspace,
     look: &CardLook,
     feeds: &mut Feeds,
     fonts: &mut Fonts,
+    thumbnail_on: Option<HWND>,
   ) -> crate::Result<()> {
     self.name.clone_from(&workspace.name);
     let (width, height) = look.room.card;
@@ -149,11 +161,11 @@ impl Card {
     self.clip.SetSize(size(width, height))?;
     self.wallpaper.SetSize(size(width, height))?;
 
-    let fit = ContentFit::new(&look.work, &workspace.content_rect);
+    self.fit = ContentFit::new(&look.work, &workspace.content_rect);
     self
       .content
-      .SetTransformMatrix(to_matrix4x4(&fit.matrix()))?;
-    self.show_windows(workspace, &fit, feeds)?;
+      .SetTransformMatrix(to_matrix4x4(&self.fit.matrix()))?;
+    self.show_windows(workspace, feeds, thumbnail_on)?;
     self.show_plus(workspace.is_new, look, fonts)?;
 
     let (label_width, label_height) = self.label_text.draw(
@@ -192,8 +204,8 @@ impl Card {
   fn show_windows(
     &mut self,
     workspace: &OverviewWorkspace,
-    fit: &ContentFit,
     feeds: &mut Feeds,
+    thumbnail_on: Option<HWND>,
   ) -> crate::Result<()> {
     let mut kept = std::mem::take(&mut self.windows)
       .into_iter()
@@ -206,22 +218,66 @@ impl Card {
       .iter()
       .filter(|window| !window.is_minimized && !window.is_hidden_tab)
     {
-      let visual = if let Some(visual) = kept.remove(&window.hwnd) {
+      let mut visual = if let Some(visual) = kept.remove(&window.hwnd) {
         visual
       } else {
         let Some(feed) = feeds.get(window.hwnd) else {
           continue;
         };
-        WindowVisual::create(window.hwnd, feed, &self.content)?
+        WindowVisual::create(
+          window.hwnd,
+          feed,
+          &self.content,
+          thumbnail_on,
+        )?
       };
       visual.place(
-        &fit.local(&window.rect),
+        &self.fit.local(&window.rect),
         f32::from(window.opacity) / 255.0,
       )?;
       visual.attach()?;
       self.windows.push(visual);
     }
     Ok(())
+  }
+
+  /// Moves its windows' thumbnails to where it is at `now` in `room`.
+  /// Returns whether any is left.
+  #[allow(clippy::cast_possible_truncation, clippy::float_cmp)]
+  pub fn place_thumbnails(&mut self, now: Instant, room: &Room) -> bool {
+    let pose = self.track.pose(now);
+    let (width, height) = room.card;
+    let fit = self.fit;
+    let to_screen = move |x: f32, y: f32| {
+      let on_card =
+        (fit.offset.0 + x * fit.scale, fit.offset.1 + y * fit.scale);
+      (
+        pose.x + (on_card.0 - width / 2.0) * pose.scale,
+        pose.y + (on_card.1 - height / 2.0) * pose.scale,
+      )
+    };
+    // Thumbnails only move and scale: a turned or lifted card hides them.
+    let is_flat = pose.rot_x == 0.0 && pose.rot_y == 0.0 && pose.z == 0.0;
+
+    let (half_width, half_height) =
+      (width * pose.scale / 2.0, height * pose.scale / 2.0);
+    // The card, on the screen: DWM draws a thumbnail past its window.
+    let card = RECT {
+      left: (pose.x - half_width).max(0.0).round() as i32,
+      top: (pose.y - half_height).max(0.0).round() as i32,
+      right: (pose.x + half_width).min(room.size.0).round() as i32,
+      bottom: (pose.y + half_height).min(room.size.1).round() as i32,
+    };
+
+    let mut is_left = false;
+    for window in &mut self.windows {
+      is_left |= window.place_thumbnail(
+        is_flat.then_some(&to_screen as &dyn Fn(f32, f32) -> (f32, f32)),
+        &card,
+        pose.opacity,
+      );
+    }
+    is_left
   }
 
   /// Shows a "+" in the middle of a workspace not active yet.
@@ -271,7 +327,7 @@ impl Drop for Card {
 /// How a workspace's content maps onto its card: the content area (wider
 /// than the working area for a scrolling workspace's strip) shrunk to fit
 /// the card and centered on it.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct ContentFit {
   /// Top-left of the content, in screen coordinates.
   origin: (i32, i32),

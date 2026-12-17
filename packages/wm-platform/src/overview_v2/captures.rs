@@ -46,6 +46,17 @@ impl Feed {
   pub fn ready(&self) -> &CompositionPropertySet {
     self.capture.ready()
   }
+
+  pub fn has_frame(&self) -> bool {
+    self.capture.has_frame()
+  }
+
+  /// Shows it at once, without fading in, once its first frame came.
+  pub fn show_ready(&self) {
+    if let Err(err) = self.capture.show_ready() {
+      tracing::debug!("Failed to show a capture as ready: {err}");
+    }
+  }
 }
 
 /// The captures in use, by window handle.
@@ -86,6 +97,11 @@ impl Feeds {
   /// Stops the captures no card shows any more.
   pub fn drop_unused(&mut self) {
     self.live.retain(|_, feed| Rc::strong_count(feed) > 1);
+  }
+
+  /// Tries the windows that could not be captured again.
+  pub fn retry_failed(&mut self) {
+    self.failed.clear();
   }
 
   /// Stops every capture, and tries those that failed again from now on.
