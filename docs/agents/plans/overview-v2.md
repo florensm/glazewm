@@ -130,7 +130,7 @@ running it. The WM must never crash; check `errors.log` and Event Viewer after e
    captures as their first frames land; captures kept a few seconds after closing.
 5. **Picking.** (Done.) Arrows, wheel, mouse hover and click, Enter, digit keys, Esc; sends
    `OverviewAction`s. Hover tilt toward the cursor (the `lean` setting).
-6. **Search.** Typing filters by title and app; misses grey and dim on their cards; Enter
+6. **Search.** (Done.) Typing filters by title and app; misses grey and dim on their cards; Enter
    picks the best match. A search box drawn on screen.
 7. **Dragging.** Drag a window to another card: `MoveWindow` / `PlaceWindow`.
 8. **Multi-monitor and settings.** One screen per monitor; the `F2` settings panel for v2's

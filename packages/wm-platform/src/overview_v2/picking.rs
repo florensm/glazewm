@@ -10,9 +10,10 @@ use windows::Win32::{
 
 use super::{
   input::{digit_workspace, step_by, step_in_grid, Intent},
+  search::search,
   Overview,
 };
-use crate::{OverviewAction, OverviewInput, OverviewPick};
+use crate::{text::Fonts, OverviewAction, OverviewInput, OverviewPick};
 
 /// One notch of the mouse wheel.
 const WHEEL_DELTA: i16 = 120;
@@ -146,6 +147,11 @@ impl Overview {
 
   pub(super) fn on_intent(&mut self, intent: Intent) {
     match intent {
+      // The first `Escape` clears the search.
+      Intent::Cancel if !self.query.is_empty() => {
+        self.query.clear();
+        self.refresh_search(false);
+      }
       Intent::Cancel => self.finish(OverviewAction::Cancel),
       Intent::Pick => self.go(),
       Intent::Move(direction) => {
@@ -175,6 +181,69 @@ impl Overview {
         {
           self.go_to_workspace(name);
         }
+      }
+    }
+  }
+
+  /// Takes in a typed character: to the search, or `Backspace` (with
+  /// `Ctrl`, a whole word) out of it.
+  pub(super) fn on_char(&mut self, typed: char) {
+    match typed {
+      '\u{8}' => {
+        self.query.pop();
+      }
+      '\u{7f}' => {
+        let kept = self
+          .query
+          .trim_end()
+          .rfind(char::is_whitespace)
+          .map_or(0, |at| at + 1);
+        self.query.truncate(kept);
+      }
+      typed if typed.is_control() => return,
+      typed => self.query.push(typed),
+    }
+    self.refresh_search(true);
+  }
+
+  /// Greys what the search misses, shows the search box, and selects the
+  /// best match if `select`.
+  pub(super) fn refresh_search(&mut self, select: bool) {
+    let Some(frame) = &self.frame else {
+      return;
+    };
+    let first =
+      self.selection.as_ref().map_or(self.keyboard, |s| s.screen);
+    let matches = search(&self.query, &frame.screens, first);
+    let is_searching = !self.query.trim().is_empty();
+
+    let style = frame.style.clone();
+    let family = style.font_family.clone();
+    let fonts = match &mut self.fonts {
+      Some((shown, fonts)) if *shown == family => fonts,
+      fonts => &mut fonts.insert((family.clone(), Fonts::new(&family))).1,
+    };
+    for (index, screen) in self.screens.iter_mut().enumerate() {
+      let search = (index == self.keyboard && !self.query.is_empty())
+        .then_some((self.query.as_str(), matches.windows.len()));
+      let result = screen
+        .set_misses(is_searching.then_some(&matches.windows))
+        .and_then(|()| screen.show_search(search, &style, fonts));
+      if let Err(err) = result {
+        tracing::debug!("Failed to show the search: {err}");
+      }
+    }
+
+    if select {
+      if let Some((screen, workspace, window)) = matches.best {
+        self.select(
+          Selection {
+            screen,
+            workspace,
+            window,
+          },
+          true,
+        );
       }
     }
   }

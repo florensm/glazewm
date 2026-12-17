@@ -3,7 +3,10 @@
 //! animating a few properties and the compositor does the rest.
 
 use std::{
-  cell::Cell,
+  sync::{
+    atomic::{AtomicU32, Ordering},
+    Arc,
+  },
   time::{Duration, Instant},
 };
 
@@ -47,8 +50,10 @@ const LABEL_OFFSET: &str = "Vector3(\
 
 /// How the lean toward the cursor springs: barely overshooting, settling
 /// in about a fifth of a second.
-const LEAN_DAMPING: f32 = 0.85;
-const LEAN_PERIOD: Duration = Duration::from_millis(40);
+const LEAN_SPRING: SpringFeel = SpringFeel {
+  damping: 0.85,
+  period: Duration::from_millis(40),
+};
 
 /// Smallest change of lean, in degrees, worth retargeting its springs for.
 const LEAN_STEP: f32 = 0.2;
@@ -112,12 +117,9 @@ impl CubicBezier {
 pub(super) struct CardProps {
   props: CompositionPropertySet,
 
-  /// Springs easing the card's lean toward the cursor about x and y,
-  /// retargeted as it moves.
-  lean: [SpringScalarNaturalMotionAnimation; 2],
-
-  /// The lean last aimed at.
-  leaning: Cell<(f32, f32)>,
+  /// The card's lean toward the cursor about x and y, retargeted as it
+  /// moves.
+  lean: Arc<[Spring; 2]>,
 }
 
 impl CardProps {
@@ -135,8 +137,6 @@ impl CardProps {
     props.InsertScalar(h!("Scale"), 1.0)?;
     props.InsertScalar(h!("RotX"), 0.0)?;
     props.InsertScalar(h!("RotY"), 0.0)?;
-    props.InsertScalar(h!("LeanX"), 0.0)?;
-    props.InsertScalar(h!("LeanY"), 0.0)?;
     props.InsertScalar(h!("Radius"), 0.0)?;
     props.InsertScalar(h!("LabelGap"), 0.0)?;
     props
@@ -155,17 +155,13 @@ impl CardProps {
     bind(&clip.cast()?, h!("CornerRadius"), CARD_CORNER)?;
     bind(&label.cast()?, h!("Offset"), LABEL_OFFSET)?;
 
-    let spring = || -> windows::core::Result<_> {
-      let spring = compositor.CreateSpringScalarAnimation()?;
-      spring.SetDampingRatio(LEAN_DAMPING)?;
-      spring.SetPeriod(LEAN_PERIOD.into())?;
-      Ok(spring)
-    };
-
+    let lean = [
+      Spring::bind(compositor, &props, "LeanX", LEAN_SPRING, LEAN_STEP)?,
+      Spring::bind(compositor, &props, "LeanY", LEAN_SPRING, LEAN_STEP)?,
+    ];
     Ok(Self {
       props,
-      lean: [spring()?, spring()?],
-      leaning: Cell::new((0.0, 0.0)),
+      lean: Arc::new(lean),
     })
   }
 
@@ -185,34 +181,84 @@ impl CardProps {
   }
 
   /// Leans the card `about_x` and `about_y` degrees, springing there from
-  /// where it leans now. Skips changes too small to see.
+  /// where it leans now.
   pub fn lean_to(&self, about_x: f32, about_y: f32) -> crate::Result<()> {
-    let (x, y) = self.leaning.get();
-    if (x - about_x).abs() < LEAN_STEP && (y - about_y).abs() < LEAN_STEP {
-      return Ok(());
-    }
-    self.leaning.set((about_x, about_y));
-
-    for (spring, (name, value)) in self
-      .lean
-      .iter()
-      .zip([(h!("LeanX"), about_x), (h!("LeanY"), about_y)])
-    {
-      let target: IReference<f32> =
-        PropertyValue::CreateSingle(value)?.cast()?;
-      spring.SetFinalValue(&target)?;
-      self.props.StartAnimation(name, spring)?;
-    }
-    Ok(())
+    self.lean[0].aim(about_x)?;
+    self.lean[1].aim(about_y)
   }
 
   /// Stands the card straight at once.
   pub fn unlean(&self) -> crate::Result<()> {
-    self.leaning.set((0.0, 0.0));
-    for name in [h!("LeanX"), h!("LeanY")] {
-      self.props.StopAnimation(name)?;
-      self.props.InsertScalar(name, 0.0)?;
+    self.lean.iter().try_for_each(|spring| spring.set(0.0))
+  }
+}
+
+/// How a spring moves: its damping ratio and period.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct SpringFeel {
+  pub damping: f32,
+  pub period: Duration,
+}
+
+/// A scalar property eased to wherever it is aimed by a spring, which
+/// keeps its speed when aimed elsewhere mid-way.
+pub(super) struct Spring {
+  animation: SpringScalarNaturalMotionAnimation,
+  props: CompositionPropertySet,
+  name: HSTRING,
+
+  /// Smallest change worth aiming anew for.
+  step: f32,
+
+  /// Where it was last aimed, as `f32` bits: shared with the composition
+  /// thread, which makes it.
+  aimed: AtomicU32,
+}
+
+impl Spring {
+  /// Adds property `name`, at 0, to `props`, sprung by `feel`. Must run on
+  /// the composition thread.
+  pub fn bind(
+    compositor: &Compositor,
+    props: &CompositionPropertySet,
+    name: &str,
+    feel: SpringFeel,
+    step: f32,
+  ) -> windows::core::Result<Self> {
+    let name = HSTRING::from(name);
+    props.InsertScalar(&name, 0.0)?;
+    let spring = compositor.CreateSpringScalarAnimation()?;
+    spring.SetDampingRatio(feel.damping)?;
+    spring.SetPeriod(feel.period.into())?;
+    Ok(Self {
+      animation: spring,
+      props: props.clone(),
+      name,
+      step,
+      aimed: AtomicU32::new(0.0_f32.to_bits()),
+    })
+  }
+
+  /// Springs it toward `value`, unless that is too near where it is
+  /// aimed already.
+  pub fn aim(&self, value: f32) -> crate::Result<()> {
+    let aimed = f32::from_bits(self.aimed.load(Ordering::Relaxed));
+    if (aimed - value).abs() < self.step {
+      return Ok(());
     }
+    self.aimed.store(value.to_bits(), Ordering::Relaxed);
+    let target: IReference<f32> =
+      PropertyValue::CreateSingle(value)?.cast()?;
+    self.animation.SetFinalValue(&target)?;
+    self.props.StartAnimation(&self.name, &self.animation)?;
+    Ok(())
+  }
+
+  /// Puts it at `value` at once.
+  pub fn set(&self, value: f32) -> crate::Result<()> {
+    self.aimed.store(value.to_bits(), Ordering::Relaxed);
+    self.props.StopAnimation(&self.name)?;
+    self.props.InsertScalar(&self.name, value)?;
     Ok(())
   }
 }

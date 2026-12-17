@@ -18,6 +18,8 @@ mod motion;
 mod picking;
 mod ring;
 mod screen;
+mod search;
+mod search_box;
 pub(crate) mod style;
 mod text;
 mod window_visual;
@@ -41,7 +43,7 @@ use windows::{
         GetMessageW, KillTimer, PostMessageW, PostQuitMessage,
         SetForegroundWindow, SetTimer, TranslateMessage, HWND_MESSAGE,
         MSG, SC_KEYMENU, USER_TIMER_MINIMUM, WA_INACTIVE, WINDOW_EX_STYLE,
-        WINDOW_STYLE, WM_ACTIVATE, WM_APP, WM_CLOSE, WM_DESTROY,
+        WINDOW_STYLE, WM_ACTIVATE, WM_APP, WM_CHAR, WM_CLOSE, WM_DESTROY,
         WM_KEYDOWN, WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_TIMER,
       },
     },
@@ -370,6 +372,12 @@ struct Overview {
 
   /// Where the left button went down: a screen's index and the point.
   press: Option<(usize, (f32, f32))>,
+
+  /// Index of the screen with the keyboard, which shows the search.
+  keyboard: usize,
+
+  /// What is typed, which greys the windows it misses.
+  query: String,
 }
 
 impl Overview {
@@ -387,6 +395,8 @@ impl Overview {
       selection: None,
       is_marked: false,
       press: None,
+      keyboard: 0,
+      query: String::new(),
     }
   }
 
@@ -430,6 +440,7 @@ impl Overview {
       .position(|screen| screen.is_focused)
       .unwrap_or(0);
     self.frame = Some(frame);
+    self.keyboard = focused;
     self.select_focus();
 
     let Some(foreground) = self.screens.get(focused).map(Screen::hwnd)
@@ -502,6 +513,10 @@ impl Overview {
     });
     if is_gone {
       self.select_focus();
+    }
+    // New windows and titles are searched too.
+    if !self.query.is_empty() {
+      self.refresh_search(false);
     }
     if self.is_marked {
       self.mark();
@@ -620,6 +635,7 @@ impl Overview {
     self.is_marked = false;
     self.selection = None;
     self.press = None;
+    self.query.clear();
     if self.frame.take().is_none() {
       return;
     }
@@ -759,6 +775,13 @@ impl Overview {
       // otherwise enter menu mode, swallowing the next key press.
       WM_SYSCOMMAND if (wparam.0 & 0xfff0) == SC_KEYMENU as usize => {}
       // `WM_SYSKEYDOWN` while the `Alt` that opened it is still held.
+      WM_CHAR if is_open => {
+        if let Some(typed) =
+          u32::try_from(wparam.0).ok().and_then(char::from_u32)
+        {
+          self.on_char(typed);
+        }
+      }
       WM_KEYDOWN | WM_SYSKEYDOWN if is_open => {
         #[allow(clippy::cast_possible_truncation)]
         let key = VIRTUAL_KEY(wparam.0 as u16);

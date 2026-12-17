@@ -253,7 +253,13 @@ cards; the cursor selects the card and window under it, and the card leans towar
 or a click goes to what is selected (the window, else the workspace), `Alt` + a digit to that
 workspace, and a click off every card, `Escape` or the `toggle-overview` key closes without a
 pick, as does clicking another window. While it is open, the WM's keybindings act on the
-selection, as in the classic overview: e.g. `alt+shift+q` closes the selected window. Its cards' corners and names take `corner_radius`, `font_family` and the text color from the
+selection, as in the classic overview: e.g. `alt+shift+q` closes the selected window.
+
+Search: typing searches every window's title and app name (each word must match), and the
+workspaces' names. Windows it misses go grey and fade on their cards, which stay where they
+are; the best match is selected, so `Enter` goes to it. A box at the top of the screen shows
+the query and how many windows match. `Backspace` takes a character back, `Ctrl` +
+`Backspace` a word, and the first `Escape` clears the search. Its cards' corners and names take `corner_radius`, `font_family` and the text color from the
 classic settings. Lengths are logical pixels.
 
 - `layout`: `grid` (default).

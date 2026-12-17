@@ -1,7 +1,10 @@
 //! One workspace's card: its wallpaper and windows at full size, clipped
 //! to rounded corners and placed by its pose, with its name under it.
 
-use std::{collections::HashMap, time::Instant};
+use std::{
+  collections::{HashMap, HashSet},
+  time::Instant,
+};
 
 use windows::{
   core::ComInterface,
@@ -294,6 +297,17 @@ impl Card {
         }
       });
     self.window_ring.show(window.as_ref(), look.accent)
+  }
+
+  /// Greys and fades its windows `matches` lacks, or brings every one
+  /// back for `None`.
+  pub fn set_misses(
+    &self,
+    matches: Option<&HashSet<isize>>,
+  ) -> crate::Result<()> {
+    self.windows.iter().try_for_each(|window| {
+      window.set_miss(matches.is_some_and(|m| !m.contains(&window.hwnd())))
+    })
   }
 
   /// The top-most window at `point`, in the card's own pixels.

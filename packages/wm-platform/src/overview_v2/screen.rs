@@ -1,7 +1,7 @@
 //! One monitor's screen: a full-screen, topmost window, its wallpaper
 //! dimmed behind a card per workspace.
 
-use std::{sync::OnceLock, time::Instant};
+use std::{collections::HashSet, sync::OnceLock, time::Instant};
 
 use windows::{
   core::{w, ComInterface},
@@ -28,6 +28,7 @@ use super::{
   layout::{self, Arranged, Pose, Room},
   motion::{size, CardTarget, Motion, Timing, Track},
   screen_proc,
+  search_box::{SearchBox, SearchLook},
 };
 use crate::{
   platform_impl::{
@@ -76,6 +77,7 @@ pub(super) enum Stage {
 pub(super) struct Screen {
   /// Declared before `window`, so they go before the window they are on.
   cards: Vec<Card>,
+  search: SearchBox,
   visuals: Visuals,
 
   window: ScreenWindow,
@@ -101,9 +103,11 @@ impl Screen {
   pub(super) fn new() -> crate::Result<Self> {
     let window = ScreenWindow::create()?;
     let visuals = Visuals::create(window.0)?;
+    let search = SearchBox::create(&visuals.chrome)?;
 
     Ok(Self {
       cards: Vec::new(),
+      search,
       visuals,
       window,
       bounds: Rect::from_xy(0, 0, 0, 0),
@@ -327,6 +331,40 @@ impl Screen {
     Ok(())
   }
 
+  /// Greys and fades the windows `matches` lacks, or brings every one
+  /// back for `None`.
+  pub(super) fn set_misses(
+    &self,
+    matches: Option<&HashSet<isize>>,
+  ) -> crate::Result<()> {
+    self
+      .cards
+      .iter()
+      .try_for_each(|card| card.set_misses(matches))
+  }
+
+  /// Shows `search`, a query and how many windows it matches, at the top,
+  /// or hides it for `None`.
+  pub(super) fn show_search(
+    &mut self,
+    search: Option<(&str, usize)>,
+    style: &OverviewStyle,
+    fonts: &mut Fonts,
+  ) -> crate::Result<()> {
+    let Some(look) = &self.look else {
+      return self.search.hide();
+    };
+    let search_look = SearchLook {
+      width: look.room.size.0,
+      middle: look.room.area[1] / 2.0,
+      text_size: look.label_size,
+      fill: style.surface,
+      text: style.text,
+      subtext: style.subtext,
+    };
+    self.search.show(search, &search_look, fonts)
+  }
+
   /// Stands every card straight at once, e.g. before a zoom.
   pub(super) fn unlean(&self) -> crate::Result<()> {
     self.cards.iter().try_for_each(Card::unlean)
@@ -445,6 +483,9 @@ impl Screen {
       ShowWindow(self.window.0, SW_HIDE);
     }
     self.cards.clear();
+    if let Err(err) = self.search.hide() {
+      tracing::debug!("Failed to hide the search box: {err}");
+    }
     self.look = None;
     self.displayed = None;
   }
@@ -481,7 +522,7 @@ fn card_look(screen: &OverviewScreen, style: &OverviewStyle) -> CardLook {
 }
 
 /// The screen's visual tree: the wallpaper and its shade, then the cards,
-/// then their names.
+/// then their names, then the search box.
 struct Visuals {
   /// Binds the tree to the window. Kept alive but never touched again:
   /// dropping it would unbind composition from the window.
@@ -490,6 +531,7 @@ struct Visuals {
   shade: SpriteVisual,
   cards: ContainerVisual,
   labels: ContainerVisual,
+  chrome: ContainerVisual,
 
   /// The working area's part of the wallpaper, which each card shows.
   card_wallpaper: CompositionSurfaceBrush,
@@ -525,12 +567,15 @@ impl Visuals {
       cards.SetRelativeSizeAdjustment(FILL_PARENT)?;
       let labels = compositor.CreateContainerVisual()?;
       labels.SetRelativeSizeAdjustment(FILL_PARENT)?;
+      let chrome = compositor.CreateContainerVisual()?;
+      chrome.SetRelativeSizeAdjustment(FILL_PARENT)?;
 
       let children = root.Children()?;
       children.InsertAtTop(&wallpaper)?;
       children.InsertAtTop(&shade)?;
       children.InsertAtTop(&cards)?;
       children.InsertAtTop(&labels)?;
+      children.InsertAtTop(&chrome)?;
       target.SetRoot(&root)?;
 
       Ok(Self {
@@ -539,6 +584,7 @@ impl Visuals {
         shade,
         cards,
         labels,
+        chrome,
         card_wallpaper: compositor.CreateSurfaceBrush()?,
         wallpaper_of: None,
       })

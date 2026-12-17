@@ -5,18 +5,39 @@
 use std::rc::Rc;
 
 use windows::{
-  core::h,
-  Foundation::Numerics::Vector3,
+  core::{h, HSTRING},
+  Foundation::Numerics::{Vector2, Vector3},
   Win32::Foundation::{HWND, RECT},
   UI::Composition::{ContainerVisual, SpriteVisual},
 };
 
-use super::{captures::Feed, motion::size};
+use super::{
+  captures::Feed,
+  motion::{size, Spring, SpringFeel},
+};
 use crate::{
   dwm_thumbnail::{clip_rects, Look, Thumbnail},
   overview::thumbnails::visible_frame,
-  platform_impl::composition::with_composition_thread,
-  Rect,
+  platform_impl::composition::{to_ui_color, with_composition_thread},
+  Color, Rect,
+};
+
+/// How opaque a search's miss stays.
+const MISS_OPACITY: f32 = 0.35;
+
+/// The grey laid over a miss, and how opaque.
+const VEIL: Color = Color {
+  r: 128,
+  g: 128,
+  b: 128,
+  a: 255,
+};
+const VEIL_OPACITY: f32 = 0.55;
+
+/// How a miss fades: without overshoot, in about a sixth of a second.
+const MISS_SPRING: SpringFeel = SpringFeel {
+  damping: 1.0,
+  period: std::time::Duration::from_millis(30),
 };
 
 /// A window's visual on a card's content.
@@ -33,6 +54,9 @@ pub(super) struct WindowVisual {
 
   /// Shows the window until its capture's first frame lands.
   thumbnail: Option<Thumbnail>,
+
+  /// From 0 to 1 as a search misses it, greying and fading it.
+  miss: Spring,
 }
 
 impl WindowVisual {
@@ -46,19 +70,37 @@ impl WindowVisual {
     thumbnail_on: Option<HWND>,
   ) -> crate::Result<Self> {
     let (brush, ready) = (feed.brush().clone(), feed.ready().clone());
-    let sprite = with_composition_thread(move |compositor, _| {
+    let (sprite, miss) = with_composition_thread(move |compositor, _| {
       let sprite = compositor.CreateSpriteVisual()?;
       sprite.SetBrush(&brush)?;
       let props = sprite.Properties()?;
       props.InsertScalar(h!("Alpha"), 1.0)?;
+      let miss =
+        Spring::bind(&compositor, &props, "Miss", MISS_SPRING, 0.01)?;
 
       let fade = compositor.CreateExpressionAnimationWithExpression(
-        h!("f.Ready * s.Alpha"),
+        &HSTRING::from(format!(
+          "f.Ready * s.Alpha * (1 - s.Miss * {})",
+          1.0 - MISS_OPACITY
+        )),
       )?;
       fade.SetReferenceParameter(h!("f"), &ready)?;
       fade.SetReferenceParameter(h!("s"), &props)?;
       sprite.StartAnimation(h!("Opacity"), &fade)?;
-      Ok(sprite)
+
+      // Grey laid over a miss, washing its colors out.
+      let veil = compositor.CreateSpriteVisual()?;
+      veil.SetRelativeSizeAdjustment(Vector2 { X: 1.0, Y: 1.0 })?;
+      veil.SetBrush(
+        &compositor.CreateColorBrushWithColor(to_ui_color(VEIL))?,
+      )?;
+      let wash = compositor.CreateExpressionAnimationWithExpression(
+        &HSTRING::from(format!("s.Miss * {VEIL_OPACITY}")),
+      )?;
+      wash.SetReferenceParameter(h!("s"), &props)?;
+      veil.StartAnimation(h!("Opacity"), &wash)?;
+      sprite.Children()?.InsertAtTop(&veil)?;
+      Ok((sprite, miss))
     })?;
 
     // Hidden until placed.
@@ -75,11 +117,17 @@ impl WindowVisual {
       rect: Rect::from_xy(0, 0, 0, 0),
       alpha: 1.0,
       thumbnail,
+      miss,
     })
   }
 
   pub fn hwnd(&self) -> isize {
     self.hwnd
+  }
+
+  /// Greys and fades it out as a search's miss, or brings it back.
+  pub fn set_miss(&self, is_miss: bool) -> crate::Result<()> {
+    self.miss.aim(if is_miss { 1.0 } else { 0.0 })
   }
 
   /// Where it is, in its card's content's pixels.
