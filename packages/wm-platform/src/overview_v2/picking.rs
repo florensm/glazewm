@@ -122,6 +122,9 @@ impl Overview {
         tracing::warn!("Failed to turn a card to the front: {err}");
       }
     }
+    if animate {
+      self.settle_after_motion();
+    }
   }
 
   /// Rings the selection on its screen, and nothing on the others.

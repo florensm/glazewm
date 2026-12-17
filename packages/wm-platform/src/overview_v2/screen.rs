@@ -66,6 +66,13 @@ const RING_WIDTH: f32 = 3.0;
 /// rounds windows.
 const WINDOW_RADIUS: f32 = 8.0;
 
+/// How much sharper than its scale a bent card's face is drawn: the
+/// layouts bring some cards nearer, which shows them larger.
+const DETAIL_MARGIN: f32 = 1.15;
+
+/// Opacity below which a card is out of sight.
+const UNSEEN: f32 = 0.01;
+
 /// Sizes a visual to its parent.
 const FILL_PARENT: Vector2 = Vector2 { X: 1.0, Y: 1.0 };
 
@@ -222,9 +229,35 @@ impl Screen {
           || self.cards[index].track.pose(now),
           |start| start.pose,
         );
-      self.cards[index].track = Track::new(start, target.pose, timing);
+      let card = &mut self.cards[index];
+      card.track = Track::new(start, target.pose, timing);
+      // Sharp enough for the larger end of the motion, and drawn while
+      // seen at either end; `settle` trims both once it is over.
+      if let Some(room) = self.look.as_ref().map(|look| look.room) {
+        card.set_detail(
+          start.scale.max(target.pose.scale) * DETAIL_MARGIN,
+          &room,
+        )?;
+      }
+      card.set_shown(
+        start.opacity > UNSEEN || target.pose.opacity > UNSEEN,
+      )?;
     }
     self.motion(from, to)?.run(timing)
+  }
+
+  /// Once its motions end, draws bent cards only as sharp as they rest,
+  /// and those out of sight not at all.
+  pub(super) fn settle(&mut self) -> crate::Result<()> {
+    let Some(room) = self.look.as_ref().map(|look| look.room) else {
+      return Ok(());
+    };
+    for card in &mut self.cards {
+      let rest = card.track.end();
+      card.set_detail(rest.scale * DETAIL_MARGIN, &room)?;
+      card.set_shown(rest.opacity > UNSEEN)?;
+    }
+    Ok(())
   }
 
   /// Brings card `index` to the front, in layouts with one, turning the

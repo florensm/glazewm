@@ -13,7 +13,7 @@ use std::{
 
 use windows::{
   core::ComInterface,
-  Foundation::Numerics::Vector3,
+  Foundation::Numerics::{Matrix3x2, Vector3},
   Win32::Foundation::{HWND, RECT},
   UI::Composition::{
     CompositionRoundedRectangleGeometry, CompositionStretch,
@@ -79,6 +79,13 @@ pub(super) struct Card {
 
   /// What the card shows, flat, in its own pixels.
   face: ContainerVisual,
+
+  /// The face's clipped content, scaled by `detail` while bent.
+  body: ContainerVisual,
+
+  /// The scale a bent card's face is drawn at before it is cut into
+  /// strips: about its size on screen, so it costs no more than it shows.
+  detail: f32,
   clip: CompositionRoundedRectangleGeometry,
 
   /// Set up the first time the card bends.
@@ -165,6 +172,8 @@ impl Card {
       name: String::new(),
       group,
       face,
+      body,
+      detail: 1.0,
       clip,
       strips: None,
       wallpaper,
@@ -253,11 +262,18 @@ impl Card {
       return Ok(());
     };
     if is_bent {
-      strips.size(room)?;
+      strips.size(room, self.detail)?;
     }
     if is_bent == strips.is_shown {
       return Ok(());
     }
+    // Flat, the face shows itself, at full size.
+    let scale = if is_bent { self.detail } else { 1.0 };
+    self.body.SetScale(Vector3 {
+      X: scale,
+      Y: scale,
+      Z: 1.0,
+    })?;
 
     let children = self.group.Children()?;
     if is_bent {
@@ -270,6 +286,37 @@ impl Card {
     if let Some(strips) = &mut self.strips {
       strips.is_shown = is_bent;
     }
+    Ok(())
+  }
+
+  /// Draws a bent card's face at `detail` times its size, from 0.05 to 1,
+  /// in steps so small changes of scale don't redraw it.
+  pub fn set_detail(
+    &mut self,
+    detail: f32,
+    room: &Room,
+  ) -> crate::Result<()> {
+    let detail = ((detail.clamp(0.05, 1.0) * 20.0).ceil() / 20.0).min(1.0);
+    if (detail - self.detail).abs() < f32::EPSILON {
+      return Ok(());
+    }
+    self.detail = detail;
+    let Some(strips) = self.strips.as_ref().filter(|s| s.is_shown) else {
+      return Ok(());
+    };
+    self.body.SetScale(Vector3 {
+      X: detail,
+      Y: detail,
+      Z: 1.0,
+    })?;
+    strips.size(room, detail)
+  }
+
+  /// Draws it and its name, or leaves both out of drawing altogether
+  /// while out of sight.
+  pub fn set_shown(&self, is_shown: bool) -> crate::Result<()> {
+    self.group.SetIsVisible(is_shown)?;
+    self.label.SetIsVisible(is_shown)?;
     Ok(())
   }
 
@@ -578,16 +625,26 @@ impl Strips {
   }
 
   /// Sizes each strip to its part of a card in `room`, a pixel wider than
-  /// its share, so turned neighbours leave no seam.
-  fn size(&self, room: &Room) -> crate::Result<()> {
+  /// its share, so turned neighbours leave no seam, its face drawn at
+  /// `detail` times its size and scaled back up.
+  fn size(&self, room: &Room, detail: f32) -> crate::Result<()> {
     let (width, height) = room.card;
     let strip = strip_width(room);
-    self.surface.SetSourceSize(size(width, height))?;
+    self
+      .surface
+      .SetSourceSize(size(width * detail, height * detail))?;
     for (index, (sprite, brush)) in self.sprites.iter().enumerate() {
       #[allow(clippy::cast_precision_loss)]
       let left = index as f32 * strip;
       sprite.SetSize(size((strip + 1.0).min(width - left), height))?;
-      brush.SetOffset(size(-left, 0.0))?;
+      brush.SetTransformMatrix(Matrix3x2 {
+        M11: 1.0 / detail,
+        M12: 0.0,
+        M21: 0.0,
+        M22: 1.0 / detail,
+        M31: -left,
+        M32: 0.0,
+      })?;
     }
     Ok(())
   }

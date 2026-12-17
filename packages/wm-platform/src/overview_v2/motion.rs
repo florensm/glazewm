@@ -520,6 +520,11 @@ impl Track {
     }
   }
 
+  /// Where it ends.
+  pub fn end(&self) -> Pose {
+    self.to
+  }
+
   /// The pose at `now`.
   pub fn pose(&self, now: Instant) -> Pose {
     let duration = self.timing.duration.as_secs_f32();

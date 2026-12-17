@@ -110,6 +110,10 @@ const LINGER: Duration = Duration::from_secs(3);
 /// zoom ends.
 const MARK_TIMER: usize = 5;
 
+/// Timer on the control window that trims what the screens draw once
+/// their cards' motions end.
+const SETTLE_TIMER: usize = 6;
+
 /// How long the overview waits for the WM to hide it after its last
 /// action.
 const DONE_TIMEOUT: Duration = Duration::from_secs(2);
@@ -592,6 +596,23 @@ impl Overview {
         tracing::warn!("Failed to move an overview v2 screen: {err}");
       }
     }
+    self.settle_after_motion();
+  }
+
+  /// Trims what the screens draw once the motion just started ends, or
+  /// at once for one taking no time.
+  fn settle_after_motion(&mut self) {
+    if !self.after_zoom(SETTLE_TIMER) {
+      self.settle();
+    }
+  }
+
+  fn settle(&mut self) {
+    for screen in &mut self.screens {
+      if let Err(err) = screen.settle() {
+        tracing::debug!("Failed to settle an overview v2 screen: {err}");
+      }
+    }
   }
 
   /// Moves the DWM thumbnails standing in for captures with their cards.
@@ -646,6 +667,7 @@ impl Overview {
       let _ = KillTimer(self.control, DONE_TIMER);
       let _ = KillTimer(self.control, THUMBNAIL_TIMER);
       let _ = KillTimer(self.control, MARK_TIMER);
+      let _ = KillTimer(self.control, SETTLE_TIMER);
     }
     self.is_closing = false;
     self.is_marked = false;
@@ -761,6 +783,15 @@ impl Overview {
         if is_open {
           self.is_marked = true;
           self.mark();
+        }
+      }
+      WM_TIMER if wparam.0 == SETTLE_TIMER => {
+        // SAFETY: The timer is on the thread's own control window.
+        unsafe {
+          let _ = KillTimer(self.control, SETTLE_TIMER);
+        }
+        if self.frame.is_some() {
+          self.settle();
         }
       }
       WM_TIMER if wparam.0 == THUMBNAIL_TIMER => {
