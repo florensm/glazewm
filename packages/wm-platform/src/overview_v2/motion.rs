@@ -163,6 +163,13 @@ impl CardProps {
     props
       .InsertMatrix4x4(h!("View"), to_matrix4x4(&super::math::IDENTITY))?;
 
+    // Expressions check that every property they read exists, so the
+    // springs' properties go in first.
+    let lean = [
+      Spring::bind(compositor, &props, "LeanX", LEAN_SPRING, LEAN_STEP)?,
+      Spring::bind(compositor, &props, "LeanY", LEAN_SPRING, LEAN_STEP)?,
+    ];
+
     let bind = |target: &CompositionObject,
                 property: &HSTRING,
                 expression: &str| {
@@ -183,11 +190,6 @@ impl CardProps {
       h!("TransformMatrix"),
       &format!("{LABEL_PLACE} * {CARD_POSE}"),
     )?;
-
-    let lean = [
-      Spring::bind(compositor, &props, "LeanX", LEAN_SPRING, LEAN_STEP)?,
-      Spring::bind(compositor, &props, "LeanY", LEAN_SPRING, LEAN_STEP)?,
-    ];
     Ok(Self {
       props,
       lean: Arc::new(lean),
