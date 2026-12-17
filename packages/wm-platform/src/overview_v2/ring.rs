@@ -4,15 +4,12 @@ use windows::{
   Foundation::Numerics::Vector2,
   UI::Composition::{
     CompositionColorBrush, CompositionRoundedRectangleGeometry,
-    CompositionSpriteShape, ContainerVisual, ShapeVisual,
+    CompositionSpriteShape, Compositor, ContainerVisual, ShapeVisual,
   },
 };
 
 use super::{layout::Area, motion::size};
-use crate::{
-  platform_impl::composition::{to_ui_color, with_composition_thread},
-  Color,
-};
+use crate::{platform_impl::composition::to_ui_color, Color};
 
 /// Where a ring goes, in its parent's pixels: inside `rect` (x, y, width,
 /// height), `thickness` wide, its outer corners rounded by `radius`.
@@ -32,19 +29,19 @@ pub(super) struct Ring {
 }
 
 impl Ring {
-  /// A hidden ring on top of `parent`'s visuals.
-  pub fn create(parent: &ContainerVisual) -> crate::Result<Self> {
-    let (visual, shape, geometry, brush) =
-      with_composition_thread(move |compositor, _| {
-        let geometry = compositor.CreateRoundedRectangleGeometry()?;
-        let brush = compositor.CreateColorBrush()?;
-        let shape = compositor.CreateSpriteShapeWithGeometry(&geometry)?;
-        shape.SetStrokeBrush(&brush)?;
-        let visual = compositor.CreateShapeVisual()?;
-        visual.Shapes()?.Append(&shape)?;
-        visual.SetIsVisible(false)?;
-        Ok((visual, shape, geometry, brush))
-      })?;
+  /// A hidden ring on top of `parent`'s visuals. Must run on the
+  /// composition thread.
+  pub fn create(
+    compositor: &Compositor,
+    parent: &ContainerVisual,
+  ) -> windows::core::Result<Self> {
+    let geometry = compositor.CreateRoundedRectangleGeometry()?;
+    let brush = compositor.CreateColorBrush()?;
+    let shape = compositor.CreateSpriteShapeWithGeometry(&geometry)?;
+    shape.SetStrokeBrush(&brush)?;
+    let visual = compositor.CreateShapeVisual()?;
+    visual.Shapes()?.Append(&shape)?;
+    visual.SetIsVisible(false)?;
     parent.Children()?.InsertAtTop(&visual)?;
 
     Ok(Self {

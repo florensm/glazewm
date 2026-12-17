@@ -113,9 +113,10 @@ const READY_FADE: Duration = Duration::from_millis(150);
 /// left out. Stops on drop.
 pub(crate) struct WindowCapture {
   surface: CompositionDrawingSurface,
-  pool: Direct3D11CaptureFramePool,
-  session: GraphicsCaptureSession,
-  frame_arrived: EventRegistrationToken,
+  /// Set on the capture thread once the capture runs.
+  running: Arc<Mutex<Option<Running>>>,
+  /// Set if a capture started without waiting turned out to fail.
+  has_failed: Arc<AtomicBool>,
   /// Set once a frame drawn into `surface` has been committed.
   has_frame: Arc<AtomicBool>,
   /// The surface's size in pixels, packed by [`pack_size`]: the window's
@@ -126,6 +127,13 @@ pub(crate) struct WindowCapture {
   ready: CompositionPropertySet,
 }
 
+/// A running capture's objects, closed on the capture thread.
+struct Running {
+  pool: Direct3D11CaptureFramePool,
+  session: GraphicsCaptureSession,
+  frame_arrived: EventRegistrationToken,
+}
+
 impl WindowCapture {
   /// Starts capturing `source`, its alpha taken as `alpha` says. Fails
   /// for a window that can't be captured, e.g. a minimized one.
@@ -133,9 +141,53 @@ impl WindowCapture {
     source: HWND,
     alpha: CaptureAlpha,
   ) -> crate::Result<Self> {
+    let (capture, dxgi, drawing) = Self::prepare(alpha)?;
     let source = source.0;
+    let running = run_on_capture_thread(move || {
+      Self::start_capture(HWND(source), &dxgi, drawing)
+    })?;
+    *lock(&capture.running) = Some(running);
+    Ok(capture)
+  }
 
-    // Sized by its first frame.
+  /// Starts capturing `source` like `start`, without waiting for the
+  /// capture classes, which can take tens of milliseconds a window (more
+  /// for a window whose app hangs). Its surface stays empty until the
+  /// capture runs; if it fails, `has_failed` turns true and `on_failed`
+  /// runs, on the capture thread.
+  pub(crate) fn start_detached(
+    source: HWND,
+    alpha: CaptureAlpha,
+    on_failed: impl FnOnce() + Send + 'static,
+  ) -> crate::Result<Self> {
+    let (capture, dxgi, drawing) = Self::prepare(alpha)?;
+    let source = source.0;
+    let (running, has_failed) =
+      (capture.running.clone(), capture.has_failed.clone());
+    // A drop's stop is queued after this, so it finds the capture.
+    let is_queued = post_to_capture_thread(move || {
+      match Self::start_capture(HWND(source), &dxgi, drawing) {
+        Ok(started) => *lock(&running) = Some(started),
+        Err(err) => {
+          tracing::debug!("Can't capture window {source:#x}: {err}");
+          has_failed.store(true, Ordering::Release);
+          on_failed();
+        }
+      }
+    });
+    if !is_queued {
+      return Err(crate::Error::Platform(
+        "Capture thread unavailable.".to_string(),
+      ));
+    }
+    Ok(capture)
+  }
+
+  /// Its surface, sized by its first frame, and what drawing frames into
+  /// it needs.
+  fn prepare(
+    alpha: CaptureAlpha,
+  ) -> crate::Result<(Self, IDXGIDevice, Drawing)> {
     let (compositor, surface, ready, dxgi) =
       with_composition_thread(move |compositor, _| {
         with_graphics_device(&compositor, |device| {
@@ -158,29 +210,22 @@ impl WindowCapture {
       size: Arc::new(AtomicU64::new(0)),
       ready: ready.clone(),
     };
-    let (has_frame, size) = (shown.has_frame.clone(), shown.size.clone());
+    let capture = Self {
+      surface: surface.clone(),
+      running: Arc::new(Mutex::new(None)),
+      has_failed: Arc::new(AtomicBool::new(false)),
+      has_frame: shown.has_frame.clone(),
+      size: shown.size.clone(),
+      ready,
+    };
     let drawing = Drawing {
       compositor,
-      surface: surface.clone(),
+      surface,
       alpha,
       shown,
       is_marked: Arc::new(AtomicBool::new(false)),
     };
-
-    let (pool, session, frame_arrived) =
-      run_on_capture_thread(move || {
-        Self::start_capture(HWND(source), &dxgi, drawing)
-      })?;
-
-    Ok(Self {
-      surface,
-      pool,
-      session,
-      frame_arrived,
-      has_frame,
-      size,
-      ready,
-    })
+    Ok((capture, dxgi, drawing))
   }
 
   /// Makes and starts the capture, on the capture thread.
@@ -188,11 +233,7 @@ impl WindowCapture {
     source: HWND,
     dxgi: &IDXGIDevice,
     drawing: Drawing,
-  ) -> windows::core::Result<(
-    Direct3D11CaptureFramePool,
-    GraphicsCaptureSession,
-    EventRegistrationToken,
-  )> {
+  ) -> windows::core::Result<Running> {
     let interop =
       factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?;
     // SAFETY: `source` is a window handle; a stale one fails the call.
@@ -217,11 +258,20 @@ impl WindowCapture {
     let frame_arrived =
       pool.FrameArrived(&frame_handler(dxgi.clone(), size, drawing))?;
     session.StartCapture()?;
-    Ok((pool, session, frame_arrived))
+    Ok(Running {
+      pool,
+      session,
+      frame_arrived,
+    })
   }
 
   pub(crate) fn surface(&self) -> &CompositionDrawingSurface {
     &self.surface
+  }
+
+  /// Whether a capture started by `start_detached` failed.
+  pub(crate) fn has_failed(&self) -> bool {
+    self.has_failed.load(Ordering::Acquire)
   }
 
   /// Whether a frame of the window shows on the surface.
@@ -271,16 +321,29 @@ impl Drop for WindowCapture {
   /// Stops the capture on the capture thread, so the composition thread
   /// never waits on the capture classes.
   fn drop(&mut self) {
-    let pool = self.pool.clone();
-    let session = self.session.clone();
-    let frame_arrived = self.frame_arrived;
-
-    post_to_capture_thread(move || {
-      let _ = pool.RemoveFrameArrived(frame_arrived);
-      let _ = session.Close();
-      let _ = pool.Close();
+    let running = self.running.clone();
+    let is_queued = post_to_capture_thread(move || {
+      if let Some(running) = lock(&running).take() {
+        let _ = running.pool.RemoveFrameArrived(running.frame_arrived);
+        let _ = running.session.Close();
+        let _ = running.pool.Close();
+      }
     });
+    if !is_queued {
+      tracing::warn!(
+        "Capture thread unavailable; a capture is left running."
+      );
+    }
   }
+}
+
+/// Locks `running`, a poisoned lock still holding the capture.
+fn lock(
+  running: &Mutex<Option<Running>>,
+) -> std::sync::MutexGuard<'_, Option<Running>> {
+  running
+    .lock()
+    .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// What drawing a capture's frames needs, on the composition thread.
@@ -444,14 +507,10 @@ where
   Ok(rx.recv_timeout(CAPTURE_THREAD_WAIT)??)
 }
 
-/// Queues `f` on the capture thread without waiting for it.
-fn post_to_capture_thread(f: impl FnOnce() + Send + 'static) {
-  let sent = capture_thread().map(|sender| sender.send(Box::new(f)));
-  if !matches!(sent, Some(Ok(()))) {
-    tracing::warn!(
-      "Capture thread unavailable; a capture is left running."
-    );
-  }
+/// Queues `f` on the capture thread without waiting for it. Jobs run in
+/// the order queued. Returns whether it was queued.
+fn post_to_capture_thread(f: impl FnOnce() + Send + 'static) -> bool {
+  capture_thread().is_some_and(|sender| sender.send(Box::new(f)).is_ok())
 }
 
 /// Longest a capture's start is waited for.

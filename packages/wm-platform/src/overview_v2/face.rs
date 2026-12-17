@@ -11,7 +11,7 @@ use windows::{
   Foundation::Numerics::Vector3,
   UI::Composition::{
     CompositionRoundedRectangleGeometry, CompositionSurfaceBrush,
-    ContainerVisual, SpriteVisual,
+    Compositor, ContainerVisual, SpriteVisual,
   },
 };
 
@@ -20,12 +20,7 @@ use super::{
   motion::{size, CardProps},
   ring::{Ring, RingPlace},
 };
-use crate::{
-  platform_impl::{
-    composition::with_composition_thread, turned_visual::to_matrix4x4,
-  },
-  Color,
-};
+use crate::{platform_impl::turned_visual::to_matrix4x4, Color};
 
 pub(super) struct Face {
   /// Clipped to the card's rounded corners.
@@ -45,36 +40,32 @@ pub(super) struct Face {
 
 impl Face {
   /// A face showing `wallpaper`, its corners rounded as `props` has them,
-  /// added on top of `parent`.
+  /// added on top of `parent`. Must run on the composition thread.
   pub fn create(
+    compositor: &Compositor,
     parent: &ContainerVisual,
     wallpaper: &CompositionSurfaceBrush,
     props: &CardProps,
-  ) -> crate::Result<Self> {
-    let (brush, props) = (wallpaper.clone(), props.clone());
-    let (root, clip, wallpaper, content, plus) =
-      with_composition_thread(move |compositor, _| {
-        let root = compositor.CreateContainerVisual()?;
-        let clip = compositor.CreateRoundedRectangleGeometry()?;
-        root
-          .SetClip(&compositor.CreateGeometricClipWithGeometry(&clip)?)?;
-        props.bind_corner(&compositor, &clip.cast()?)?;
+  ) -> windows::core::Result<Self> {
+    let root = compositor.CreateContainerVisual()?;
+    let clip = compositor.CreateRoundedRectangleGeometry()?;
+    root.SetClip(&compositor.CreateGeometricClipWithGeometry(&clip)?)?;
+    props.bind_corner(compositor, &clip.cast()?)?;
 
-        let wallpaper = compositor.CreateSpriteVisual()?;
-        wallpaper.SetBrush(&brush)?;
-        let content = compositor.CreateContainerVisual()?;
-        let plus = compositor.CreateSpriteVisual()?;
-        plus.SetIsVisible(false)?;
-        let children = root.Children()?;
-        children.InsertAtTop(&wallpaper)?;
-        children.InsertAtTop(&content)?;
-        children.InsertAtTop(&plus)?;
-        Ok((root, clip, wallpaper, content, plus))
-      })?;
+    let wallpaper_sprite = compositor.CreateSpriteVisual()?;
+    wallpaper_sprite.SetBrush(wallpaper)?;
+    let content = compositor.CreateContainerVisual()?;
+    let plus = compositor.CreateSpriteVisual()?;
+    plus.SetIsVisible(false)?;
+    let children = root.Children()?;
+    children.InsertAtTop(&wallpaper_sprite)?;
+    children.InsertAtTop(&content)?;
+    children.InsertAtTop(&plus)?;
 
     parent.Children()?.InsertAtTop(&root)?;
-    let ring = Ring::create(&root)?;
-    let window_ring = Ring::create(&content)?;
+    let ring = Ring::create(compositor, &root)?;
+    let window_ring = Ring::create(compositor, &content)?;
+    let wallpaper = wallpaper_sprite;
     Ok(Self {
       root,
       clip,

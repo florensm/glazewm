@@ -88,6 +88,10 @@ const WM_OVERVIEW_INPUT: u32 = WM_APP + 5;
 /// by zooming into what the frame displays.
 const WM_HIDE_OVERVIEW_ON: u32 = WM_APP + 6;
 
+/// Posted from the capture thread when a window's capture fails once
+/// started.
+const WM_CAPTURE_FAILED: u32 = WM_APP + 7;
+
 /// Timer on the control window that ends the zoom into the desktop.
 const CLOSE_TIMER: usize = 1;
 
@@ -405,7 +409,7 @@ impl Overview {
       is_done: false,
       is_closing: false,
       screens: Vec::new(),
-      feeds: Feeds::default(),
+      feeds: Feeds::new(control, WM_CAPTURE_FAILED),
       fonts: None,
       selection: None,
       is_marked: false,
@@ -759,6 +763,12 @@ impl Overview {
         self.update(*frame);
       }
       WM_TOGGLE_OVERVIEW if is_open => self.on_intent(Intent::Cancel),
+      // Shown again without the windows that can't be captured.
+      WM_CAPTURE_FAILED if is_open && self.feeds.has_failed() => {
+        if let Some(frame) = self.frame.clone() {
+          self.update(frame);
+        }
+      }
       WM_OVERVIEW_INPUT => {
         // SAFETY: Posted by `NativeOverviewV2::input` with an owned
         // input.

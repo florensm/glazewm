@@ -117,18 +117,19 @@ impl Card {
     labels: &ContainerVisual,
     wallpaper: &CompositionSurfaceBrush,
   ) -> crate::Result<Self> {
-    let (group, label, props) =
+    let brush = wallpaper.clone();
+    let (group, label, props, face) =
       with_composition_thread(move |compositor, _| {
         let group = compositor.CreateContainerVisual()?;
         let label = compositor.CreateSpriteVisual()?;
         let props =
           CardProps::bind(&compositor, &group.cast()?, &label.cast()?)?;
-        Ok((group, label, props))
+        let face = Face::create(&compositor, &group, &brush, &props)?;
+        Ok((group, label, props, face))
       })?;
 
     cards.Children()?.InsertAtTop(&group)?;
     labels.Children()?.InsertAtTop(&label)?;
-    let face = Face::create(&group, wallpaper, &props)?;
 
     Ok(Self {
       name: String::new(),
@@ -215,9 +216,21 @@ impl Card {
     }
     self.faces.clear();
     self.group.Children()?.RemoveAll()?;
-    self.strips = if is_bent {
-      let props = self.props.clone();
+    let (group, wallpaper, props) = (
+      self.group.clone(),
+      self.wallpaper.clone(),
+      self.props.clone(),
+    );
+    // Made in one go: one wait on the composition thread, not one per
+    // visual.
+    (self.strips, self.faces) =
       with_composition_thread(move |compositor, _| {
+        if !is_bent {
+          let face =
+            Face::create(&compositor, &group, &wallpaper, &props)?;
+          return Ok((Vec::new(), vec![face]));
+        }
+        let children = group.Children()?;
         (0..STRIPS)
           .map(|index| {
             let strip = compositor.CreateContainerVisual()?;
@@ -225,31 +238,14 @@ impl Card {
             #[allow(clippy::cast_precision_loss)]
             let k = (index as f32 + 0.5) / STRIPS as f32 - 0.5;
             props.bind_strip(&compositor, &strip.cast()?, k)?;
-            Ok(strip)
+            children.InsertAtTop(&strip)?;
+            let face =
+              Face::create(&compositor, &strip, &wallpaper, &props)?;
+            Ok((strip, face))
           })
-          .collect::<windows::core::Result<Vec<_>>>()
-      })?
-    } else {
-      Vec::new()
-    };
+          .collect::<windows::core::Result<(Vec<_>, Vec<_>)>>()
+      })?;
 
-    let children = self.group.Children()?;
-    if self.strips.is_empty() {
-      self.faces.push(Face::create(
-        &self.group,
-        &self.wallpaper,
-        &self.props,
-      )?);
-    } else {
-      for strip in &self.strips {
-        children.InsertAtTop(strip)?;
-        self.faces.push(Face::create(
-          strip,
-          &self.wallpaper,
-          &self.props,
-        )?);
-      }
-    }
     let contents = self
       .faces
       .iter()

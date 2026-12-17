@@ -8,7 +8,10 @@ use std::{
 };
 
 use windows::{
-  Win32::Foundation::HWND,
+  Win32::{
+    Foundation::{HWND, LPARAM, WPARAM},
+    UI::WindowsAndMessaging::PostMessageW,
+  },
   UI::Composition::{
     CompositionPropertySet, CompositionStretch, CompositionSurfaceBrush,
   },
@@ -26,8 +29,21 @@ pub(super) struct Feed {
 }
 
 impl Feed {
-  fn start(hwnd: isize) -> crate::Result<Self> {
-    let capture = WindowCapture::start(HWND(hwnd), CaptureAlpha::Opaque)?;
+  /// Starts capturing window `hwnd`, posting `failed` to `notify` if that
+  /// turns out to fail.
+  fn start(hwnd: isize, notify: HWND, failed: u32) -> crate::Result<Self> {
+    let notify = notify.0;
+    let capture = WindowCapture::start_detached(
+      HWND(hwnd),
+      CaptureAlpha::Opaque,
+      move || {
+        // SAFETY: Posting to a window has no memory-safety requirements;
+        // a destroyed one fails the call.
+        let _ = unsafe {
+          PostMessageW(HWND(notify), failed, WPARAM(0), LPARAM(0))
+        };
+      },
+    )?;
     let surface = capture.surface().clone();
     let brush = with_composition_thread(move |compositor, _| {
       let brush = compositor.CreateSurfaceBrushWithSurface(&surface)?;
@@ -60,27 +76,45 @@ impl Feed {
 }
 
 /// The captures in use, by window handle.
-#[derive(Default)]
 pub(super) struct Feeds {
   live: HashMap<isize, Rc<Feed>>,
 
   /// Windows that could not be captured since the last open, e.g.
   /// minimized ones, so they aren't tried again on every frame.
   failed: HashSet<isize>,
+
+  /// Told by message `failed_message` of a capture that failed.
+  notify: HWND,
+  failed_message: u32,
 }
 
 impl Feeds {
+  /// Captures telling `notify` by message `failed_message` of one that
+  /// failed once started, to show its window no more.
+  pub fn new(notify: HWND, failed_message: u32) -> Self {
+    Self {
+      live: HashMap::new(),
+      failed: HashSet::new(),
+      notify,
+      failed_message,
+    }
+  }
+
   /// The capture of window `hwnd`, started on first use. `None` for a
   /// window that can't be captured.
   pub fn get(&mut self, hwnd: isize) -> Option<Rc<Feed>> {
     if let Some(feed) = self.live.get(&hwnd) {
-      return Some(feed.clone());
+      if !feed.capture.has_failed() {
+        return Some(feed.clone());
+      }
+      self.live.remove(&hwnd);
+      self.failed.insert(hwnd);
     }
     if self.failed.contains(&hwnd) {
       return None;
     }
 
-    match Feed::start(hwnd) {
+    match Feed::start(hwnd, self.notify, self.failed_message) {
       Ok(feed) => {
         let feed = Rc::new(feed);
         self.live.insert(hwnd, feed.clone());
@@ -92,6 +126,12 @@ impl Feeds {
         None
       }
     }
+  }
+
+  /// Whether a capture in use failed since it started, so the windows
+  /// showing it must go.
+  pub fn has_failed(&self) -> bool {
+    self.live.values().any(|feed| feed.capture.has_failed())
   }
 
   /// Stops the captures no card shows any more.
