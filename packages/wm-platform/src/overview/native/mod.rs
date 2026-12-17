@@ -95,7 +95,7 @@ use crate::{
     thumbnail::{self, Thumbnail, Tilt},
     thumbnails::{Picture, Preview},
   },
-  platform_impl::{self, composition::OverviewBackdrop},
+  platform_impl::{self, composition::OverviewBackdrop, overview_visuals},
   window_class::{self, mouse_position},
   window_icons, DxgiVsyncWaiter, FrameClock, OverviewAction,
   OverviewFrame, OverviewInput, OverviewLayoutMode, OverviewPick,
@@ -1686,14 +1686,26 @@ impl Overview {
     let started = Instant::now();
     let was_animating = self.is_animating;
     let since_last = started.saturating_duration_since(self.last_tick);
+    overview_visuals::take_show_cost();
     let is_moving = self.step_frame();
+    let work = started.elapsed();
+    let (placed, placing) = overview_visuals::take_show_cost();
 
     if self.ticks_since_open < LOGGED_OPEN_TICKS && self.frame.is_some() {
       self.ticks_since_open += 1;
       tracing::debug!(
-        "Overview frame {} after the open: {:.1} ms of work.",
+        "Overview frame {} after the open: {:.1} ms of work, {placed} \
+         visuals placed in {:.1} ms.",
         self.ticks_since_open,
-        started.elapsed().as_secs_f64() * 1000.0
+        work.as_secs_f64() * 1000.0,
+        placing.as_secs_f64() * 1000.0
+      );
+    } else if self.frame.is_some() && work > self.clock.period() / 2 {
+      tracing::debug!(
+        "Overview frame took {:.1} ms of work, {placed} visuals placed in \
+         {:.1} ms.",
+        work.as_secs_f64() * 1000.0,
+        placing.as_secs_f64() * 1000.0
       );
     }
 

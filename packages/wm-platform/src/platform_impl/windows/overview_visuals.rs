@@ -3,6 +3,11 @@
 //! windows, on a topmost visual tree of each overview screen's window,
 //! over the backdrop's own tree.
 
+use std::{
+  cell::Cell,
+  time::{Duration, Instant},
+};
+
 use windows::{
   core::{h, ComInterface},
   Foundation::Numerics::{Vector2, Vector3},
@@ -340,6 +345,19 @@ impl ThumbnailVisual {
     &mut self,
     placement: &VisualPlacement,
   ) -> crate::Result<()> {
+    let started = Instant::now();
+    let shown = self.set_placement(placement);
+    SHOW_COST.with(|cost| {
+      let (count, took) = cost.get();
+      cost.set((count + 1, took + started.elapsed()));
+    });
+    shown
+  }
+
+  fn set_placement(
+    &mut self,
+    placement: &VisualPlacement,
+  ) -> crate::Result<()> {
     let [_, _, w, h] = placement.shown;
     let [cx, cy, cw, ch] = placement.content;
     // Placed by the matrix alone, so it turns about the point it says
@@ -374,6 +392,18 @@ impl ThumbnailVisual {
     }
     Ok(())
   }
+}
+
+thread_local! {
+  /// Visuals placed on this thread, and the time it took, since the last
+  /// `take_show_cost`.
+  static SHOW_COST: Cell<(u32, Duration)> = const { Cell::new((0, Duration::ZERO)) };
+}
+
+/// Visuals placed on this thread since the last call, and how long their
+/// property changes took: a frame's share of composition calls.
+pub(crate) fn take_show_cost() -> (u32, Duration) {
+  SHOW_COST.with(|cost| cost.replace((0, Duration::ZERO)))
 }
 
 impl Drop for ThumbnailVisual {
