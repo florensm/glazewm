@@ -53,7 +53,7 @@ use windows::{
 };
 
 use super::{
-  composition::with_composition_thread,
+  composition::{post_to_composition_thread, with_composition_thread},
   graphics_device::{with_graphics_device, GraphicsDevice},
 };
 
@@ -243,10 +243,23 @@ fn unpack_size(packed: u64) -> (i32, i32) {
 }
 
 impl Drop for WindowCapture {
+  /// Stops the capture on the composition thread. The pool is bound to
+  /// that thread's dispatcher queue, and closing or releasing it from
+  /// another thread makes `CoreMessaging` fail fast (`0xe0464645`),
+  /// taking the WM down.
   fn drop(&mut self) {
-    let _ = self.pool.RemoveFrameArrived(self.frame_arrived);
-    let _ = self.session.Close();
-    let _ = self.pool.Close();
+    let pool = self.pool.clone();
+    let session = self.session.clone();
+    let frame_arrived = self.frame_arrived;
+
+    let posted = post_to_composition_thread(move || {
+      let _ = pool.RemoveFrameArrived(frame_arrived);
+      let _ = session.Close();
+      let _ = pool.Close();
+    });
+    if let Err(err) = posted {
+      tracing::warn!("Failed to stop a window capture: {err}");
+    }
   }
 }
 

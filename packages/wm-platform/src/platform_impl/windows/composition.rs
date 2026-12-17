@@ -132,6 +132,18 @@ where
   run_on_composition_thread(&thread.queue, move || f(compositor, queue))
 }
 
+/// Queues `f` on the composition thread without waiting for it, e.g. to
+/// release objects bound to that thread's dispatcher queue there.
+pub(crate) fn post_to_composition_thread<F>(f: F) -> crate::Result<()>
+where
+  F: FnOnce() + Send + 'static,
+{
+  let thread = composition_thread().ok_or_else(|| {
+    crate::Error::Platform("Composition pipeline unavailable.".to_string())
+  })?;
+  dispatch_on_composition_thread(&thread.queue, f)
+}
+
 /// Queues `f` on the composition thread and returns immediately.
 ///
 /// [`run_on_composition_thread`] waits for a result on the WM's own
