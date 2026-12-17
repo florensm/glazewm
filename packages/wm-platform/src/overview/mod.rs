@@ -15,6 +15,7 @@ mod layout;
 mod math;
 pub(crate) mod model;
 mod motion;
+mod pacer;
 mod picking;
 mod screen;
 mod search;
@@ -45,9 +46,9 @@ use windows::{
         CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
         GetMessageW, KillTimer, PostMessageW, PostQuitMessage,
         SetForegroundWindow, SetTimer, TranslateMessage, HWND_MESSAGE,
-        MSG, SC_KEYMENU, USER_TIMER_MINIMUM, WA_INACTIVE, WINDOW_EX_STYLE,
-        WINDOW_STYLE, WM_ACTIVATE, WM_APP, WM_CHAR, WM_CLOSE, WM_DESTROY,
-        WM_KEYDOWN, WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_TIMER,
+        MSG, SC_KEYMENU, WA_INACTIVE, WINDOW_EX_STYLE, WINDOW_STYLE,
+        WM_ACTIVATE, WM_APP, WM_CHAR, WM_CLOSE, WM_DESTROY, WM_KEYDOWN,
+        WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_TIMER,
       },
     },
   },
@@ -58,6 +59,7 @@ use self::{
   drag::{Drag, Press},
   input::{key_intent, Intent},
   motion::Timing,
+  pacer::Pacer,
   picking::Selection,
   screen::{Screen, Stage},
 };
@@ -98,9 +100,9 @@ const CLOSE_TIMER: usize = 1;
 /// hides it after its last action.
 const DONE_TIMER: usize = 2;
 
-/// Timer on the control window that moves DWM thumbnails with their
-/// cards, while any stands in for a capture.
-const THUMBNAIL_TIMER: usize = 3;
+/// Posted by the pacer after each DWM frame while DWM thumbnails stand
+/// in for captures, to move them with their cards.
+const WM_PLACE_THUMBNAILS: u32 = WM_APP + 8;
 
 /// Timer on the control window that stops the captures kept after a
 /// close.
@@ -396,6 +398,9 @@ struct Overview {
 
   /// The settings panel's selected row.
   settings_row: usize,
+
+  /// Moves thumbnails once per frame while any stands in.
+  pacer: Pacer,
 }
 
 impl Overview {
@@ -417,6 +422,7 @@ impl Overview {
       keyboard: 0,
       query: String::new(),
       settings_row: 0,
+      pacer: Pacer::default(),
     }
   }
 
@@ -458,7 +464,7 @@ impl Overview {
     }
 
     // Thumbnails show the windows whose captures have no frame yet.
-    let has_thumbnails = self.place_thumbnails();
+    let has_thumbnails = self.place_thumbnails(Instant::now());
     for screen in &self.screens {
       screen.raise();
     }
@@ -500,10 +506,7 @@ impl Overview {
     self.zoom(Some(Stage::Real), Stage::Open);
     self.after_zoom(MARK_TIMER);
     if has_thumbnails {
-      // SAFETY: The timer is on the thread's own control window.
-      unsafe {
-        SetTimer(self.control, THUMBNAIL_TIMER, USER_TIMER_MINIMUM, None);
-      }
+      self.pacer.start(self.control, WM_PLACE_THUMBNAILS);
     }
 
     tracing::debug!(
@@ -630,10 +633,10 @@ impl Overview {
 
   /// Moves the DWM thumbnails standing in for captures with their cards.
   /// Returns whether any is left.
-  fn place_thumbnails(&mut self) -> bool {
+  fn place_thumbnails(&mut self, at: Instant) -> bool {
     let mut is_left = false;
     for screen in &mut self.screens {
-      is_left |= screen.place_thumbnails();
+      is_left |= screen.place_thumbnails(at);
     }
     is_left
   }
@@ -674,11 +677,11 @@ impl Overview {
   /// Hides the overview, keeping its screens for the next open, and tells
   /// the WM it did.
   fn close(&mut self) {
+    self.pacer.stop();
     // SAFETY: The timers are on the thread's own control window.
     unsafe {
       let _ = KillTimer(self.control, CLOSE_TIMER);
       let _ = KillTimer(self.control, DONE_TIMER);
-      let _ = KillTimer(self.control, THUMBNAIL_TIMER);
       let _ = KillTimer(self.control, MARK_TIMER);
       let _ = KillTimer(self.control, SETTLE_TIMER);
     }
@@ -814,12 +817,12 @@ impl Overview {
           self.settle();
         }
       }
-      WM_TIMER if wparam.0 == THUMBNAIL_TIMER => {
-        if !self.place_thumbnails() {
-          // SAFETY: The timer is on the thread's own control window.
-          unsafe {
-            let _ = KillTimer(self.control, THUMBNAIL_TIMER);
-          }
+      WM_PLACE_THUMBNAILS => {
+        self.pacer.took();
+        // Placed for the frame to come, which the compositor draws its own
+        // motions at.
+        if !self.place_thumbnails(Instant::now() + Pacer::period(wparam)) {
+          self.pacer.stop();
         }
       }
       WM_TIMER if wparam.0 == LINGER_TIMER => {

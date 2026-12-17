@@ -102,9 +102,10 @@ const SHADE_SPRING: SpringFeel = SpringFeel {
 /// How dark a card turns while another is selected, from 0 to 1.
 const SHADE: f32 = 0.28;
 
-/// The curve every zoom eases along: quick off the mark, settling gently.
+/// The curve every zoom eases along: a soft start, so the busy first
+/// frames of an open move little, then a long, gentle settle.
 pub(super) const ZOOM_CURVE: CubicBezier =
-  CubicBezier(0.16, 1.0, 0.3, 1.0);
+  CubicBezier(0.25, 0.1, 0.0, 1.0);
 
 /// How long a motion takes, and the curve it eases along.
 #[derive(Clone, Copy, Debug, PartialEq)]

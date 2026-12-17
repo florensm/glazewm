@@ -114,6 +114,7 @@ mod tests {
       opacity: 255,
       border: None,
       selected_border: None,
+      corner_radius: 0.0,
     }
   }
 

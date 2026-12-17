@@ -124,6 +124,10 @@ pub struct OverviewWindow {
   /// Its border as the WM draws it while focused, which it takes while
   /// selected.
   pub selected_border: Option<OverviewBorder>,
+
+  /// Radius of its corners as Windows rounds them on the desktop, in
+  /// physical pixels; 0 for square ones.
+  pub corner_radius: f32,
 }
 
 /// A window's border, as the WM's border overlay draws it.

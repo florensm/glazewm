@@ -250,6 +250,7 @@ struct WindowLooks {
 struct WindowLook {
   opacity: u8,
   border: Option<OverviewBorder>,
+  corner_radius: f32,
 }
 
 const LOOK_SETS: [EffectSet; 3] =
@@ -264,6 +265,11 @@ impl WindowLooks {
       WindowLook {
         opacity,
         border: overlays.border.and_then(overview_border),
+        corner_radius: config
+          .value
+          .window_effects
+          .for_set(set)
+          .window_corner_radius_px(scale),
       }
     };
 
@@ -337,6 +343,7 @@ fn overview_window(
   let has_border = !border_hidden_for_fullscreen(window, config);
   let border_of =
     |set| looks.of(window, set).border.filter(|_| has_border);
+  let own = looks.of(window, window.effect_set(is_focused));
 
   OverviewWindow {
     hwnd: window.native().id().0,
@@ -347,9 +354,15 @@ fn overview_window(
     rect: window.to_rect().unwrap_or(properties.frame),
     is_minimized: window.state() == WindowState::Minimized,
     is_hidden_tab: is_inactive_stack_child(window),
-    opacity: looks.of(window, window.effect_set(is_focused)).opacity,
+    opacity: own.opacity,
     border: border_of(window.effect_set(false)),
     selected_border: border_of(EffectSet::Focused),
+    // Windows squares a maximized window's corners.
+    corner_radius: if properties.is_maximized {
+      0.0
+    } else {
+      own.corner_radius
+    },
   }
 }
 

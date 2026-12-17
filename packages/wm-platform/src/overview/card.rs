@@ -330,6 +330,7 @@ impl Card {
         f32::from(window.opacity) / 255.0,
       )?;
       visual.set_borders(window.border, window.selected_border)?;
+      visual.set_corner_radius(window.corner_radius)?;
       visual.attach()?;
       self.windows.push(visual);
     }

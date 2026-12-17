@@ -76,6 +76,9 @@ pub(super) struct WindowVisual {
   rect: Rect,
   alpha: f32,
 
+  /// Its corners' radius, as Windows rounds the window's.
+  corner_radius: f32,
+
   /// Shows the window until its capture's first frame lands.
   thumbnail: Option<Thumbnail>,
 
@@ -87,6 +90,8 @@ pub(super) struct WindowVisual {
 /// are on.
 struct WindowCopy {
   sprite: SpriteVisual,
+  /// The sprite's clip, rounding its corners.
+  corners: CompositionRoundedRectangleGeometry,
   border: ShapeVisual,
   shape: CompositionSpriteShape,
   geometry: CompositionRoundedRectangleGeometry,
@@ -131,6 +136,7 @@ impl WindowVisual {
       feed,
       rect: Rect::from_xy(0, 0, 0, 0),
       alpha: 1.0,
+      corner_radius: 0.0,
       thumbnail,
       miss,
     };
@@ -161,7 +167,19 @@ impl WindowVisual {
         .collect::<windows::core::Result<Vec<_>>>()
     })?;
     let rect = self.rect.clone();
-    self.place(&rect, self.alpha)
+    self.place(&rect, self.alpha)?;
+    self.round_corners()?;
+    self.draw_border()
+  }
+
+  /// Rounds its corners by `radius`, as Windows rounds the window's.
+  pub fn set_corner_radius(&mut self, radius: f32) -> crate::Result<()> {
+    let radius = radius.max(0.0);
+    if (radius - self.corner_radius).abs() < f32::EPSILON {
+      return Ok(());
+    }
+    self.corner_radius = radius;
+    self.round_corners()
   }
 
   /// Takes `border` as its border while not selected, and
@@ -233,7 +251,21 @@ impl WindowVisual {
     }
     self.props.InsertScalar(h!("Alpha"), self.alpha)?;
     if is_moved {
+      self.round_corners()?;
       self.draw_border()?;
+    }
+    Ok(())
+  }
+
+  /// Fits every copy's rounded clip to it.
+  #[allow(clippy::cast_precision_loss)]
+  fn round_corners(&self) -> crate::Result<()> {
+    let (width, height) =
+      (self.rect.width() as f32, self.rect.height() as f32);
+    let radius = self.corner_radius.min(width.min(height) / 2.0).max(0.0);
+    for copy in &self.copies {
+      copy.corners.SetSize(size(width, height))?;
+      copy.corners.SetCornerRadius(size(radius, radius))?;
     }
     Ok(())
   }
@@ -406,6 +438,9 @@ fn copy(
   let sprite = compositor.CreateSpriteVisual()?;
   sprite.SetBrush(brush)?;
   fade(&sprite.cast()?, "f.Ready")?;
+  let corners = compositor.CreateRoundedRectangleGeometry()?;
+  sprite
+    .SetClip(&compositor.CreateGeometricClipWithGeometry(&corners)?)?;
 
   // Grey laid over a miss, washing its colors out.
   let veil = compositor.CreateSpriteVisual()?;
@@ -429,6 +464,7 @@ fn copy(
 
   Ok(WindowCopy {
     sprite,
+    corners,
     border,
     shape,
     geometry,

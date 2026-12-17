@@ -303,15 +303,14 @@ impl Screen {
   }
 
   /// Moves the DWM thumbnails standing in for captures to where their
-  /// cards are now. Returns whether any is left.
-  pub(super) fn place_thumbnails(&mut self) -> bool {
+  /// cards are `at`. Returns whether any is left.
+  pub(super) fn place_thumbnails(&mut self, at: Instant) -> bool {
     let Some(room) = self.look.as_ref().map(|look| look.room) else {
       return false;
     };
-    let now = Instant::now();
     let mut is_left = false;
     for card in &mut self.cards {
-      is_left |= card.place_thumbnails(now, &room);
+      is_left |= card.place_thumbnails(at, &room);
     }
     is_left
   }
