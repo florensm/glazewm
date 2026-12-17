@@ -39,6 +39,15 @@ const CARD_POSE: &str = "Matrix4x4.CreateScale(Vector3(p.Scale, p.Scale, 1)) \
   * Matrix4x4.CreateTranslation(p.Pivot) \
   * p.View";
 
+/// A card's content (its windows, in its workspace's own pixels) onto
+/// the card: fitted to it at `Real` 0, as on the real screen at 1.
+const CONTENT_FIT: &str = "Matrix4x4.CreateScale(Vector3(\
+      p.FitScale + (1 - p.FitScale) * p.Real, \
+      p.FitScale + (1 - p.FitScale) * p.Real, 1)) \
+  * Matrix4x4.CreateTranslation(Vector3(\
+      p.FitOffset.X + (p.RealOffset.X - p.FitOffset.X) * p.Real, \
+      p.FitOffset.Y + (p.RealOffset.Y - p.FitOffset.Y) * p.Real, 0))";
+
 /// The clip's corners, in the card's own pixels: `Radius` on screen
 /// whatever its scale.
 const CARD_CORNER: &str =
@@ -166,6 +175,10 @@ impl CardProps {
     props.InsertVector3(h!("Pivot"), Vector3::default())?;
     props.InsertScalar(h!("Radius"), 0.0)?;
     props.InsertScalar(h!("LabelGap"), 0.0)?;
+    props.InsertScalar(h!("Real"), 0.0)?;
+    props.InsertScalar(h!("FitScale"), 1.0)?;
+    props.InsertVector2(h!("FitOffset"), Vector2::default())?;
+    props.InsertVector2(h!("RealOffset"), Vector2::default())?;
     props
       .InsertMatrix4x4(h!("View"), to_matrix4x4(&super::math::IDENTITY))?;
 
@@ -231,6 +244,36 @@ impl CardProps {
     )?;
     animation.SetReferenceParameter(h!("p"), &self.props)?;
     clip.StartAnimation(h!("CornerRadius"), &animation)
+  }
+
+  /// Maps a card's `content` onto it as `CONTENT_FIT` says. Must run on
+  /// the composition thread.
+  pub fn bind_content(
+    &self,
+    compositor: &Compositor,
+    content: &CompositionObject,
+  ) -> windows::core::Result<()> {
+    let animation = compositor.CreateExpressionAnimationWithExpression(
+      &HSTRING::from(CONTENT_FIT),
+    )?;
+    animation.SetReferenceParameter(h!("p"), &self.props)?;
+    content.StartAnimation(h!("TransformMatrix"), &animation)
+  }
+
+  /// Fits the content onto the card at `scale`, its top-left at `offset`;
+  /// at full size, its top-left goes to `real_offset`.
+  pub fn set_fit(
+    &self,
+    scale: f32,
+    offset: (f32, f32),
+    real_offset: (f32, f32),
+  ) -> windows::core::Result<()> {
+    let vector = |(x, y): (f32, f32)| Vector2 { X: x, Y: y };
+    self.props.InsertScalar(h!("FitScale"), scale)?;
+    self.props.InsertVector2(h!("FitOffset"), vector(offset))?;
+    self
+      .props
+      .InsertVector2(h!("RealOffset"), vector(real_offset))
   }
 
   /// Sizes it for `room`'s cards and view.
@@ -471,7 +514,7 @@ impl Motion {
 }
 
 /// A target's scalar properties, by name.
-fn scalars(target: &CardTarget) -> [(&'static str, f32); 7] {
+fn scalars(target: &CardTarget) -> [(&'static str, f32); 8] {
   [
     ("Scale", target.pose.scale),
     ("RotX", target.pose.rot_x),
@@ -480,6 +523,7 @@ fn scalars(target: &CardTarget) -> [(&'static str, f32); 7] {
     ("Bend", target.pose.bend),
     ("Radius", target.radius),
     ("LabelGap", target.label_gap),
+    ("Real", target.pose.real),
   ]
 }
 
@@ -566,6 +610,7 @@ impl Track {
       orbit: lerp(from.orbit, to.orbit),
       bend: lerp(from.bend, to.bend),
       opacity: lerp(from.opacity, to.opacity),
+      real: lerp(from.real, to.real),
     }
   }
 }

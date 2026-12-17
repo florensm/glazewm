@@ -26,7 +26,6 @@ use super::{
   captures::{Feed, Feeds},
   face::Face,
   layout::{strip_width, Area, Pose, Room, STRIPS},
-  math,
   motion::{size, CardHandles, CardProps, Track},
   ring::RingPlace,
   text::TextPicture,
@@ -172,9 +171,13 @@ impl Card {
     self.place_strips(&look.room)?;
 
     self.fit = ContentFit::new(&look.work, &workspace.content_rect);
-    let fit = self.fit.matrix();
+    self.props.set_fit(
+      self.fit.scale,
+      self.fit.offset,
+      self.fit.real_offset,
+    )?;
     for face in &self.faces {
-      face.size(look.room.card, &fit)?;
+      face.size(look.room.card)?;
     }
     self.show_windows(workspace, feeds, thumbnail_on)?;
     self.show_plus(workspace.is_new, look, fonts)?;
@@ -466,10 +469,10 @@ impl Card {
   pub fn place_thumbnails(&mut self, now: Instant, room: &Room) -> bool {
     let pose = self.track.pose(now);
     let (width, height) = room.card;
-    let fit = self.fit;
+    let (fit_scale, fit_offset) = self.fit.at(pose.real);
     let to_screen = move |x: f32, y: f32| {
       let on_card =
-        (fit.offset.0 + x * fit.scale, fit.offset.1 + y * fit.scale);
+        (fit_offset.0 + x * fit_scale, fit_offset.1 + y * fit_scale);
       (
         pose.x + (on_card.0 - width / 2.0) * pose.scale,
         pose.y + (on_card.1 - height / 2.0) * pose.scale,
@@ -556,6 +559,9 @@ struct ContentFit {
   scale: f32,
   /// Where the content's top-left lands on the card.
   offset: (f32, f32),
+  /// Where it lands at full size, as on the real screen: off the card for
+  /// a strip reaching past its monitor.
+  real_offset: (f32, f32),
 }
 
 impl ContentFit {
@@ -579,7 +585,25 @@ impl ContentFit {
         (card_width - content_width * scale) / 2.0,
         (card_height - content_height * scale) / 2.0,
       ),
+      real_offset: (
+        (content.x() - work.x()) as f32,
+        (content.y() - work.y()) as f32,
+      ),
     }
+  }
+
+  /// Its scale and offset `real` of the way from fitted to the card to as
+  /// on the real screen; as `CONTENT_FIT` has them.
+  #[allow(clippy::cast_precision_loss)]
+  fn at(&self, real: f32) -> (f32, (f32, f32)) {
+    let lerp = |a: f32, b: f32| a + (b - a) * real;
+    (
+      lerp(self.scale, 1.0),
+      (
+        lerp(self.offset.0, self.real_offset.0),
+        lerp(self.offset.1, self.real_offset.1),
+      ),
+    )
   }
 
   /// `rect`, in screen coordinates, in the content's own pixels.
@@ -589,14 +613,6 @@ impl ContentFit {
       rect.y() - self.origin.1,
       rect.width(),
       rect.height(),
-    )
-  }
-
-  /// The content's transform onto the card.
-  fn matrix(&self) -> math::Matrix {
-    math::mul(
-      &math::scale(self.scale, self.scale, 1.0),
-      &math::translate(self.offset.0, self.offset.1, 0.0),
     )
   }
 }
@@ -626,5 +642,8 @@ mod tests {
     assert!((fit.scale - 0.5).abs() < f32::EPSILON);
     assert_eq!(fit.offset, (0.0, 250.0));
     assert_eq!(fit.origin, (-1000, 0));
+    // At full size, the strip's part left of the monitor is off the card.
+    assert_eq!(fit.at(1.0), (1.0, (-1000.0, 0.0)));
+    assert_eq!(fit.at(0.0), (0.5, (0.0, 250.0)));
   }
 }

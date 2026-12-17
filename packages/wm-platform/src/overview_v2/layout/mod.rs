@@ -50,6 +50,11 @@ pub(super) struct Pose {
   pub bend: f32,
 
   pub opacity: f32,
+
+  /// How far its content shows as the real screen does, from 0, fitted
+  /// to the card, to 1: at full size, where its monitor shows it (only a
+  /// scrolling workspace's strip differs).
+  pub real: f32,
 }
 
 impl Pose {
@@ -65,12 +70,17 @@ impl Pose {
       orbit: 0.0,
       bend: 0.0,
       opacity: 1.0,
+      real: 0.0,
     }
   }
 
-  /// Exactly over the area it shows, whose middle is `center`.
+  /// Exactly over the area it shows, whose middle is `center`, its content
+  /// as on the real screen.
   pub fn real(center: (f32, f32)) -> Self {
-    Self::flat(center, 1.0)
+    Self {
+      real: 1.0,
+      ..Self::flat(center, 1.0)
+    }
   }
 }
 

@@ -16,11 +16,10 @@ use windows::{
 };
 
 use super::{
-  math::Matrix,
   motion::{size, CardProps},
   ring::{Ring, RingPlace},
 };
-use crate::{platform_impl::turned_visual::to_matrix4x4, Color};
+use crate::Color;
 
 pub(super) struct Face {
   /// Clipped to the card's rounded corners.
@@ -28,7 +27,8 @@ pub(super) struct Face {
   clip: CompositionRoundedRectangleGeometry,
   wallpaper: SpriteVisual,
 
-  /// Holds the windows, mapped onto the card by its workspace's fit.
+  /// Holds the windows, mapped onto the card as `CardProps::set_fit`
+  /// says.
   content: ContainerVisual,
   plus: SpriteVisual,
 
@@ -55,6 +55,7 @@ impl Face {
     let wallpaper_sprite = compositor.CreateSpriteVisual()?;
     wallpaper_sprite.SetBrush(wallpaper)?;
     let content = compositor.CreateContainerVisual()?;
+    props.bind_content(compositor, &content.cast()?)?;
     let plus = compositor.CreateSpriteVisual()?;
     plus.SetIsVisible(false)?;
     let children = root.Children()?;
@@ -92,17 +93,11 @@ impl Face {
     Ok(())
   }
 
-  /// Sizes it to a card of `width` and `height`, its windows mapped on by
-  /// `fit`.
-  pub fn size(
-    &self,
-    (width, height): (f32, f32),
-    fit: &Matrix,
-  ) -> crate::Result<()> {
+  /// Sizes it to a card of `width` and `height`.
+  pub fn size(&self, (width, height): (f32, f32)) -> crate::Result<()> {
     self.root.SetSize(size(width, height))?;
     self.clip.SetSize(size(width, height))?;
     self.wallpaper.SetSize(size(width, height))?;
-    self.content.SetTransformMatrix(to_matrix4x4(fit))?;
     Ok(())
   }
 
