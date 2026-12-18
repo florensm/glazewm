@@ -76,6 +76,7 @@ pub use overlays::{
   drop_indicator::NativeDropIndicator, window::Overlay,
 };
 pub use overview::{
+  dock::{OverviewArea, OverviewDock, OverviewDockEdge},
   model::*,
   settings::{
     OverviewSettingGroup, OverviewSettingId, OverviewSettingRow,

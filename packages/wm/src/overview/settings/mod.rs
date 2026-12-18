@@ -187,8 +187,17 @@ impl SettingsSession {
       return false;
     }
 
+    // A dock's preset opens as the dock, never in this overview.
+    let docks = |name: &String| overview.preset(Some(name)).dock.is_some();
     let choices = std::iter::once(None)
-      .chain(overview.resolved_presets.keys().cloned().map(Some))
+      .chain(
+        overview
+          .resolved_presets
+          .keys()
+          .filter(|name| !docks(name))
+          .cloned()
+          .map(Some),
+      )
       .collect::<Vec<_>>();
     let at = choices.iter().position(|choice| choice == preset);
     let Some(next) = stepped_choice(&choices, at, steps) else {

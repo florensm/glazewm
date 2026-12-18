@@ -42,7 +42,7 @@ use crate::{
   },
   commands::window::unmanage_if_embedded,
   layout::is_hidden_in_layout,
-  models::{is_inactive_stack_child, Container, WindowContainer},
+  models::{is_inactive_stack_child, Container, Monitor, WindowContainer},
   traits::{CommonGetters, PositionGetters, WindowGetters},
   user_config::UserConfig,
   wm_state::WmState,
@@ -1180,7 +1180,7 @@ fn redraw_containers(
               monitor_y = b.y();
               monitor_height = b.height();
               monitor_handle = props.handle;
-              monitor_work_area = props.working_area.clone();
+              monitor_work_area = m.working_area();
             }
           }
 
@@ -3068,10 +3068,7 @@ fn hosted_switch_surrogate(
   let monitors = state.monitors();
   let surface =
     state.animation_manager.peeks.switch_surface(area, || {
-      monitors
-        .iter()
-        .map(|monitor| monitor.native_properties().working_area)
-        .collect()
+      monitors.iter().map(Monitor::working_area).collect()
     })?;
 
   WorkspaceSurrogate::hosted(

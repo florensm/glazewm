@@ -44,12 +44,12 @@ use stretch::{
   is_same_size, resizes_at_start, restretched, sampled_size, Stretch,
 };
 pub use surfaces::keep_over_neighbours;
-pub(crate) use surfaces::surface_clips;
 use surfaces::{
   keeps_rest_hosted, lanes_meet, rank, rests, Lane, Level, Stacking,
   Tenancy,
 };
 pub(super) use surfaces::{out_of_order, Host};
+pub(crate) use surfaces::{retain_monitor_surfaces, surface_clips};
 use turn::Turned;
 use uuid::Uuid;
 use wm_common::{EasingFunction, EffectSet, WindowTransitionParams};

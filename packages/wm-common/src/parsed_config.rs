@@ -5,10 +5,11 @@ pub use wm_platform::SpringParams;
 use wm_platform::{
   BackdropOverlayParams, BorderGlow, BorderOverlayParams, Color,
   CornerStyle, GrabModifier, Key, Keybinding, LengthUnit, LengthValue,
-  OpacityValue, OverviewCardStates, OverviewCardWindows, OverviewCards,
-  OverviewCardsClose, OverviewCardsMoves, OverviewCardsOpen,
-  OverviewEasing, OverviewLayout, OverviewLayoutRule, OverviewSearch,
-  OverviewTransition, ParticleEffects, ParticleLook, RectDelta,
+  OpacityValue, OverviewArea, OverviewCardStates, OverviewCardWindows,
+  OverviewCards, OverviewCardsClose, OverviewCardsMoves,
+  OverviewCardsOpen, OverviewDock, OverviewEasing, OverviewLayout,
+  OverviewLayoutRule, OverviewSearch, OverviewTransition, ParticleEffects,
+  ParticleLook, RectDelta,
 };
 
 use crate::{app_command::InvokeCommand, Layout};
@@ -662,6 +663,14 @@ pub struct OverviewConfig {
   #[serde(skip)]
   pub resolved_presets: BTreeMap<String, OverviewConfig>,
 
+  /// What part of each monitor it covers, unless docked: `monitor` or
+  /// `work_area`.
+  pub area: OverviewArea,
+
+  /// Docks it along an edge of each monitor's working area instead: it
+  /// stays open as you work, and the windows tile beside it.
+  pub dock: Option<OverviewDock>,
+
   /// Where each card goes.
   pub layout: OverviewLayout,
 
@@ -739,6 +748,8 @@ impl Default for OverviewConfig {
       preset: None,
       presets: BTreeMap::new(),
       resolved_presets: BTreeMap::new(),
+      area: OverviewArea::default(),
+      dock: None,
       layout: cards.layout,
       layout_rules: cards.layout_rules,
       card_scale: cards.card_scale,

@@ -417,6 +417,15 @@ pub(super) static SETTINGS: &[Setting<OverviewConfig>] = &[
     "How far the card under the cursor leans toward it; 0 for not at all.",
   ),
   setting(
+    "area",
+    Group::Overview,
+    choice(&["\"monitor\"", "\"work_area\""]),
+    field!(area),
+    never,
+    "What it covers of each monitor: all of it, or the working area the \
+     windows tile in, leaving app bars, the taskbar and a dock on show.",
+  ),
+  setting(
     "hot_corner.corner",
     Group::Overview,
     choice(&[

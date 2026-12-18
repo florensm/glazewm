@@ -1011,7 +1011,7 @@ pub fn real_window_rect(container: &Container, rect: &Rect) -> Rect {
   container.monitor().map_or_else(
     || rect.clone(),
     |monitor| {
-      let area = monitor.native_properties().working_area;
+      let area = monitor.working_area();
       let x = rect.x().min(area.right - rect.width()).max(area.left);
       rect.translate_to_coordinates(x, rect.y())
     },

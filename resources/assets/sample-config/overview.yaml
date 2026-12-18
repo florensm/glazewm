@@ -88,6 +88,24 @@ overview:
   #   fast:
   #     duration_ms: 160
   #     easing: "snappy"
+  #   # Docked along an edge of each monitor: `toggle-overview --preset side`
+  #   # docks it, and again undocks it. The windows tile beside it, and it
+  #   # stays open without the keyboard.
+  #   side:
+  #     dock: { edge: "right", size: 260 }
+  #     transition: "fade"
+  #     margin: 16
+  #     lean: 0
+  #     layout:
+  #       follow_selection: true
+  #       card_size: [0.9, 0.15]
+  #       columns: 1
+  #       after: [{ y: 0.17 }]
+  #       before: [{ y: -0.17 }]
+
+  # What it covers of each monitor: 'monitor', or 'work_area' to leave app
+  # bars and the taskbar on show.
+  # area: "monitor"
 
   # Typing searches window titles and app names.
   # search:
