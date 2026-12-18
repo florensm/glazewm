@@ -80,7 +80,8 @@ pub use overview::{
   },
   style::{
     OverviewCards, OverviewCustomLayout, OverviewCustomPose,
-    OverviewEasing, OverviewEasingPreset, OverviewLayout,
+    OverviewEasing, OverviewEasingPreset, OverviewLayout, OverviewSearch,
+    OverviewSearchField, OverviewSearchMisses, OverviewSearchPosition,
     OverviewTransition,
   },
   NativeOverview,

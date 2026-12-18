@@ -30,7 +30,10 @@ use super::{
   screen_proc,
   search_box::{SearchBox, SearchLook},
   settings_panel::SettingsPanel,
-  style::{OverviewCards, OverviewTransition},
+  style::{
+    OverviewCards, OverviewSearch, OverviewSearchPosition,
+    OverviewTransition,
+  },
 };
 use crate::{
   overview::settings::{SettingsFocus, SettingsPart},
@@ -111,6 +114,9 @@ pub(super) struct Screen {
   /// Where its cards go, as of the last frame shown.
   arranged: Arranged,
 
+  /// Each card's size while a search finds nothing on it, times its own.
+  empty_scales: Vec<f32>,
+
   /// How cards are laid out, as of the last frame shown.
   arrangement: OverviewCards,
 
@@ -150,6 +156,7 @@ impl Screen {
         poses: Vec::new(),
         columns: 1,
       },
+      empty_scales: Vec::new(),
       arrangement: OverviewCards::default(),
       front: None,
       look: None,
@@ -395,10 +402,13 @@ impl Screen {
   /// in the overview.
   pub(super) fn card_at(&self, point: (f32, f32)) -> Option<usize> {
     let room = self.look.as_ref()?.room;
-    let order = self
-      .stacking(&room)
-      .unwrap_or_else(|| (0..self.arranged.poses.len()).collect());
-    input::card_at(&self.arranged.poses, &order, &room, point)
+    let count = self.arranged.poses.len();
+    let order =
+      self.stacking(&room).unwrap_or_else(|| (0..count).collect());
+    let poses = (0..count)
+      .filter_map(|index| self.pose(index))
+      .collect::<Vec<_>>();
+    input::card_at(&poses, &order, &room, point)
   }
 
   /// The top-most window of card `index` at `point`, in the screen's
@@ -409,8 +419,8 @@ impl Screen {
     point: (f32, f32),
   ) -> Option<isize> {
     let room = self.look.as_ref()?.room;
-    let pose = self.arranged.poses.get(index)?;
-    let on_card = input::point_on_card(pose, &room, point)?;
+    let pose = self.pose(index)?;
+    let on_card = input::point_on_card(&pose, &room, point)?;
     self.cards.get(index)?.window_at(on_card)
   }
 
@@ -432,7 +442,7 @@ impl Screen {
     hwnd: isize,
   ) -> Option<(Area, Rc<Feed>)> {
     let room = self.look.as_ref()?.room;
-    let pose = self.arranged.poses.get(index)?;
+    let pose = self.pose(index)?;
     let ((x, y, width, height), feed) =
       self.cards.get(index)?.window_on_card(hwnd)?;
     // Where it shows on a turned or bent card, as an upright rect.
@@ -442,7 +452,7 @@ impl Screen {
       (x + width, y + height),
       (x, y + height),
     ]
-    .map(|point| layout::card_point(pose, &room, point));
+    .map(|point| layout::card_point(&pose, &room, point));
     let (mut left, mut top) = (f32::MAX, f32::MAX);
     let (mut right, mut bottom) = (f32::MIN, f32::MIN);
     for (px, py) in corners.into_iter().collect::<Option<Vec<_>>>()? {
@@ -460,8 +470,8 @@ impl Screen {
     point: (f32, f32),
   ) -> Option<crate::Point> {
     let room = self.look.as_ref()?.room;
-    let pose = self.arranged.poses.get(index)?;
-    let on_card = input::point_on_card(pose, &room, point)?;
+    let pose = self.pose(index)?;
+    let on_card = input::point_on_card(&pose, &room, point)?;
     Some(self.cards.get(index)?.workspace_point(on_card))
   }
 
@@ -519,20 +529,37 @@ impl Screen {
     Ok(())
   }
 
-  /// Greys and fades the windows `matches` lacks, or brings every one
-  /// back for `None`.
+  /// Shows the windows `matches` lacks, and the cards with none of them,
+  /// as `search` has them look, or brings every one back for `None`.
   pub(super) fn set_misses(
-    &self,
+    &mut self,
     matches: Option<&HashSet<isize>>,
+    search: &OverviewSearch,
   ) -> crate::Result<()> {
-    self
-      .cards
-      .iter()
-      .try_for_each(|card| card.set_misses(matches))
+    self.empty_scales.clear();
+    for card in &mut self.cards {
+      let is_empty = card.set_misses(matches, search)?;
+      self.empty_scales.push(if is_empty {
+        search.clamped_empty_card_scale()
+      } else {
+        1.0
+      });
+    }
+    Ok(())
   }
 
-  /// Shows `search`, a query and how many windows it matches, at the top,
-  /// or hides it for `None`.
+  /// Card `index`'s pose in the overview, shrunk as a search has it.
+  fn pose(&self, index: usize) -> Option<Pose> {
+    let pose = *self.arranged.poses.get(index)?;
+    let scale = self.empty_scales.get(index).copied().unwrap_or(1.0);
+    Some(Pose {
+      scale: pose.scale * scale,
+      ..pose
+    })
+  }
+
+  /// Shows `search`, a query and how many windows it matches, where the
+  /// style puts it, or hides it for `None`.
   pub(super) fn show_search(
     &mut self,
     search: Option<(&str, usize)>,
@@ -542,10 +569,22 @@ impl Screen {
     let Some(look) = &self.look else {
       return self.search.hide();
     };
+    let how = &style.search;
+    let text_size = how
+      .clamped_text_size()
+      .map_or(look.label_size, |size| size * self.scale_factor);
+    let (height, margin) = (look.room.size.1, look.room.area[1]);
     let search_look = SearchLook {
       width: look.room.size.0,
-      middle: look.room.area[1] / 2.0,
-      text_size: look.label_size,
+      middle: match how.position {
+        OverviewSearchPosition::Top => margin / 2.0,
+        OverviewSearchPosition::Middle => height / 2.0,
+        OverviewSearchPosition::Bottom => height - margin / 2.0,
+      },
+      text_size,
+      corner_radius: how
+        .clamped_corner_radius()
+        .map(|radius| radius * self.scale_factor),
       fill: style.surface,
       text: style.text,
       subtext: style.subtext,
@@ -714,6 +753,7 @@ impl Screen {
     self.displayed = None;
     self.front = None;
     self.arranged.poses.clear();
+    self.empty_scales.clear();
   }
 
   /// Whether `hwnd` is its window.

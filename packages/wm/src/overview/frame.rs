@@ -67,6 +67,7 @@ pub(super) fn overview_frame(
       corner_radius: look.corner_radius.max(0.0),
       font_family: look.font_family.clone(),
       cards: overview.cards(),
+      search: overview.search.clone(),
     },
     settings: state.overview.settings.panel(config, open),
   }

@@ -9,7 +9,7 @@ use std::sync::{
 use crate::{
   overview::{
     settings::{OverviewSettings, OverviewSettingsAction},
-    style::OverviewCards,
+    style::{OverviewCards, OverviewSearch},
   },
   Color, Point, Rect,
 };
@@ -181,6 +181,9 @@ pub struct OverviewStyle {
 
   /// How the cards are laid out, sized and moved.
   pub cards: OverviewCards,
+
+  /// How the search looks and matches.
+  pub search: OverviewSearch,
 }
 
 /// What one of the WM's keybindings does in the open overview, which has

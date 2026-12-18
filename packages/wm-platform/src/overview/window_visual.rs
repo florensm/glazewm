@@ -29,17 +29,13 @@ use crate::{
 /// How opaque a window stays on its card while dragged off it.
 const LIFTED_OPACITY: f32 = 0.35;
 
-/// How opaque a search's miss stays.
-const MISS_OPACITY: f32 = 0.35;
-
-/// The grey laid over a miss, and how opaque.
+/// The grey laid over a miss.
 const VEIL: Color = Color {
   r: 128,
   g: 128,
   b: 128,
   a: 255,
 };
-const VEIL_OPACITY: f32 = 0.55;
 
 /// How a miss fades: without overshoot, in about a sixth of a second.
 const MISS_SPRING: SpringFeel = SpringFeel {
@@ -55,8 +51,8 @@ pub(super) struct WindowVisual {
   /// Its copy on each face.
   copies: Vec<WindowCopy>,
 
-  /// `Alpha`, `Lift`, `Miss` and `Stand`, which every copy's opacity
-  /// reads.
+  /// `Alpha`, `Lift`, `Miss`, `MissFade`, `MissVeil` and `Stand`, which
+  /// every copy's opacity reads.
   props: CompositionPropertySet,
 
   /// Every copy's border's color.
@@ -84,6 +80,9 @@ pub(super) struct WindowVisual {
 
   /// From 0 to 1 as a search misses it, greying and fading it.
   miss: Spring,
+
+  /// Whether a search hides it altogether.
+  is_gone: bool,
 }
 
 /// A window's sprite and border on one face, and the face's content they
@@ -114,6 +113,8 @@ impl WindowVisual {
         props.InsertScalar(h!("Alpha"), 1.0)?;
         props.InsertScalar(h!("Lift"), 1.0)?;
         props.InsertScalar(h!("Stand"), 0.0)?;
+        props.InsertScalar(h!("MissFade"), 0.0)?;
+        props.InsertScalar(h!("MissVeil"), 0.0)?;
         let miss =
           Spring::bind(&compositor, &props, "Miss", MISS_SPRING, 0.01)?;
         Ok((props, miss, compositor.CreateColorBrush()?))
@@ -139,6 +140,7 @@ impl WindowVisual {
       corner_radius: 0.0,
       thumbnail,
       miss,
+      is_gone: false,
     };
     visual.set_parents(parents)?;
     Ok(visual)
@@ -223,9 +225,22 @@ impl WindowVisual {
     &self.feed
   }
 
-  /// Greys and fades it out as a search's miss, or brings it back.
-  pub fn set_miss(&self, is_miss: bool) -> crate::Result<()> {
+  /// Shows it as a search's miss, `fade` of its opacity gone and `veil`
+  /// grey, or brings it back.
+  pub fn set_miss(
+    &mut self,
+    is_miss: bool,
+    (fade, veil): (f32, f32),
+  ) -> crate::Result<()> {
+    self.props.InsertScalar(h!("MissFade"), fade)?;
+    self.props.InsertScalar(h!("MissVeil"), veil)?;
+    self.is_gone = is_miss && fade >= 1.0;
     self.miss.aim(if is_miss { 1.0 } else { 0.0 })
+  }
+
+  /// Whether a search hides it, so a click can't pick it.
+  pub fn is_gone(&self) -> bool {
+    self.is_gone
   }
 
   /// Where it is, in its card's content's pixels.
@@ -426,8 +441,7 @@ fn copy(
   let fade = |visual: &windows::UI::Composition::Visual, shown: &str| {
     let animation = compositor.CreateExpressionAnimationWithExpression(
       &HSTRING::from(format!(
-        "{shown} * s.Alpha * s.Lift * (1 - s.Miss * {})",
-        1.0 - MISS_OPACITY
+        "{shown} * s.Alpha * s.Lift * (1 - s.Miss * s.MissFade)"
       )),
     )?;
     animation.SetReferenceParameter(h!("f"), ready)?;
@@ -447,9 +461,8 @@ fn copy(
   veil.SetRelativeSizeAdjustment(Vector2 { X: 1.0, Y: 1.0 })?;
   veil
     .SetBrush(&compositor.CreateColorBrushWithColor(to_ui_color(VEIL))?)?;
-  let wash = compositor.CreateExpressionAnimationWithExpression(
-    &HSTRING::from(format!("s.Miss * {VEIL_OPACITY}")),
-  )?;
+  let wash = compositor
+    .CreateExpressionAnimationWithExpression(h!("s.Miss * s.MissVeil"))?;
   wash.SetReferenceParameter(h!("s"), props)?;
   veil.StartAnimation(h!("Opacity"), &wash)?;
   sprite.Children()?.InsertAtTop(&veil)?;

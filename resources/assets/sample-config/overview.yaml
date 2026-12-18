@@ -40,6 +40,18 @@ overview:
   # Length of the closing; unset for duration_ms.
   # close_duration_ms: 250
 
+  # Typing searches window titles and app names.
+  # search:
+  #   # 'top', 'middle' or 'bottom'.
+  #   position: "top"
+  #   # Also match letters in order, e.g. 'vsc' for Visual Studio Code.
+  #   fuzzy: false
+  #   # What misses look like: 'dim', 'hide' or 'none'.
+  #   misses: "dim"
+  #   # Cards with no hits: how dark they turn, and how large they stay.
+  #   empty_card_dim: 0
+  #   empty_card_scale: 1
+
   # Opening the overview by resting the cursor in a corner: 'top_left',
   # 'top_right', 'bottom_left' or 'bottom_right', after `delay_ms`.
   # hot_corner:

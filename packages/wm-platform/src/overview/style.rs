@@ -106,6 +106,10 @@ pub struct OverviewCustomLayout {
   /// Cards further than this from the front one are hidden, at most 64.
   pub shown: u32,
 
+  /// Cards per row, which the up and down keys move by; 0 for one row.
+  /// 1 makes a column, moved through with up and down.
+  pub columns: u32,
+
   /// How many of a side's last steps repeat past its list, from 1.
   pub repeat: u32,
 
@@ -139,6 +143,7 @@ impl Default for OverviewCustomLayout {
       follow_selection: true,
       card_size: [0.5, 0.55],
       shown: 6,
+      columns: 0,
       repeat: 1,
       swing_center: [0.0, 2.0],
       orbit_radius: 0.42,
@@ -177,6 +182,15 @@ impl OverviewCustomLayout {
     usize::try_from(self.shown.min(64)).unwrap_or(64)
   }
 
+  /// `columns` among `count` cards, at most 64; all of them for 0.
+  #[must_use]
+  pub fn clamped_columns(&self, count: usize) -> usize {
+    match usize::try_from(self.columns.min(64)).unwrap_or(0) {
+      0 => count.max(1),
+      columns => columns,
+    }
+  }
+
   /// `repeat`, at least 1; more than a side's steps repeats all of them.
   #[must_use]
   pub fn clamped_repeat(&self) -> usize {
@@ -205,6 +219,163 @@ impl OverviewCustomLayout {
       .chain(&self.after)
       .chain(self.before.iter().flatten())
       .any(|pose| pose.bend.is_some_and(|bend| bend != 0.0))
+  }
+}
+
+/// Where the search box sits.
+#[derive(
+  Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum OverviewSearchPosition {
+  /// In the margin above the cards.
+  #[default]
+  Top,
+
+  /// In the middle of the screen, over the cards.
+  Middle,
+
+  /// In the margin below the cards.
+  Bottom,
+}
+
+/// How the windows a search misses look.
+#[derive(
+  Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum OverviewSearchMisses {
+  /// Greyed and faded to `miss_opacity`.
+  #[default]
+  Dim,
+
+  /// Gone from their cards, and not picked by a click.
+  Hide,
+
+  /// As they are.
+  None,
+}
+
+/// What a search looks through.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OverviewSearchField {
+  /// Windows' titles.
+  Title,
+
+  /// Windows' process names.
+  App,
+
+  /// Workspaces' names, matched when no window is.
+  Workspace,
+}
+
+/// How the overview's search looks and matches.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(default, rename_all(serialize = "camelCase"))]
+pub struct OverviewSearch {
+  pub position: OverviewSearchPosition,
+
+  /// Height of the box's text, in logical pixels, from 8 to 48; `None`
+  /// for the cards' `label_size`.
+  pub text_size: Option<f32>,
+
+  /// Rounding of the box, in logical pixels; `None` for round ends.
+  pub corner_radius: Option<f32>,
+
+  pub misses: OverviewSearchMisses,
+
+  /// How opaque a dimmed miss stays, from 0 to 1.
+  pub miss_opacity: f32,
+
+  /// What it looks through.
+  #[serde(rename = "match")]
+  pub fields: Vec<OverviewSearchField>,
+
+  /// Whether a word also matches its letters in order with others
+  /// between, e.g. `vsc` in "Visual Studio Code".
+  pub fuzzy: bool,
+
+  /// How dark a card with no matching window turns, from 0 (not at all)
+  /// to 0.9.
+  pub empty_card_dim: f32,
+
+  /// The size of a card with no matching window, times its own, from 0.5
+  /// to 1.
+  pub empty_card_scale: f32,
+}
+
+impl Default for OverviewSearch {
+  fn default() -> Self {
+    Self {
+      position: OverviewSearchPosition::default(),
+      text_size: None,
+      corner_radius: None,
+      misses: OverviewSearchMisses::default(),
+      miss_opacity: 0.35,
+      fields: vec![
+        OverviewSearchField::Title,
+        OverviewSearchField::App,
+        OverviewSearchField::Workspace,
+      ],
+      fuzzy: false,
+      empty_card_dim: 0.0,
+      empty_card_scale: 1.0,
+    }
+  }
+}
+
+impl OverviewSearch {
+  /// `text_size` within 8 and 48, or `None` to take the labels'.
+  #[must_use]
+  pub fn clamped_text_size(&self) -> Option<f32> {
+    self
+      .text_size
+      .filter(|size| size.is_finite())
+      .map(|size| size.clamp(8.0, 48.0))
+  }
+
+  /// `corner_radius`, at least 0, or `None` for round ends.
+  #[must_use]
+  pub fn clamped_corner_radius(&self) -> Option<f32> {
+    self
+      .corner_radius
+      .filter(|radius| radius.is_finite())
+      .map(|radius| radius.max(0.0))
+  }
+
+  /// How much of a miss's opacity goes, and how grey it turns, from 0
+  /// to 1.
+  #[must_use]
+  pub fn miss_look(&self) -> (f32, f32) {
+    match self.misses {
+      OverviewSearchMisses::Dim => (
+        1.0
+          - clamped(
+            self.miss_opacity,
+            (0.0, 1.0),
+            Self::default().miss_opacity,
+          ),
+        0.55,
+      ),
+      OverviewSearchMisses::Hide => (1.0, 0.0),
+      OverviewSearchMisses::None => (0.0, 0.0),
+    }
+  }
+
+  #[must_use]
+  pub fn looks_in(&self, field: OverviewSearchField) -> bool {
+    self.fields.contains(&field)
+  }
+
+  #[must_use]
+  pub fn clamped_empty_card_dim(&self) -> f32 {
+    clamped(self.empty_card_dim, (0.0, 0.9), 0.0)
+  }
+
+  #[must_use]
+  pub fn clamped_empty_card_scale(&self) -> f32 {
+    clamped(self.empty_card_scale, (0.5, 1.0), 1.0)
   }
 }
 

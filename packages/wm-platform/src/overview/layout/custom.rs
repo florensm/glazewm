@@ -214,7 +214,7 @@ pub(super) fn arrange(
     .collect();
   Arranged {
     poses,
-    columns: count.max(1),
+    columns: custom.clamped_columns(count),
   }
 }
 

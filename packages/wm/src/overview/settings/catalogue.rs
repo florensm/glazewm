@@ -8,7 +8,7 @@
 
 use serde_json::Value;
 use wm_common::{HotCorner, OverviewConfig};
-use wm_platform::Color;
+use wm_platform::{Color, OverviewSearchMisses};
 
 /// Reads a setting's value out of what has it.
 pub(super) type Get<T> = fn(&T) -> Value;
@@ -44,18 +44,25 @@ pub(super) enum Group {
   Cards,
   Motion,
   Overview,
+  Search,
   Look,
 }
 
 impl Group {
-  pub const ALL: [Self; 4] =
-    [Self::Cards, Self::Motion, Self::Overview, Self::Look];
+  pub const ALL: [Self; 5] = [
+    Self::Cards,
+    Self::Motion,
+    Self::Overview,
+    Self::Search,
+    Self::Look,
+  ];
 
   pub fn title(self) -> &'static str {
     match self {
       Self::Cards => "Cards",
       Self::Motion => "Motion",
       Self::Overview => "Overview",
+      Self::Search => "Search",
       Self::Look => "Look",
     }
   }
@@ -341,6 +348,97 @@ pub(super) static SETTINGS: &[Setting<OverviewConfig>] = &[
         .then_some("Only with a hot corner.")
     },
     "How long the cursor rests in the corner first.",
+  ),
+  setting(
+    "search.position",
+    Group::Search,
+    choice(&["\"top\"", "\"middle\"", "\"bottom\""]),
+    field!(search.position),
+    never,
+    "Where the search box sits: above the cards, over their middle, or \
+     below them.",
+  ),
+  setting(
+    "search.text_size",
+    Group::Search,
+    Kind::Choice {
+      options: &["null", "12", "15", "18", "22", "28", "36"],
+      unset: "as labels",
+    },
+    field!(search.text_size),
+    never,
+    "Height of the search box's text; unset for the cards' label_size.",
+  ),
+  setting(
+    "search.corner_radius",
+    Group::Search,
+    Kind::Choice {
+      options: &["null", "0", "4", "8", "12"],
+      unset: "round",
+    },
+    field!(search.corner_radius),
+    never,
+    "Rounding of the search box; unset for round ends.",
+  ),
+  setting(
+    "search.match",
+    Group::Search,
+    choice(&[
+      "[\"title\",\"app\",\"workspace\"]",
+      "[\"title\",\"app\"]",
+      "[\"title\"]",
+      "[\"app\"]",
+      "[\"workspace\"]",
+    ]),
+    field!(search.fields),
+    never,
+    "What typing looks through: window titles, app names and workspace \
+     names.",
+  ),
+  setting(
+    "search.fuzzy",
+    Group::Search,
+    choice(&["false", "true"]),
+    field!(search.fuzzy),
+    never,
+    "Whether a word also matches its letters in order with others between, \
+     e.g. vsc in Visual Studio Code.",
+  ),
+  setting(
+    "search.misses",
+    Group::Search,
+    choice(&["\"dim\"", "\"hide\"", "\"none\""]),
+    field!(search.misses),
+    never,
+    "How the windows a search misses look: greyed and faded, gone, or as \
+     they are.",
+  ),
+  setting(
+    "search.miss_opacity",
+    Group::Search,
+    number(0.0, 1.0, 0.05, Unit::None),
+    field!(search.miss_opacity),
+    |overview| {
+      (overview.search.misses != OverviewSearchMisses::Dim)
+        .then_some("Only with misses: dim.")
+    },
+    "How opaque a dimmed miss stays.",
+  ),
+  setting(
+    "search.empty_card_dim",
+    Group::Search,
+    number(0.0, 0.9, 0.05, Unit::None),
+    field!(search.empty_card_dim),
+    never,
+    "How dark a card with no matching window turns.",
+  ),
+  setting(
+    "search.empty_card_scale",
+    Group::Search,
+    number(0.5, 1.0, 0.05, Unit::None),
+    field!(search.empty_card_scale),
+    never,
+    "How large a card with no matching window stays, times its size.",
   ),
   setting(
     "look.corner_radius",

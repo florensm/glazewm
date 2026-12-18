@@ -250,7 +250,8 @@ impl Overview {
     };
     let first =
       self.selection.as_ref().map_or(self.keyboard, |s| s.screen);
-    let matches = search(&self.query, &frame.screens, first);
+    let matches =
+      search(&self.query, &frame.screens, first, &frame.style.search);
     let is_searching = !self.query.trim().is_empty();
 
     let style = frame.style.clone();
@@ -263,7 +264,10 @@ impl Overview {
       let search = (index == self.keyboard && !self.query.is_empty())
         .then_some((self.query.as_str(), matches.windows.len()));
       let result = screen
-        .set_misses(is_searching.then_some(&matches.windows))
+        .set_misses(
+          is_searching.then_some(&matches.windows),
+          &style.search,
+        )
         .and_then(|()| screen.show_search(search, &style, fonts));
       if let Err(err) = result {
         tracing::debug!("Failed to show the search: {err}");

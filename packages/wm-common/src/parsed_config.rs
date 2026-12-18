@@ -5,8 +5,8 @@ use wm_platform::{
   BackdropOverlayParams, BorderGlow, BorderOverlayParams, Color,
   CornerStyle, GrabModifier, Key, Keybinding, LengthUnit, LengthValue,
   OpacityValue, OverviewCards, OverviewCustomLayout, OverviewEasing,
-  OverviewLayout, OverviewTransition, ParticleEffects, ParticleLook,
-  RectDelta,
+  OverviewLayout, OverviewSearch, OverviewTransition, ParticleEffects,
+  ParticleLook, RectDelta,
 };
 
 use crate::{app_command::InvokeCommand, Layout};
@@ -699,6 +699,9 @@ pub struct OverviewConfig {
   /// all) to 0.8.
   pub selection_dim: f32,
 
+  /// How the search looks and matches.
+  pub search: OverviewSearch,
+
   /// Opening the overview by resting the cursor in a corner.
   pub hot_corner: OverviewHotCornerConfig,
 
@@ -725,6 +728,7 @@ impl Default for OverviewConfig {
       show_labels: cards.show_labels,
       lean: cards.lean,
       selection_dim: cards.selection_dim,
+      search: OverviewSearch::default(),
       hot_corner: OverviewHotCornerConfig::default(),
       look: OverviewLookConfig::default(),
     }
@@ -2814,7 +2818,10 @@ where
 mod tests {
   use std::str::FromStr;
 
-  use wm_platform::{OverviewCards, ParticleStyle};
+  use wm_platform::{
+    OverviewCards, OverviewSearchField, OverviewSearchMisses,
+    OverviewSearchPosition, ParticleStyle,
+  };
 
   use super::{
     rgba, BackdropEffectConfig, BorderEffectConfig, BorderGlow,
@@ -3104,6 +3111,29 @@ mod tests {
     assert!(custom.hide_backs);
     assert_eq!(custom.before, None);
     assert_eq!(custom.shown, OverviewCustomLayout::default().shown);
+  }
+
+  #[test]
+  fn overview_reads_its_search() {
+    let config =
+      serde_json::from_value::<OverviewConfig>(serde_json::json!({
+        "search": {
+          "position": "bottom",
+          "misses": "hide",
+          "match": ["title"],
+          "fuzzy": true,
+          "empty_card_dim": 0.5,
+        },
+      }))
+      .expect("search settings should parse");
+
+    let search = &config.search;
+    assert_eq!(search.position, OverviewSearchPosition::Bottom);
+    assert_eq!(search.misses, OverviewSearchMisses::Hide);
+    assert_eq!(search.fields, [OverviewSearchField::Title]);
+    assert!(search.fuzzy);
+    assert!((search.clamped_empty_card_dim() - 0.5).abs() < f32::EPSILON);
+    assert_eq!(search.text_size, None);
   }
 
   #[test]

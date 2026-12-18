@@ -26,6 +26,7 @@ use super::{
   face::Face,
   layout::{strip_width, Area, Pose, Room, STRIPS},
   motion::{size, CardHandles, CardProps, Track},
+  style::OverviewSearch,
   text::TextPicture,
   window_visual::WindowVisual,
 };
@@ -354,15 +355,31 @@ impl Card {
     })
   }
 
-  /// Greys and fades its windows `matches` lacks, or brings every one
-  /// back for `None`.
+  /// Shows its windows `matches` lacks as `search` has misses look, or
+  /// brings every one back for `None`; dims and shrinks it as `search`
+  /// has an empty card while it holds none of them. Returns whether it
+  /// is empty so.
   pub fn set_misses(
-    &self,
+    &mut self,
     matches: Option<&HashSet<isize>>,
-  ) -> crate::Result<()> {
-    self.windows.iter().try_for_each(|window| {
-      window.set_miss(matches.is_some_and(|m| !m.contains(&window.hwnd())))
-    })
+    search: &OverviewSearch,
+  ) -> crate::Result<bool> {
+    let look = search.miss_look();
+    let mut is_empty = matches.is_some();
+    for window in &mut self.windows {
+      let is_miss = matches.is_some_and(|m| !m.contains(&window.hwnd()));
+      is_empty &= is_miss;
+      window.set_miss(is_miss, look)?;
+    }
+    if is_empty {
+      self.props.set_empty(
+        search.clamped_empty_card_dim(),
+        search.clamped_empty_card_scale(),
+      )?;
+    } else {
+      self.props.set_empty(0.0, 1.0)?;
+    }
+    Ok(is_empty)
   }
 
   /// Window `hwnd`'s rect on the card, in its own pixels (x, y, width,
@@ -420,6 +437,7 @@ impl Card {
       .windows
       .iter()
       .rev()
+      .filter(|window| !window.is_gone())
       .find(|window| window.rect().contains_point(&crate::Point { x, y }))
       .map(WindowVisual::hwnd)
   }

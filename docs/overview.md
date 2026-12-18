@@ -77,7 +77,8 @@ act on the overview's selection instead:
 Type to search every window's title and app name (each word must match), and the workspaces'
 names. Windows it misses go grey and fade on their cards, which stay where they are. The best
 match is selected, so `enter` goes to it. A box at the top of the screen shows the query and how
-many windows match.
+many windows match. Where the box sits, what it matches and how misses and empty cards look are
+set under [`search`](config/Overview.md#search).
 
 - `backspace` deletes a character, `ctrl+backspace` a word.
 - The first `escape` clears the search.

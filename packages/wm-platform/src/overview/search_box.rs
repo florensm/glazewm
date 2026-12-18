@@ -1,5 +1,5 @@
-//! The search box: what is typed, and how many windows it matches, at the
-//! top of the screen with the keyboard.
+//! The search box: what is typed, and how many windows it matches, on
+//! the screen with the keyboard.
 
 use windows::{
   Foundation::Numerics::{Vector2, Vector3},
@@ -23,6 +23,10 @@ pub(super) struct SearchLook {
   pub middle: f32,
 
   pub text_size: f32,
+
+  /// Rounding of the box; `None` for round ends.
+  pub corner_radius: Option<f32>,
+
   pub fill: Color,
   pub text: Color,
   pub subtext: Color,
@@ -127,9 +131,12 @@ impl SearchBox {
     })?;
     self.fill.SetSize(size(width, height))?;
     self.geometry.SetSize(size(width, height))?;
+    let radius = look
+      .corner_radius
+      .map_or(height / 2.0, |radius| radius.min(height / 2.0));
     self.geometry.SetCornerRadius(Vector2 {
-      X: height / 2.0,
-      Y: height / 2.0,
+      X: radius,
+      Y: radius,
     })?;
     self.brush.SetColor(to_ui_color(look.fill))?;
 

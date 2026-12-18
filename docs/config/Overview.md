@@ -11,6 +11,7 @@ overview:
     follow_selection: true
     card_size: [0.5, 0.55]
     shown: 6
+    columns: 0
     repeat: 1
     swing_center: [0, 2]
     orbit_radius: 0.42
@@ -33,6 +34,16 @@ overview:
   easing: "smooth"
   duration_ms: 380
   close_duration_ms: null
+  search:
+    position: "top"
+    text_size: null
+    corner_radius: null
+    match: ["title", "app", "workspace"]
+    fuzzy: false
+    misses: "dim"
+    miss_opacity: 0.35
+    empty_card_dim: 0
+    empty_card_scale: 1
   hot_corner:
     corner: "none"
     delay_ms: 300
@@ -85,6 +96,9 @@ unless `before` is set.
 - `card_size`: the largest a card is at `scale: 1`, as parts of the screen's `[width, height]`,
   each `0.05` to `1`, times [`card_scale`](#card-scale). Default: `[0.5, 0.55]`.
 - `shown`: cards further than this from the front one are hidden, `0` to `64`. Default: `6`.
+- `columns`: cards per row, which `up` and `down` move by. `0` (default) is one row, moved
+  through with `left` and `right`; `1` is a column, moved through with `up` and `down` too, for
+  layouts going down the screen; `4` suits a grid of 4 columns.
 - `repeat`: how many of the last steps repeat past the list, as a pattern. `2` with places going
   up then down makes a zigzag. Default: `1`.
 - `swing_center`: the point `swing` turns cards about, right of and below the screen's middle, as
@@ -197,6 +211,39 @@ overview:
   `1500`. Default: `380`.
 - `close_duration_ms`: length of the closing, `0` to `1500`; unset (default) for
   `duration_ms`.
+
+## Search
+
+How the search looks and what it matches, under `overview.search`. See
+[Search](../overview.md#search) for how it works.
+
+- `position`: where the box sits: `top` (default) in the margin above the cards, `middle` over
+  them, or `bottom` in the margin below them.
+- `text_size`: height of the box's text, `8` to `48`. Unset (default) takes
+  [`label_size`](#labels).
+- `corner_radius`: rounding of the box. Unset (default) rounds its ends fully.
+- `match`: what typing looks through, any of `title` (windows' titles), `app` (their process
+  names) and `workspace` (workspaces' names, matched when no window is). Default: all three.
+- `fuzzy`: whether a word also matches its letters in order with others between, e.g. `vsc` in
+  "Visual Studio Code". Plain matches still rank first. Default: `false`.
+- `misses`: how the windows a search misses look: `dim` (default) greys and fades them, `hide`
+  takes them off their cards (a click there no longer picks them), `none` leaves them as they
+  are.
+- `miss_opacity`: how opaque a dimmed miss stays, `0` to `1`. Default: `0.35`.
+- `empty_card_dim`: how dark a card with no matching window turns, `0` to `0.9`. Default: `0`.
+- `empty_card_scale`: how large a card with no matching window stays, times its size, `0.5` to
+  `1`. Default: `1`.
+
+```yaml
+overview:
+  search:
+    position: "middle"
+    text_size: 22
+    fuzzy: true
+    misses: "hide"
+    empty_card_dim: 0.5
+    empty_card_scale: 0.85
+```
 
 ## Hot corner
 
