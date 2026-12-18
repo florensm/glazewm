@@ -16,6 +16,8 @@ overview:
     swing_center: [0, 2]
     orbit_radius: 0.42
     hide_backs: true
+    wobble: {}
+    wobble_seed: 0
     front: {}
     after:
       - { x: 0.27 }
@@ -102,6 +104,10 @@ for each key it leaves out:
   width, `0.05` to `2`. Default: `0.42`.
 - `hide_backs`: whether cards turned away from you fade out instead of showing their backs.
   Default: `true`.
+- `wobble`: how far each card strays from its place at most, as a place's keys: `{ roll: 4 }`
+  turns each card up to 4 degrees either way. Each card's amounts are picked at random but the
+  same every time, and a card keeps its own as it moves. Default: `{}`, none.
+- `wobble_seed`: another number picks other amounts. Default: `0`.
 - `front`: the front card's place. Default: `{}`, in the middle.
 - `after`: the places of the cards after the front one, nearest first. Default: a row going
   back, `[{ x: 0.27, z: -0.22, turn: -50 }, { x: 0.35 }]`.
@@ -220,6 +226,27 @@ overview:
       - { z: 0.32 }
       - { z: 0.48 }
       - { z: 0.48 }
+```
+
+##### Desk
+
+The grid, scattered like photos on a desk: each card turned and pushed a little off its place.
+
+```yaml
+overview:
+  layout:
+    follow_selection: false
+    center: true
+    card_size: [0.25, 0.25]
+    shown: 64
+    columns: 3
+    repeat: 3
+    wobble: { x: 0.012, y: 0.015, roll: 5 }
+    wobble_seed: 3
+    after:
+      - { x: 0.27 }
+      - { x: 0.54 }
+      - { x: 0, y: 0.29 }
 ```
 
 ##### Fan

@@ -16,6 +16,8 @@ overview:
   #     - { z: 0.32 }
   #     - { z: 0.48 }
   #     - { z: 0.48 }
+  #   # Each card strays from its place by up to this, the same each time.
+  #   wobble: { roll: 3 }
   # Times the layout's card_size, from 0.5 to 2.
   card_scale: 1
   margin: 64

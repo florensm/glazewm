@@ -163,3 +163,15 @@ fn a_fan_keeps_its_front_card_upright_and_highest() {
   assert!((cards[6].roll - cards[5].roll - 4.0).abs() < 1e-3);
   assert!(shown_on_screen(&poses("Fan", 12, 0)));
 }
+
+#[test]
+fn a_desk_is_the_grid_turned_and_moved_a_little() {
+  let (desk, grid) = (poses("Desk", 7, 0), poses("Grid", 7, 0));
+  for (card, at) in desk.iter().zip(&grid) {
+    assert!(card.roll.abs() <= 5.0 + 1e-3 && card.roll != 0.0);
+    // Within the wobble, and the centering, of the grid's place.
+    assert!((card.x - at.x).abs() < 0.05 * ROOM.size.0);
+    assert!((card.y - at.y).abs() < 0.05 * ROOM.size.1);
+  }
+  assert!(shown_on_screen(&poses("Desk", 9, 0)));
+}

@@ -82,6 +82,27 @@ impl Place {
     self.zip(to.zip(from, |to, from| to - from), |at, by| at + by * times)
   }
 
+  /// This place strayed by up to `amounts` (unset fields not at all),
+  /// each field by its own amount from `strays`, from -1 to 1.
+  fn wobbled(self, amounts: &OverviewPose, strays: [f32; 11]) -> Self {
+    let by = |amount: Option<f32>, stray: f32| {
+      amount.filter(|amount| amount.is_finite()).unwrap_or(0.0) * stray
+    };
+    Self {
+      x: self.x + by(amounts.x, strays[0]),
+      y: self.y + by(amounts.y, strays[1]),
+      z: self.z + by(amounts.z, strays[2]),
+      scale: self.scale + by(amounts.scale, strays[3]),
+      roll: self.roll + by(amounts.roll, strays[4]),
+      tilt: self.tilt + by(amounts.tilt, strays[5]),
+      turn: self.turn + by(amounts.turn, strays[6]),
+      swing: self.swing + by(amounts.swing, strays[7]),
+      orbit: self.orbit + by(amounts.orbit, strays[8]),
+      bend: self.bend + by(amounts.bend, strays[9]),
+      opacity: self.opacity + by(amounts.opacity, strays[10]),
+    }
+  }
+
   /// Its mirror image about the screen's upright middle.
   fn mirrored(self) -> Self {
     Self {
@@ -177,6 +198,8 @@ pub(super) fn arrange(
       } else {
         (before.at(front - index), front - index)
       };
+      let place =
+        place.wobbled(&custom.wobble, strays(custom.wobble_seed, index));
       let (x, y) = swung(
         (
           center_x + place.x * room.size.0,
@@ -218,6 +241,23 @@ pub(super) fn arrange(
     poses,
     columns: custom.clamped_columns(count),
   }
+}
+
+/// Card `index`'s 11 amounts from -1 to 1 under `seed`: the same each
+/// time, and unlike its neighbours'.
+fn strays(seed: u32, index: usize) -> [f32; 11] {
+  let mut state = (u64::from(seed) << 32) ^ index as u64;
+  std::array::from_fn(|_| {
+    // SplitMix64: well spread even for neighbouring seeds and indices.
+    state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    let mut z = state;
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^= z >> 31;
+    #[allow(clippy::cast_precision_loss)]
+    let unit = (z >> 40) as f32 / (1u64 << 24) as f32;
+    unit * 2.0 - 1.0
+  })
 }
 
 /// `poses` moved together so the middles of those shown span about
@@ -456,6 +496,41 @@ mod tests {
     assert!(close(poses[1].y, middle_y), "{poses:?}");
     assert!(close(poses[0].x + poses[2].x, 2.0 * middle_x));
     assert!(close(poses[3].x - poses[2].x, 0.2 * ROOM.size.0));
+  }
+
+  #[test]
+  fn wobble_strays_each_card_the_same_each_time_within_its_amounts() {
+    let still = OverviewLayout {
+      shown: 64,
+      ..OverviewLayout::default()
+    };
+    let wobbly = OverviewLayout {
+      wobble: OverviewPose {
+        roll: Some(5.0),
+        y: Some(0.02),
+        ..OverviewPose::default()
+      },
+      wobble_seed: 7,
+      ..still.clone()
+    };
+    let (a, b) = (
+      arrange(&wobbly, &ROOM, 12, 3).poses,
+      arrange(&wobbly, &ROOM, 12, 3).poses,
+    );
+    assert_eq!(a, b);
+    let plain = arrange(&still, &ROOM, 12, 3).poses;
+    for (wobbled, plain) in a.iter().zip(&plain) {
+      assert!((wobbled.roll - plain.roll).abs() <= 5.0 + 1e-4);
+      assert!((wobbled.y - plain.y).abs() <= 0.02 * ROOM.size.1 + 1e-2);
+      assert!(close(wobbled.x, plain.x), "x isn't wobbled");
+    }
+    let rolls = a.iter().map(|pose| pose.roll).collect::<Vec<_>>();
+    assert!(rolls.windows(2).all(|pair| !close(pair[0], pair[1])));
+    let reseeded = OverviewLayout {
+      wobble_seed: 8,
+      ..wobbly
+    };
+    assert_ne!(arrange(&reseeded, &ROOM, 12, 3).poses, a);
   }
 
   #[test]

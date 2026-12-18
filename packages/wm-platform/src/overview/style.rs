@@ -127,6 +127,13 @@ pub struct OverviewLayout {
   /// about the middle of the room, whatever their count.
   pub center: bool,
 
+  /// How far each card strays from its place at most, field by field, by
+  /// a pseudo-random amount from -1 to 1 times this, the same each time.
+  pub wobble: OverviewPose,
+
+  /// Picks the wobble's amounts; another seed strays differently.
+  pub wobble_seed: u32,
+
   pub front: OverviewPose,
 
   /// The cards after the front one, nearest first, each from the one
@@ -152,6 +159,8 @@ impl Default for OverviewLayout {
       orbit_radius: 0.42,
       hide_backs: true,
       center: false,
+      wobble: OverviewPose::default(),
+      wobble_seed: 0,
       front: OverviewPose::default(),
       after: vec![
         OverviewPose {
@@ -248,6 +257,7 @@ impl OverviewLayout {
   #[must_use]
   pub fn bends(&self) -> bool {
     std::iter::once(&self.front)
+      .chain(std::iter::once(&self.wobble))
       .chain(&self.after)
       .chain(self.before.iter().flatten())
       .any(OverviewPose::bends)
