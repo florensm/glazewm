@@ -8,7 +8,7 @@
 
 use serde_json::Value;
 use wm_common::{HotCorner, OverviewConfig};
-use wm_platform::{Color, OverviewSearchMisses};
+use wm_platform::{Color, OverviewSearchMisses, OverviewTransition};
 
 /// Reads a setting's value out of what has it.
 pub(super) type Get<T> = fn(&T) -> Value;
@@ -261,6 +261,38 @@ pub(super) static SETTINGS: &[Setting<OverviewConfig>] = &[
     never,
     "How the overview comes in and goes: the desktop zooming into its \
      card, the cards fading in or rising from below, or at once.",
+  ),
+  setting(
+    "open.stagger_ms",
+    Group::Motion,
+    number(0.0, 200.0, 5.0, Unit::Milliseconds),
+    field!(open.stagger_ms),
+    no_transition,
+    "Between one card's start and the next's as the overview opens.",
+  ),
+  setting(
+    "open.order",
+    Group::Motion,
+    choice(STAGGER_ORDERS),
+    field!(open.order),
+    unstaggered_open,
+    "The order cards come in, one after another.",
+  ),
+  setting(
+    "close.stagger_ms",
+    Group::Motion,
+    number(0.0, 200.0, 5.0, Unit::Milliseconds),
+    field!(close.stagger_ms),
+    no_transition,
+    "Between one card's start and the next's as the overview closes.",
+  ),
+  setting(
+    "close.order",
+    Group::Motion,
+    choice(STAGGER_ORDERS),
+    field!(close.order),
+    unstaggered_close,
+    "The order cards go, one after another.",
   ),
   setting(
     "easing",
@@ -553,6 +585,36 @@ pub(super) static SETTINGS: &[Setting<OverviewConfig>] = &[
     "Secondary text, e.g. the search's hit count.",
   ),
 ];
+
+/// The orders cards can open and close in, as the config writes them.
+const STAGGER_ORDERS: &[&str] = &[
+  "\"from_selected\"",
+  "\"to_selected\"",
+  "\"left_to_right\"",
+  "\"right_to_left\"",
+  "\"top_to_bottom\"",
+  "\"bottom_to_top\"",
+  "\"random\"",
+];
+
+fn no_transition(overview: &OverviewConfig) -> Option<&'static str> {
+  (overview.transition == OverviewTransition::None)
+    .then_some("Not with transition: none.")
+}
+
+fn unstaggered_open(overview: &OverviewConfig) -> Option<&'static str> {
+  no_transition(overview).or_else(|| {
+    (overview.open.stagger_ms == 0)
+      .then_some("Only with open.stagger_ms above 0.")
+  })
+}
+
+fn unstaggered_close(overview: &OverviewConfig) -> Option<&'static str> {
+  no_transition(overview).or_else(|| {
+    (overview.close.stagger_ms == 0)
+      .then_some("Only with close.stagger_ms above 0.")
+  })
+}
 
 fn fills_room(overview: &OverviewConfig) -> Option<&'static str> {
   overview.layout.has_rows().then_some(

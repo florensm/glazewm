@@ -444,7 +444,7 @@ impl Overview {
         .sync_screens(&frame, false, Stage::Real)
         .and_then(|()| {
           self.screens.iter_mut().try_for_each(|screen| {
-            screen.go(None, Stage::Real, Timing::instant())
+            screen.go(None, Stage::Real, Timing::instant()).map(|_| ())
           })
         });
     if let Err(err) = shown {
@@ -503,8 +503,8 @@ impl Overview {
       return;
     }
 
-    self.zoom(Some(Stage::Real), Stage::Open);
-    self.after_zoom(MARK_TIMER);
+    let length = self.zoom(Some(Stage::Real), Stage::Open);
+    self.set_timer(MARK_TIMER, length);
     if has_thumbnails {
       self.pacer.start(self.control, WM_PLACE_THUMBNAILS);
     }
@@ -580,48 +580,58 @@ impl Overview {
     self.frame = Some(frame);
     self.is_marked = false;
     self.unmark();
-    self.zoom(None, Stage::Real);
-    if !self.after_zoom(CLOSE_TIMER) {
+    let length = self.zoom(None, Stage::Real);
+    if !self.set_timer(CLOSE_TIMER, length) {
       self.close();
     }
   }
 
-  /// Sets timer `timer` to fire once the zoom of the shown frame's style
-  /// ends. Returns whether it did: not for a zoom taking no time.
-  fn after_zoom(&self, timer: usize) -> bool {
-    let Some(frame) = &self.frame else {
-      return false;
-    };
-    let duration = Duration::from_millis(u64::from(
-      frame.style.cards.transition_ms(self.is_closing),
-    ));
+  /// Sets timer `timer` to fire after `length`. Returns whether it did:
+  /// not for no time.
+  fn set_timer(&self, timer: usize, length: Duration) -> bool {
     // SAFETY: The timer is on the thread's own control window.
-    !duration.is_zero()
-      && unsafe { SetTimer(self.control, timer, millis(duration), None) }
+    !length.is_zero()
+      && unsafe { SetTimer(self.control, timer, millis(length), None) }
         != 0
   }
 
   /// Moves every screen from `from`, or from where it is, to `to`, as the
-  /// shown frame's style times it.
-  fn zoom(&mut self, from: Option<Stage>, to: Stage) {
+  /// shown frame's style times it. Returns how long the slowest takes,
+  /// its cards' staggered starts included.
+  fn zoom(&mut self, from: Option<Stage>, to: Stage) -> Duration {
     let Some(frame) = &self.frame else {
-      return;
+      return Duration::ZERO;
     };
     let cards = &frame.style.cards;
     let timing =
       Timing::new(cards.transition_ms(to == Stage::Real), cards.easing);
+    let mut length = timing.duration;
     for screen in &mut self.screens {
-      if let Err(err) = screen.go(from, to, timing) {
-        tracing::warn!("Failed to move an overview screen: {err}");
+      match screen.go(from, to, timing) {
+        Ok(taken) => length = length.max(taken),
+        Err(err) => {
+          tracing::warn!("Failed to move an overview screen: {err}");
+        }
       }
     }
-    self.settle_after_motion();
+    self.settle_after(length);
+    length
   }
 
-  /// Trims what the screens draw once the motion just started ends, or
-  /// at once for one taking no time.
+  /// Trims what the screens draw once a move within the overview just
+  /// started ends, or at once for one taking no time.
   fn settle_after_motion(&mut self) {
-    if !self.after_zoom(SETTLE_TIMER) {
+    let length = self.frame.as_ref().map_or(Duration::ZERO, |frame| {
+      Duration::from_millis(u64::from(
+        frame.style.cards.transition_ms(self.is_closing),
+      ))
+    });
+    self.settle_after(length);
+  }
+
+  /// Trims what the screens draw after `length`, or at once for none.
+  fn settle_after(&mut self, length: Duration) {
+    if !self.set_timer(SETTLE_TIMER, length) {
       self.settle();
     }
   }

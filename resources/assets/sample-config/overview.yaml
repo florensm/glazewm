@@ -40,6 +40,18 @@ overview:
   # Length of the closing; unset for duration_ms.
   # close_duration_ms: 250
 
+  # Where cards come in from and go to, as changes from where they rest,
+  # one after another `stagger_ms` apart, in `order`: 'from_selected',
+  # 'to_selected', 'left_to_right', 'right_to_left', 'top_to_bottom',
+  # 'bottom_to_top' or 'random'.
+  # open:
+  #   from: { y: 0.6, roll: 30, opacity: 0 }
+  #   stagger_ms: 40
+  #   order: "from_selected"
+  # close:
+  #   to: { z: -0.5, opacity: 0 }
+  #   stagger_ms: 20
+
   # Typing searches window titles and app names.
   # search:
   #   # 'top', 'middle' or 'bottom'.

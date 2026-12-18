@@ -429,6 +429,95 @@ pub enum OverviewTransition {
   None,
 }
 
+/// The order cards start their opening or closing in, one after another.
+#[derive(
+  Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum OverviewStaggerOrder {
+  /// Nearest the selected card first, spreading out.
+  #[default]
+  FromSelected,
+
+  /// Furthest from the selected card first, closing in.
+  ToSelected,
+
+  LeftToRight,
+  RightToLeft,
+  TopToBottom,
+  BottomToTop,
+
+  /// Shuffled, the same each time.
+  Random,
+}
+
+/// How cards come in as the overview opens: from where, and one after
+/// another in which order.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[serde(default, rename_all(serialize = "camelCase"))]
+pub struct OverviewCardsOpen {
+  /// Where cards start, as a change from where they rest, in place of
+  /// `transition`'s start; unset (default) keeps that.
+  pub from: OverviewCustomPose,
+
+  /// Between one card's start and the next's, from 0 to 200.
+  pub stagger_ms: u32,
+
+  pub order: OverviewStaggerOrder,
+}
+
+/// How cards go as the overview closes: to where, and one after another
+/// in which order.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(default, rename_all(serialize = "camelCase"))]
+pub struct OverviewCardsClose {
+  /// Where cards end, as a change from where they rest, in place of
+  /// `transition`'s end; unset (default) keeps that.
+  pub to: OverviewCustomPose,
+
+  /// Between one card's start and the next's, from 0 to 200.
+  pub stagger_ms: u32,
+
+  pub order: OverviewStaggerOrder,
+}
+
+impl Default for OverviewCardsClose {
+  fn default() -> Self {
+    Self {
+      to: OverviewCustomPose::default(),
+      stagger_ms: 0,
+      order: OverviewStaggerOrder::ToSelected,
+    }
+  }
+}
+
+/// The longest cards' starts spread over, so many cards still come in
+/// quickly.
+const STAGGER_SPREAD_MS: u32 = 1000;
+
+/// A step of `stagger_ms`, at most 200, shortened so `steps` of them
+/// spread over at most `STAGGER_SPREAD_MS`.
+fn stagger_step_ms(stagger_ms: u32, steps: usize) -> u32 {
+  let steps = u32::try_from(steps.max(1)).unwrap_or(u32::MAX);
+  stagger_ms.min(200).min(STAGGER_SPREAD_MS / steps)
+}
+
+impl OverviewCardsOpen {
+  /// Between starts, for `steps` steps of them.
+  #[must_use]
+  pub fn step_ms(&self, steps: usize) -> u32 {
+    stagger_step_ms(self.stagger_ms, steps)
+  }
+}
+
+impl OverviewCardsClose {
+  /// Between starts, for `steps` steps of them.
+  #[must_use]
+  pub fn step_ms(&self, steps: usize) -> u32 {
+    stagger_step_ms(self.stagger_ms, steps)
+  }
+}
+
 /// An easing curve's shape, by name.
 #[derive(
   Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize,
@@ -498,6 +587,12 @@ pub struct OverviewCards {
   /// Where cards go as they are selected, or found or missed by a search.
   pub states: OverviewCardStates,
 
+  /// How cards come in as it opens.
+  pub open: OverviewCardsOpen,
+
+  /// How cards go as it closes.
+  pub close: OverviewCardsClose,
+
   /// Columns of the grid, from 1 to 12; 0 picks however many show the
   /// cards largest.
   pub grid_columns: u32,
@@ -549,6 +644,8 @@ impl Default for OverviewCards {
       layout: OverviewLayout::default(),
       custom_layout: OverviewCustomLayout::default(),
       states: OverviewCardStates::default(),
+      open: OverviewCardsOpen::default(),
+      close: OverviewCardsClose::default(),
       grid_columns: 0,
       card_scale: 1.0,
       gap: 40.0,
@@ -674,7 +771,8 @@ fn clamped(value: f32, (min, max): (f32, f32), fallback: f32) -> f32 {
 #[cfg(test)]
 mod tests {
   use super::{
-    OverviewCards, OverviewEasing, OverviewLayout, OverviewTransition,
+    OverviewCards, OverviewCardsClose, OverviewCardsOpen, OverviewEasing,
+    OverviewLayout, OverviewTransition,
   };
 
   #[test]
@@ -708,6 +806,22 @@ mod tests {
     style.states.hit.bend = Some(-30.0);
     assert!(style.bends());
     assert!(style.states.moves());
+  }
+
+  #[test]
+  fn staggers_spread_over_a_second_at_most() {
+    let open = OverviewCardsOpen {
+      stagger_ms: 60,
+      ..OverviewCardsOpen::default()
+    };
+    assert_eq!(open.step_ms(5), 60);
+    assert_eq!(open.step_ms(40), 25);
+    assert_eq!(open.step_ms(0), 60);
+    let close = OverviewCardsClose {
+      stagger_ms: 900,
+      ..OverviewCardsClose::default()
+    };
+    assert_eq!(close.step_ms(2), 200);
   }
 
   #[test]

@@ -4,9 +4,10 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use wm_platform::{
   BackdropOverlayParams, BorderGlow, BorderOverlayParams, Color,
   CornerStyle, GrabModifier, Key, Keybinding, LengthUnit, LengthValue,
-  OpacityValue, OverviewCardStates, OverviewCards, OverviewCustomLayout,
-  OverviewEasing, OverviewLayout, OverviewSearch, OverviewTransition,
-  ParticleEffects, ParticleLook, RectDelta,
+  OpacityValue, OverviewCardStates, OverviewCards, OverviewCardsClose,
+  OverviewCardsOpen, OverviewCustomLayout, OverviewEasing, OverviewLayout,
+  OverviewSearch, OverviewTransition, ParticleEffects, ParticleLook,
+  RectDelta,
 };
 
 use crate::{app_command::InvokeCommand, Layout};
@@ -703,6 +704,12 @@ pub struct OverviewConfig {
   /// the layout puts them.
   pub states: OverviewCardStates,
 
+  /// How cards come in as the overview opens.
+  pub open: OverviewCardsOpen,
+
+  /// How cards go as the overview closes.
+  pub close: OverviewCardsClose,
+
   /// How the search looks and matches.
   pub search: OverviewSearch,
 
@@ -733,6 +740,8 @@ impl Default for OverviewConfig {
       lean: cards.lean,
       selection_dim: cards.selection_dim,
       states: cards.states,
+      open: cards.open,
+      close: cards.close,
       search: OverviewSearch::default(),
       hot_corner: OverviewHotCornerConfig::default(),
       look: OverviewLookConfig::default(),
@@ -761,6 +770,8 @@ impl OverviewConfig {
       selection_dim: self.selection_dim,
       show_labels: self.show_labels,
       states: self.states.clone(),
+      open: self.open.clone(),
+      close: self.close.clone(),
     }
   }
 }
@@ -2826,7 +2837,7 @@ mod tests {
 
   use wm_platform::{
     OverviewCards, OverviewSearchField, OverviewSearchMisses,
-    OverviewSearchPosition, ParticleStyle,
+    OverviewSearchPosition, OverviewStaggerOrder, ParticleStyle,
   };
 
   use super::{
@@ -3136,6 +3147,28 @@ mod tests {
     assert_eq!(states.hit.turn, Some(-80.0));
     assert_eq!(states.miss.x, None);
     assert!(states.moves());
+  }
+
+  #[test]
+  fn overview_reads_its_open_and_close() {
+    let config: OverviewConfig =
+      serde_json::from_value(serde_json::json!({
+        "open": {
+          "from": { "y": 0.6, "opacity": 0 },
+          "stagger_ms": 40,
+          "order": "left_to_right"
+        },
+        "close": { "to": { "z": -0.5 } }
+      }))
+      .expect("open and close should parse");
+
+    let cards = config.cards();
+    assert_eq!(cards.open.from.y, Some(0.6));
+    assert_eq!(cards.open.stagger_ms, 40);
+    assert_eq!(cards.open.order, OverviewStaggerOrder::LeftToRight);
+    assert_eq!(cards.close.to.z, Some(-0.5));
+    assert_eq!(cards.close.stagger_ms, 0);
+    assert_eq!(cards.close.order, OverviewStaggerOrder::ToSelected);
   }
 
   #[test]

@@ -806,6 +806,8 @@ mod tests {
     // Columns do nothing in a carousel, nor a delay without a corner.
     assert!(inert(&shown, "grid_columns").is_some());
     assert!(inert(&shown, "hot_corner.delay_ms").is_some());
+    // An order does nothing without a delay between cards.
+    assert!(inert(&shown, "open.order").is_some());
     assert_eq!(inert(&shown, "gap"), None);
 
     let margin = id_of("margin");

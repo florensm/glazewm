@@ -18,8 +18,9 @@ use windows::{
     PropertyValue,
   },
   UI::Composition::{
-    CompositionEasingFunction, CompositionObject, CompositionPropertySet,
-    Compositor, SpringScalarNaturalMotionAnimation, Visual,
+    AnimationDelayBehavior, CompositionEasingFunction, CompositionObject,
+    CompositionPropertySet, Compositor, KeyFrameAnimation,
+    SpringScalarNaturalMotionAnimation, Visual,
   },
 };
 
@@ -480,19 +481,21 @@ pub(super) struct CardHandles {
 /// where each is now, or from a start given.
 #[derive(Default)]
 pub(super) struct Motion {
-  cards: Vec<(CardHandles, Option<CardTarget>, CardTarget)>,
+  cards: Vec<(CardHandles, Option<CardTarget>, CardTarget, Duration)>,
   fades: Vec<(Visual, Option<f32>, f32)>,
 }
 
 impl Motion {
-  /// Moves a card to `target`, from `from` if given.
+  /// Moves a card to `target`, from `from` if given, starting `delay`
+  /// after the rest; it holds its start until then.
   pub fn card(
     &mut self,
     handles: CardHandles,
     from: Option<CardTarget>,
     target: CardTarget,
+    delay: Duration,
   ) {
-    self.cards.push((handles, from, target));
+    self.cards.push((handles, from, target, delay));
   }
 
   /// Fades `visual` to `opacity`, from `from` if given.
@@ -502,7 +505,7 @@ impl Motion {
 
   /// Puts everything where it goes at once.
   pub fn jump(self) -> crate::Result<()> {
-    for (handles, _, target) in &self.cards {
+    for (handles, _, target, _) in &self.cards {
       let props = &handles.props.props;
       for (name, value) in scalars(target) {
         let name = HSTRING::from(name);
@@ -540,29 +543,44 @@ impl Motion {
         .cast()?;
 
       // Without a start, a key frame animation starts from the value the
-      // property has when it starts.
+      // property has when it starts. A delayed one holds its start until
+      // it moves, not the value it had before.
+      let time = |animation: &KeyFrameAnimation,
+                  delay: Duration|
+       -> windows::core::Result<()> {
+        animation.SetDuration(timing.duration.into())?;
+        if !delay.is_zero() {
+          animation.SetDelayTime(delay.into())?;
+          animation.SetDelayBehavior(
+            AnimationDelayBehavior::SetInitialValueBeforeDelay,
+          )?;
+        }
+        Ok(())
+      };
       let scalar = |target: &CompositionObject,
                     name: &HSTRING,
                     from: Option<f32>,
-                    value: f32|
+                    value: f32,
+                    delay: Duration|
        -> windows::core::Result<()> {
         let animation = compositor.CreateScalarKeyFrameAnimation()?;
         if let Some(from) = from {
           animation.InsertKeyFrame(0.0, from)?;
         }
         animation.InsertKeyFrameWithEasingFunction(1.0, value, &easing)?;
-        animation.SetDuration(timing.duration.into())?;
+        time(&animation.cast()?, delay)?;
         target.StartAnimation(name, &animation)
       };
 
-      for (handles, from, target) in &self.cards {
+      for (handles, from, target, delay) in &self.cards {
+        let delay = *delay;
         let props: CompositionObject = handles.props.props.cast()?;
         let starts = from.as_ref().map(scalars);
         for (index, (name, value)) in
           scalars(target).into_iter().enumerate()
         {
           let start = starts.map(|starts| starts[index].1);
-          scalar(&props, &HSTRING::from(name), start, value)?;
+          scalar(&props, &HSTRING::from(name), start, value, delay)?;
         }
 
         let glide = compositor.CreateVector3KeyFrameAnimation()?;
@@ -574,7 +592,7 @@ impl Motion {
           center(&target.pose),
           &easing,
         )?;
-        glide.SetDuration(timing.duration.into())?;
+        time(&glide.cast()?, delay)?;
         props.StartAnimation(h!("Center"), &glide)?;
 
         let starts = from.as_ref().map(|from| opacities(handles, from));
@@ -582,11 +600,12 @@ impl Motion {
           opacities(handles, target).into_iter().enumerate()
         {
           let start = starts.map(|starts| starts[index].1);
-          scalar(&visual.cast()?, h!("Opacity"), start, opacity)?;
+          scalar(&visual.cast()?, h!("Opacity"), start, opacity, delay)?;
         }
       }
       for (visual, from, opacity) in &self.fades {
-        scalar(&visual.cast()?, h!("Opacity"), *from, *opacity)?;
+        let visual = visual.cast()?;
+        scalar(&visual, h!("Opacity"), *from, *opacity, Duration::ZERO)?;
       }
       Ok(())
     })
@@ -656,12 +675,18 @@ impl Track {
     }
   }
 
-  /// From `from` to `to` along `timing`, starting now.
-  pub fn new(from: Pose, to: Pose, timing: Timing) -> Self {
+  /// From `from` to `to` along `timing`, starting `delay` from now and
+  /// holding `from` until then.
+  pub fn new(
+    from: Pose,
+    to: Pose,
+    timing: Timing,
+    delay: Duration,
+  ) -> Self {
     Self {
       from,
       to,
-      start: Instant::now(),
+      start: Instant::now() + delay,
       timing,
     }
   }
@@ -748,8 +773,12 @@ mod tests {
   fn a_track_goes_from_its_start_to_its_end() {
     let (from, to) =
       (Pose::real((100.0, 100.0)), Pose::flat((0.0, 0.0), 0.5));
-    let track =
-      Track::new(from, to, Timing::new(400, OverviewEasing::default()));
+    let track = Track::new(
+      from,
+      to,
+      Timing::new(400, OverviewEasing::default()),
+      Duration::ZERO,
+    );
     let start = track.pose(track.start);
     assert!(
       (start.x - from.x).abs() < 1e-3 && (start.scale - 1.0).abs() < 1e-3
@@ -757,5 +786,17 @@ mod tests {
     let end = track.pose(track.start + Duration::from_millis(400));
     assert!((end.x - to.x).abs() < 1e-3 && (end.scale - 0.5).abs() < 1e-3);
     assert_eq!(Track::at_rest(to).pose(Instant::now()), to);
+  }
+
+  #[test]
+  fn a_delayed_track_holds_its_start_until_it_moves() {
+    let (from, to) =
+      (Pose::real((100.0, 100.0)), Pose::flat((0.0, 0.0), 0.5));
+    let timing = Timing::new(400, OverviewEasing::default());
+    let track = Track::new(from, to, timing, Duration::from_millis(200));
+    assert_eq!(track.pose(Instant::now()), track.pose(track.start));
+    assert!((track.pose(Instant::now()).x - from.x).abs() < 1e-3);
+    let end = track.pose(track.start + Duration::from_millis(400));
+    assert!((end.x - to.x).abs() < 1e-3);
   }
 }

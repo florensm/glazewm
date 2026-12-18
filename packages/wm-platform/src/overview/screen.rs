@@ -1,7 +1,12 @@
 //! One monitor's screen: a full-screen, topmost window, its wallpaper
 //! dimmed behind a card per workspace.
 
-use std::{collections::HashSet, rc::Rc, sync::OnceLock, time::Instant};
+use std::{
+  collections::HashSet,
+  rc::Rc,
+  sync::OnceLock,
+  time::{Duration, Instant},
+};
 
 use windows::{
   core::{w, ComInterface},
@@ -31,8 +36,8 @@ use super::{
   search_box::{SearchBox, SearchLook},
   settings_panel::SettingsPanel,
   style::{
-    OverviewCards, OverviewSearch, OverviewSearchPosition,
-    OverviewTransition,
+    OverviewCards, OverviewCustomPose, OverviewSearch,
+    OverviewSearchPosition, OverviewTransition,
   },
 };
 use crate::{
@@ -222,13 +227,13 @@ impl Screen {
     self.restack()?;
 
     for index in added {
-      let Some(mut target) = self.target(index, stage) else {
+      let Some(mut target) = self.target(index, stage, false) else {
         continue;
       };
       target.pose.opacity = 0.0;
       let card = &mut self.cards[index];
       let mut appear = Motion::default();
-      appear.card(card.handles()?, None, target);
+      appear.card(card.handles()?, None, target, Duration::ZERO);
       appear.jump()?;
       card.track = Track::at_rest(target.pose);
     }
@@ -236,31 +241,120 @@ impl Screen {
   }
 
   /// Moves everything from `from`, or from where it is, to `to` along
-  /// `timing`.
+  /// `timing`, cards opening or closing one after another as `open` and
+  /// `close` have them. Returns how long it all takes.
   pub(super) fn go(
     &mut self,
     from: Option<Stage>,
     to: Stage,
     timing: Timing,
-  ) -> crate::Result<()> {
+  ) -> crate::Result<Duration> {
     let now = Instant::now();
+    let closing = to == Stage::Real;
+    let delays = self.delays(from, to, timing);
     for index in 0..self.cards.len() {
-      let Some(target) = self.target(index, to) else {
+      let Some(target) = self.target(index, to, closing) else {
         continue;
       };
-      let start =
-        from.and_then(|from| self.target(index, from)).map_or_else(
+      let start = from
+        .and_then(|from| self.target(index, from, false))
+        .map_or_else(
           || self.cards[index].track.pose(now),
           |start| start.pose,
         );
+      let delay = delays.get(index).copied().unwrap_or_default();
       let card = &mut self.cards[index];
-      card.track = Track::new(start, target.pose, timing);
+      card.track = Track::new(start, target.pose, timing, delay);
       // Drawn while seen at either end; `settle` trims it once over.
       card.set_shown(
         start.opacity > UNSEEN || target.pose.opacity > UNSEEN,
       )?;
     }
-    self.motion(from, to)?.run(timing)
+    self.motion(from, to, &delays)?.run(timing)?;
+    let longest = delays.iter().max().copied().unwrap_or_default();
+    Ok(timing.duration + longest)
+  }
+
+  /// How long after the first each card starts opening, for a motion
+  /// from `from` to `to`, or closing; none start late otherwise.
+  fn delays(
+    &self,
+    from: Option<Stage>,
+    to: Stage,
+    timing: Timing,
+  ) -> Vec<Duration> {
+    let count = self.cards.len();
+    let none = vec![Duration::ZERO; count];
+    let (closing, opening) = (
+      to == Stage::Real,
+      from == Some(Stage::Real) && to == Stage::Open,
+    );
+    let Some(look) = self.look.as_ref() else {
+      return none;
+    };
+    if !(closing || opening) || timing.duration.is_zero() {
+      return none;
+    }
+    let (order, stagger_ms) = if closing {
+      (
+        self.arrangement.close.order,
+        self.arrangement.close.stagger_ms,
+      )
+    } else {
+      (
+        self.arrangement.open.order,
+        self.arrangement.open.stagger_ms,
+      )
+    };
+    if stagger_ms == 0 {
+      return none;
+    }
+
+    let room = &look.room;
+    let center = |pose: &Pose| {
+      layout::corners(pose, room).map_or((pose.x, pose.y), |corners| {
+        let (x, y) = corners
+          .iter()
+          .fold((0.0, 0.0), |(x, y), corner| (x + corner.0, y + corner.1));
+        (x / 4.0, y / 4.0)
+      })
+    };
+    // The card zoomed into or out of moves at once.
+    let zoomed = (self.arrangement.transition == OverviewTransition::Zoom)
+      .then_some(self.displayed)
+      .flatten();
+    let centers = (0..count)
+      .map(|index| {
+        let pose = self.pose(index)?;
+        (Some(index) != zoomed && pose.opacity > UNSEEN)
+          .then(|| center(&pose))
+      })
+      .collect::<Vec<_>>();
+    let selected = if closing {
+      self.displayed
+    } else {
+      self.front.or(self.displayed)
+    };
+    let selected = selected
+      .and_then(|index| self.pose(index))
+      .map_or((room.size.0 / 2.0, room.size.1 / 2.0), |pose| {
+        center(&pose)
+      });
+
+    let ranks = layout::stagger_ranks(order, &centers, selected);
+    let steps = ranks.iter().max().copied().unwrap_or(0);
+    let step_ms = if closing {
+      self.arrangement.close.step_ms(steps)
+    } else {
+      self.arrangement.open.step_ms(steps)
+    };
+    ranks
+      .into_iter()
+      .map(|rank| {
+        let rank = u32::try_from(rank).unwrap_or(u32::MAX);
+        Duration::from_millis(u64::from(rank.saturating_mul(step_ms)))
+      })
+      .collect()
   }
 
   /// Once its motions end, leaves the cards out of sight out of drawing.
@@ -287,7 +381,7 @@ impl Screen {
     self.arrange(&room, self.cards.len());
     self.restack()?;
     match timing {
-      Some(timing) => self.go(None, Stage::Open, timing),
+      Some(timing) => self.go(None, Stage::Open, timing).map(|_| ()),
       None => Ok(()),
     }
   }
@@ -370,6 +464,7 @@ impl Screen {
     &self,
     from: Option<Stage>,
     to: Stage,
+    delays: &[Duration],
   ) -> crate::Result<Motion> {
     // The card zoomed into or out of goes over those fading.
     if self.arrangement.transition == OverviewTransition::Zoom
@@ -382,11 +477,12 @@ impl Screen {
 
     let mut motion = Motion::default();
     for (index, card) in self.cards.iter().enumerate() {
-      let Some(target) = self.target(index, to) else {
+      let Some(target) = self.target(index, to, to == Stage::Real) else {
         continue;
       };
-      let start = from.and_then(|from| self.target(index, from));
-      motion.card(card.handles()?, start, target);
+      let start = from.and_then(|from| self.target(index, from, false));
+      let delay = delays.get(index).copied().unwrap_or_default();
+      motion.card(card.handles()?, start, target, delay);
     }
 
     // Zooming, the working area's wallpaper stays opaque, so the real
@@ -538,7 +634,7 @@ impl Screen {
       return Ok(());
     }
     self.restack()?;
-    self.go(None, Stage::Open, timing)
+    self.go(None, Stage::Open, timing).map(|_| ())
   }
 
   /// Leans card `hovered` toward `point` by up to `lean` degrees, and
@@ -670,12 +766,18 @@ impl Screen {
     self.cards.iter().try_for_each(Card::unlean)
   }
 
-  /// Where card `index` goes at `stage`.
-  fn target(&self, index: usize, stage: Stage) -> Option<CardTarget> {
+  /// Where card `index` goes at `stage`; at `Stage::Real`, where it
+  /// ends `closing`, else where it starts opening.
+  fn target(
+    &self,
+    index: usize,
+    stage: Stage,
+    closing: bool,
+  ) -> Option<CardTarget> {
     let look = self.look.as_ref()?;
-    let arranged = *self.arranged.poses.get(index)?;
+    let pose = self.pose(index)?;
     let open = CardTarget {
-      pose: self.pose(index)?,
+      pose,
       radius: look.radius,
       label_gap: look.label_gap(),
       label_opacity: if self.arrangement.show_labels {
@@ -700,11 +802,27 @@ impl Screen {
         }
       }
       Stage::Real => CardTarget {
-        pose: away(arranged, transition, &look.room),
+        pose: self.away(pose, closing, &look.room),
         label_opacity: 0.0,
         ..open
       },
     })
+  }
+
+  /// Where a card resting at `pose` is at the real desktop: where
+  /// `close.to` or `open.from` puts it, if set, else where `transition`
+  /// does.
+  fn away(&self, pose: Pose, closing: bool, room: &Room) -> Pose {
+    let custom = if closing {
+      &self.arrangement.close.to
+    } else {
+      &self.arrangement.open.from
+    };
+    if *custom == OverviewCustomPose::default() {
+      away(pose, self.arrangement.transition, room)
+    } else {
+      layout::shifted(pose, custom, room)
+    }
   }
 
   /// The middle of the working area, from the screen's top-left.

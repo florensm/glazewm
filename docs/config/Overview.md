@@ -38,6 +38,14 @@ overview:
   easing: "smooth"
   duration_ms: 380
   close_duration_ms: null
+  open:
+    from: {}
+    stagger_ms: 0
+    order: "from_selected"
+  close:
+    to: {}
+    stagger_ms: 0
+    order: "to_selected"
   search:
     position: "top"
     text_size: null
@@ -239,6 +247,45 @@ How the overview comes in over the desktop and goes again.
 - `fade`: the cards fade in where they rest, growing a little, over the desktop.
 - `rise`: the cards rise from below as they fade in, and sink as they go.
 - `none`: at once.
+
+### Open and close
+
+Where cards come in from as the overview opens, and go to as it closes, one after another if
+you like, under `overview.open` and `overview.close`:
+
+- `open.from`: where cards start, as a change from where they rest, in place of the
+  transition's start. Takes the keys of a [state](#states): `x`, `y`, `z` and the turns add,
+  `scale` and `opacity` multiply. Set `opacity: 0` to have them fade in. Unset (default) keeps
+  the transition's start.
+- `close.to`: where cards end, the same way. Set `opacity: 0` to have them fade out.
+- `stagger_ms`: between one card's start and the next's, `0` to `200`; the starts spread over a
+  second at most, so many cards still come in quickly. Default: `0`, all at once.
+- `order`: the order cards start in, by where they are on screen: `from_selected` (default for
+  `open`: nearest the selected card first), `to_selected` (default for `close`: furthest
+  first), `left_to_right`, `right_to_left`, `top_to_bottom`, `bottom_to_top` or `random` (the
+  same shuffle each time). Cards in line start together, e.g. a grid's column going
+  `left_to_right`.
+
+With `transition: zoom`, the workspace zoomed out of and back into still zooms, at once; the
+rest follow `open` and `close`. The overview hides once the last card has gone. `transition:
+none` opens and closes at once, without either.
+
+```yaml
+overview:
+  transition: "zoom"
+  duration_ms: 500
+  easing: [0.2, 1.3, 0.3, 1]
+  open:
+    # Cards fly up from below, spinning in.
+    from: { y: 0.6, roll: 30, opacity: 0 }
+    stagger_ms: 40
+  close:
+    # The rest fall back into the distance, outer ones first.
+    to: { z: -0.5, opacity: 0 }
+    stagger_ms: 20
+```
+
+`open.from` and `close.to` aren't in the `F2` panel; `stagger_ms` and `order` are.
 
 ### Easing
 

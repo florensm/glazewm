@@ -15,7 +15,10 @@ mod stack;
 
 use super::{
   math::{self, Matrix},
-  style::{OverviewCards, OverviewCustomPose, OverviewLayout},
+  style::{
+    OverviewCards, OverviewCustomPose, OverviewLayout,
+    OverviewStaggerOrder,
+  },
 };
 
 /// How far the viewer sits from the screen, in screen widths: nearer bends
@@ -209,6 +212,55 @@ pub(super) fn shifted(
     opacity: (pose.opacity * of(by.opacity, 1.0)).clamp(0.0, 1.0),
     real: pose.real,
   }
+}
+
+/// How far apart two cards' middles may be, in pixels, and still start
+/// together.
+const STAGGER_TOLERANCE: f32 = 8.0;
+
+/// Each card's place in the order cards start in, `order` going by their
+/// middles on screen, `centers`, and the selected card's, `selected`;
+/// cards without one start first. Cards in step (e.g. a grid's column,
+/// going left to right) share a place.
+pub(super) fn stagger_ranks(
+  order: OverviewStaggerOrder,
+  centers: &[Option<(f32, f32)>],
+  selected: (f32, f32),
+) -> Vec<usize> {
+  #[allow(clippy::cast_possible_truncation)]
+  let key = |index: usize, (x, y): (f32, f32)| -> i64 {
+    let distance = (x - selected.0).hypot(y - selected.1);
+    let value = match order {
+      OverviewStaggerOrder::FromSelected => distance,
+      OverviewStaggerOrder::ToSelected => -distance,
+      OverviewStaggerOrder::LeftToRight => x,
+      OverviewStaggerOrder::RightToLeft => -x,
+      OverviewStaggerOrder::TopToBottom => y,
+      OverviewStaggerOrder::BottomToTop => -y,
+      OverviewStaggerOrder::Random => {
+        // Knuth's multiplicative hash: shuffled, but the same each time.
+        let hash = (index as u64).wrapping_mul(2_654_435_761) % 1009;
+        return i64::try_from(hash).unwrap_or(0);
+      }
+    };
+    (value / STAGGER_TOLERANCE).round() as i64
+  };
+  let keys = centers
+    .iter()
+    .enumerate()
+    .map(|(index, center)| center.map(|center| key(index, center)))
+    .collect::<Vec<_>>();
+  let mut steps = keys.iter().flatten().copied().collect::<Vec<_>>();
+  steps.sort_unstable();
+  steps.dedup();
+  keys
+    .iter()
+    .map(|key| {
+      key
+        .and_then(|key| steps.binary_search(&key).ok())
+        .unwrap_or(0)
+    })
+    .collect()
 }
 
 /// How opaque a card is facing the viewer by `facing`, the cosine of its
@@ -430,12 +482,12 @@ pub(super) fn view_matrix(room: &Room) -> Matrix {
 #[cfg(test)]
 pub(super) mod tests {
   use super::{
-    corners, shifted, stacking, strip_on_arc, strip_place, strip_width,
-    Pose, Room, STRIPS,
+    corners, shifted, stacking, stagger_ranks, strip_on_arc, strip_place,
+    strip_width, Pose, Room, STRIPS,
   };
   use crate::overview::style::{
     OverviewCards, OverviewCustomLayout, OverviewCustomPose,
-    OverviewLayout,
+    OverviewLayout, OverviewStaggerOrder,
   };
 
   pub const ROOM: Room = Room {
@@ -447,6 +499,47 @@ pub(super) mod tests {
     card_scale: 1.0,
     ring_radius: 0.42 * 2560.0,
   };
+
+  #[test]
+  fn staggers_go_by_place_on_screen_and_share_a_step_in_line() {
+    let centers = [
+      Some((100.0, 100.0)),
+      Some((500.0, 100.0)),
+      Some((100.0, 400.0)),
+      None,
+      Some((903.0, 100.0)),
+    ];
+    let selected = (500.0, 100.0);
+    assert_eq!(
+      stagger_ranks(OverviewStaggerOrder::LeftToRight, &centers, selected),
+      [0, 1, 0, 0, 2]
+    );
+    assert_eq!(
+      stagger_ranks(OverviewStaggerOrder::TopToBottom, &centers, selected),
+      [0, 0, 1, 0, 0]
+    );
+    assert_eq!(
+      stagger_ranks(
+        OverviewStaggerOrder::FromSelected,
+        &centers,
+        selected
+      ),
+      [1, 0, 2, 0, 1]
+    );
+    assert_eq!(
+      stagger_ranks(OverviewStaggerOrder::ToSelected, &centers, selected),
+      [1, 2, 0, 0, 1]
+    );
+    let random =
+      stagger_ranks(OverviewStaggerOrder::Random, &centers, selected);
+    assert_eq!(
+      random,
+      stagger_ranks(OverviewStaggerOrder::Random, &centers, selected)
+    );
+    let mut seen = [random[0], random[1], random[2], random[4]];
+    seen.sort_unstable();
+    assert_eq!(seen, [0, 1, 2, 3]);
+  }
 
   #[test]
   fn a_real_pose_covers_its_area_exactly() {
