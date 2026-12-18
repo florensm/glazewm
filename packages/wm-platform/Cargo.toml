@@ -74,5 +74,9 @@ windows-interface = { version = "0.52" }
 [features]
 test_utils = []
 
+[dev-dependencies]
+serde_ignored = "0.1"
+serde_yaml = "0.9"
+
 [lints]
 workspace = true

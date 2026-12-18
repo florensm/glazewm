@@ -36,8 +36,8 @@ use super::{
   search_box::{SearchBox, SearchLook},
   settings_panel::SettingsPanel,
   style::{
-    OverviewCards, OverviewCustomPose, OverviewSearch,
-    OverviewSearchPosition, OverviewTransition,
+    OverviewCards, OverviewPose, OverviewSearch, OverviewSearchPosition,
+    OverviewTransition,
   },
 };
 use crate::{
@@ -373,14 +373,17 @@ impl Screen {
     })
   }
 
-  /// Brings card `index` to the front, in layouts with one, turning the
-  /// rest along `timing`, or at its next motion for `None`.
+  /// Brings card `index` to the front, if the layout follows the
+  /// selection, moving the rest along `timing`, or at its next motion for
+  /// `None`.
   pub(super) fn face(
     &mut self,
     index: usize,
     timing: Option<Timing>,
   ) -> crate::Result<()> {
-    if !self.arrangement.follows_selection() || self.front == Some(index) {
+    if !self.arrangement.layout.follow_selection
+      || self.front == Some(index)
+    {
       return Ok(());
     }
     let Some(room) = self.look.as_ref().map(|look| look.room) else {
@@ -400,8 +403,8 @@ impl Screen {
     let front = self.front.or(self.displayed).unwrap_or(0);
     let mut arranged =
       layout::arrange(&self.arrangement, room, count, front);
-    // Each card turns the short way round the carousel to its new place.
-    if self.arrangement.follows_selection() {
+    // Each card turns the short way round the ring to its new place.
+    if self.arrangement.layout.follow_selection {
       for (pose, before) in
         arranged.poses.iter_mut().zip(&self.arranged.poses)
       {
@@ -414,7 +417,7 @@ impl Screen {
   }
 
   /// Lays out the cards with hits on `room` as if alone, while a search
-  /// gathers them, the selected one in front where layouts have one.
+  /// gathers them, the selected one in front if the layout follows it.
   fn regather(&mut self, room: &Room) {
     self.gathered = None;
     if !self.gathers || self.hits.is_empty() {
@@ -432,7 +435,7 @@ impl Screen {
       .and_then(|front| cards.iter().position(|&card| card == front))
       .unwrap_or(0);
     let arranged =
-      layout::gather(&self.arrangement, room, cards.len(), front);
+      layout::arrange(&self.arrangement, room, cards.len(), front);
     self.gathered = Some((cards, arranged));
   }
 
@@ -442,32 +445,26 @@ impl Screen {
     self.gathered.as_ref().map(|(cards, _)| cards.as_slice())
   }
 
-  /// Draws its cards back to front, in layouts where they overlap.
+  /// Draws its cards back to front.
   fn restack(&self) -> crate::Result<()> {
     let Some(room) = self.look.as_ref().map(|look| look.room) else {
       return Ok(());
     };
-    let Some(order) = self.stacking(&room) else {
-      return Ok(());
-    };
-    order
+    self
+      .stacking(&room)
       .into_iter()
       .filter_map(|index| self.cards.get(index))
       .try_for_each(Card::raise)
   }
 
-  /// The order its cards are drawn in, back first; `None` where they
-  /// never overlap.
-  fn stacking(&self, room: &Room) -> Option<Vec<usize>> {
+  /// The order its cards are drawn in, back first.
+  fn stacking(&self, room: &Room) -> Vec<usize> {
     let front = self.front.or(self.displayed).unwrap_or(0);
-    let mut order =
-      layout::stacking(&self.arrangement, room, &self.poses(), front);
+    let mut order = layout::stacking(room, &self.poses(), front);
     // A selected card a state moves goes over its neighbours.
     if let (true, Some(selected)) =
       (self.arrangement.states.moves(), self.selected)
     {
-      let order = order
-        .get_or_insert_with(|| (0..self.arranged.poses.len()).collect());
       if let Some(at) = order.iter().position(|&index| index == selected) {
         order.remove(at);
         order.push(selected);
@@ -476,11 +473,12 @@ impl Screen {
     order
   }
 
-  /// The card in front, in layouts that bring the selected one there.
+  /// The card in front, if the layout brings the selected one there.
   pub(super) fn front(&self) -> Option<usize> {
     self
       .arrangement
-      .follows_selection()
+      .layout
+      .follow_selection
       .then(|| self.front.or(self.displayed))
       .flatten()
   }
@@ -556,9 +554,7 @@ impl Screen {
   pub(super) fn card_at(&self, point: (f32, f32)) -> Option<usize> {
     let room = self.look.as_ref()?.room;
     let poses = self.poses();
-    let order = self
-      .stacking(&room)
-      .unwrap_or_else(|| (0..poses.len()).collect());
+    let order = self.stacking(&room);
     let hit = input::card_at(&poses, &order, &room, point);
     // A selected card its state moved still holds the cursor where it
     // was, so hovering doesn't move it away and back.
@@ -887,7 +883,7 @@ impl Screen {
     } else {
       &self.arrangement.open.from
     };
-    if *custom == OverviewCustomPose::default() {
+    if *custom == OverviewPose::default() {
       away(pose, self.arrangement.transition, room)
     } else {
       layout::shifted(pose, custom, room)

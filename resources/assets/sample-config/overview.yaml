@@ -2,25 +2,22 @@
 # zoomed out of the desktop. Every option is in docs/config/Overview.md.
 # F2 in the open overview changes them while you watch, and saves them here.
 overview:
-  # 'grid', 'curve' (rows on a curved wall), 'carousel' (a turning ring),
-  # 'coverflow' (a row turned toward the selected card), 'stack' (a deck
-  # going back) or 'custom' (as `custom_layout`).
-  layout: "grid"
-  # Where 'custom' puts each card: the front one, then each after it, the
-  # last step repeating. Cards before it mirror those after, unless
-  # `before` is set. Every option is in docs/config/Overview.md.
-  # custom_layout:
+  # Where each card goes: the front one, then each after it, the last
+  # steps repeating. Cards before it mirror those after, unless `before`
+  # is set. Unset, cards sit in rows of three. docs/config/Overview.md has
+  # every option, and examples: a curved wall, a carousel, a coverflow, a
+  # stack and a fan. This one is a stack.
+  # layout:
   #   card_size: [0.5, 0.55]
-  #   front: { y: -0.05 }
   #   after:
-  #     - { x: 0.03, y: -0.09, z: -0.16, opacity: 0.88 }
+  #     - { x: 0.03, y: -0.045, z: -0.16, opacity: 0.88 }
   #   before:
   #     - { z: 0.16, opacity: 0 }
-  # Columns of 'grid' and 'curve'; 0 picks them.
-  grid_columns: 0
-  # How large the cards of the other layouts are, from 0.5 to 2.
+  #     - { z: 0.32 }
+  #     - { z: 0.48 }
+  #     - { z: 0.48 }
+  # Times the layout's card_size, from 0.5 to 2.
   card_scale: 1
-  gap: 40
   margin: 64
   # How dark the wallpaper turns, from 0 to 1, and the other cards while
   # one is selected.

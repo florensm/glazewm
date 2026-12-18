@@ -195,39 +195,6 @@ pub(super) fn hex(color: Color) -> String {
 /// The overview's settings, as `overview` has them.
 pub(super) static SETTINGS: &[Setting<OverviewConfig>] = &[
   setting(
-    "layout",
-    Group::Cards,
-    choice(&[
-      "\"grid\"",
-      "\"curve\"",
-      "\"carousel\"",
-      "\"coverflow\"",
-      "\"stack\"",
-      "\"custom\"",
-    ]),
-    field!(layout),
-    never,
-    "How the workspaces' cards are laid out: rows, rows on a curved wall, \
-     a turning ring, a row turned toward the selected card, a deck going \
-     back, or where custom_layout puts them.",
-  ),
-  setting(
-    "grid_columns",
-    Group::Cards,
-    number(0.0, 12.0, 1.0, Unit::None),
-    field!(grid_columns),
-    needs_rows,
-    "Columns of the grid; 0 picks however many show the cards largest.",
-  ),
-  setting(
-    "gap",
-    Group::Cards,
-    number(0.0, 200.0, 4.0, Unit::Pixels),
-    field!(gap),
-    never,
-    "Space between cards.",
-  ),
-  setting(
     "margin",
     Group::Cards,
     number(0.0, 300.0, 8.0, Unit::Pixels),
@@ -343,8 +310,8 @@ pub(super) static SETTINGS: &[Setting<OverviewConfig>] = &[
     Group::Cards,
     number(0.5, 2.0, 0.05, Unit::None),
     field!(card_scale),
-    fills_room,
-    "How large the cards are, times the layout's own size.",
+    never,
+    "How large the cards are, times the layout's card_size.",
   ),
   setting(
     "lean",
@@ -432,8 +399,8 @@ pub(super) static SETTINGS: &[Setting<OverviewConfig>] = &[
     choice(&["false", "true"]),
     field!(search.gather),
     never,
-    "Whether the cards with hits gather in the middle, laid out as if \
-     alone, and the rest go.",
+    "Whether the cards with hits close up, laid out as if alone, and \
+     the rest go.",
   ),
   setting(
     "search.fuzzy",
@@ -622,15 +589,4 @@ fn unstaggered_close(overview: &OverviewConfig) -> Option<&'static str> {
     (overview.close.stagger_ms == 0)
       .then_some("Only with close.stagger_ms above 0.")
   })
-}
-
-fn fills_room(overview: &OverviewConfig) -> Option<&'static str> {
-  overview.layout.has_rows().then_some(
-    "Not with layout: grid or curve, whose cards fill the screen.",
-  )
-}
-
-fn needs_rows(overview: &OverviewConfig) -> Option<&'static str> {
-  (!overview.layout.has_rows())
-    .then_some("Only with layout: grid or curve.")
 }

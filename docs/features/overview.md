@@ -15,19 +15,18 @@ hides once the real windows sit where the card's pictures end.
 
 ## Layouts
 
-`overview.layout` (see [the config docs](../config/Overview.md#layout)):
+One layout, `overview.layout` (see [the config docs](../config/Overview.md#layout)): the front
+card's place, then each neighbour's after and before it, each place keeping what it doesn't set
+from the one before, the last `repeat` steps repeating past the list (`layout/places.rs`).
+`center` moves the shown cards together so their middles span the room's middle, which lets a
+grid of any number of rows sit in the middle. The default is a grid of three columns
+(`OverviewLayout::grid`). The config docs' examples (grid, curve, carousel, coverflow, stack,
+fan) are read by `layout/examples.rs` and checked for their shapes, so they can't drift from the
+code. Cards are drawn back to front by depth, turned about the ring's pivot.
 
-- `grid`: rows of flat cards, `grid_columns` of them, or as many as show the cards largest.
-- `curve`: the grid on the inside of a curved wall, each card bent with it.
-- `carousel`: a ring turning about the upright axis, the selected card in front, each card bent
-  to the ring. Cards round the back fade out rather than turning through the front.
-- `coverflow`: a row, the selected card flat in the middle and the rest turned toward it.
-- `stack`: a deck going back, the selected card in front, those after it behind, above and
-  fainter, those before it gone past the viewer.
-
-In `carousel`, `coverflow`, `stack` and a `custom` layout following the selection, a click on a side card turns it to the front; a
-click on the front one picks it. Cards out of sight (round the back of the carousel, far along
-the coverflow, stack or a custom layout) are left out of drawing once each motion ends.
+With `follow_selection`, a click on a side card brings it to the front; a click on the front one
+picks it. Cards out of sight (round the back of a ring, past `shown`) are left out of drawing
+once each motion ends.
 
 ## Transitions
 

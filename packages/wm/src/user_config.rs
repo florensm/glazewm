@@ -679,7 +679,10 @@ mod tests {
       config.stack.tab_font_family,
       config.overview.look.font_family
     );
-    assert_eq!(config.overview.layout, wm_platform::OverviewLayout::Grid);
+    assert_eq!(
+      config.overview.layout,
+      wm_platform::OverviewLayout::grid()
+    );
     assert!(config.keybindings.iter().any(|keybinding| {
       keybinding
         .commands

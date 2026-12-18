@@ -2536,6 +2536,8 @@ name = "wm-platform"
 version = "0.0.0"
 dependencies = [
  "serde",
+ "serde_ignored",
+ "serde_yaml",
  "thiserror 2.0.12",
  "tokio",
  "tracing",

@@ -593,8 +593,8 @@ mod tests {
 
   use wm_common::{OverviewConfig, ParsedConfig};
   use wm_platform::{
-    Color, OverviewLayout, OverviewSettingId, OverviewSettings,
-    OverviewSettingsAction,
+    Color, OverviewSettingId, OverviewSettings, OverviewSettingsAction,
+    OverviewTransition,
   };
 
   use super::{
@@ -610,7 +610,7 @@ mod tests {
 
   /// A main config file with a few settings of the overview set.
   const MAIN: &str =
-    "overview:\n  layout: \"carousel\"\n  margin: 32\n  look:\n    \
+    "overview:\n  transition: \"rise\"\n  margin: 32\n  look:\n    \
      corner_radius: 10\n";
 
   fn open() -> OpenOverview {
@@ -758,32 +758,32 @@ mod tests {
   fn choices_go_round() {
     let mut config = config_of(&[main_file(MAIN)]);
     let mut session = shown_session();
-    let layout = id_of("layout");
+    let transition = id_of("transition");
 
     session.act(
       OverviewSettingsAction::Step {
-        id: layout,
+        id: transition,
         steps: 1,
       },
       &mut config,
     );
-    assert_eq!(config.value.overview.layout, OverviewLayout::Coverflow);
+    assert_eq!(config.value.overview.transition, OverviewTransition::None);
     session.act(
       OverviewSettingsAction::Step {
-        id: layout,
+        id: transition,
         steps: 1,
       },
       &mut config,
     );
-    assert_eq!(config.value.overview.layout, OverviewLayout::Grid);
+    assert_eq!(config.value.overview.transition, OverviewTransition::Zoom);
     session.act(
       OverviewSettingsAction::Step {
-        id: layout,
+        id: transition,
         steps: -1,
       },
       &mut config,
     );
-    assert_eq!(config.value.overview.layout, OverviewLayout::Coverflow);
+    assert_eq!(config.value.overview.transition, OverviewTransition::None);
   }
 
   #[test]
@@ -803,12 +803,11 @@ mod tests {
     assert_eq!(row_value(&shown, "lean").0, "6\u{b0}");
     // The accent is the border color's until set.
     assert_eq!(row_value(&shown, "look.colors.accent").0, "border color");
-    // Columns do nothing in a carousel, nor a delay without a corner.
-    assert!(inert(&shown, "grid_columns").is_some());
+    // A delay does nothing without a corner.
     assert!(inert(&shown, "hot_corner.delay_ms").is_some());
     // An order does nothing without a delay between cards.
     assert!(inert(&shown, "open.order").is_some());
-    assert_eq!(inert(&shown, "gap"), None);
+    assert_eq!(inert(&shown, "card_scale"), None);
 
     let margin = id_of("margin");
     let radius = id_of("look.corner_radius");

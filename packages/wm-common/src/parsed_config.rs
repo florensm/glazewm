@@ -5,9 +5,8 @@ use wm_platform::{
   BackdropOverlayParams, BorderGlow, BorderOverlayParams, Color,
   CornerStyle, GrabModifier, Key, Keybinding, LengthUnit, LengthValue,
   OpacityValue, OverviewCardStates, OverviewCards, OverviewCardsClose,
-  OverviewCardsOpen, OverviewCustomLayout, OverviewEasing, OverviewLayout,
-  OverviewSearch, OverviewTransition, ParticleEffects, ParticleLook,
-  RectDelta,
+  OverviewCardsOpen, OverviewEasing, OverviewLayout, OverviewSearch,
+  OverviewTransition, ParticleEffects, ParticleLook, RectDelta,
 };
 
 use crate::{app_command::InvokeCommand, Layout};
@@ -646,22 +645,11 @@ pub struct KeybindingConfig {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default, rename_all(serialize = "camelCase"))]
 pub struct OverviewConfig {
-  /// How the cards are laid out.
+  /// Where each card goes.
   pub layout: OverviewLayout,
 
-  /// Where the `custom` layout puts each card.
-  pub custom_layout: OverviewCustomLayout,
-
-  /// Columns of the `grid` and `curve` layouts, from 1 to 12; `0` picks
-  /// however many show the cards largest.
-  pub grid_columns: u32,
-
-  /// Times the size of cards in layouts other than `grid` and `curve`,
-  /// from 0.5 to 2.
+  /// Times the layout's `card_size`, from 0.5 to 2.
   pub card_scale: f32,
-
-  /// Space between cards, in logical pixels, from 0 to 200.
-  pub gap: f32,
 
   /// Space kept free along the screen's edges, in logical pixels, from 0
   /// to 300.
@@ -725,10 +713,7 @@ impl Default for OverviewConfig {
     let cards = OverviewCards::default();
     Self {
       layout: cards.layout,
-      custom_layout: cards.custom_layout,
-      grid_columns: cards.grid_columns,
       card_scale: cards.card_scale,
-      gap: cards.gap,
       margin: cards.margin,
       dim: cards.dim,
       duration_ms: cards.duration_ms,
@@ -754,11 +739,8 @@ impl OverviewConfig {
   #[must_use]
   pub fn cards(&self) -> OverviewCards {
     OverviewCards {
-      layout: self.layout,
-      custom_layout: self.custom_layout.clone(),
-      grid_columns: self.grid_columns,
+      layout: self.layout.clone(),
       card_scale: self.card_scale,
-      gap: self.gap,
       margin: self.margin,
       dim: self.dim,
       duration_ms: self.duration_ms,
@@ -2844,9 +2826,9 @@ mod tests {
     rgba, BackdropEffectConfig, BorderEffectConfig, BorderGlow,
     BorderGlowConfig, Color, EasingFunction, GapsConfig, GeneralConfig,
     GrabAndMoveConfig, GrabDraw, GrabModifier, HotCorner, LengthValue,
-    OverviewConfig, OverviewCustomLayout, OverviewEasing, OverviewLayout,
-    OverviewTransition, ParticlesConfig, ScrollingLayoutConfig,
-    SpringParams, WindowEffectConfig, WindowEffectsConfig,
+    OverviewConfig, OverviewEasing, OverviewLayout, OverviewTransition,
+    ParticlesConfig, ScrollingLayoutConfig, SpringParams,
+    WindowEffectConfig, WindowEffectsConfig,
     WorkspaceSwitchAnimationConfig, WorkspaceSwitchStyle,
   };
 
@@ -3068,8 +3050,7 @@ mod tests {
   fn overview_reads_its_settings_and_keeps_defaults_for_the_rest() {
     let config =
       serde_json::from_value::<OverviewConfig>(serde_json::json!({
-        "layout": "carousel",
-        "grid_columns": 3,
+        "card_scale": 1.5,
         "lean": 4,
         "transition": "rise",
         "easing": [0.3, 0.0, 0.2, 1.0],
@@ -3081,8 +3062,8 @@ mod tests {
       .expect("overview settings should parse");
 
     let cards = config.cards();
-    assert_eq!(cards.layout, OverviewLayout::Carousel);
-    assert_eq!(cards.grid_columns, 3);
+    assert!((cards.clamped_card_scale() - 1.5).abs() < f32::EPSILON);
+    assert_eq!(cards.layout, OverviewLayout::grid());
     assert!((cards.lean - 4.0).abs() < f32::EPSILON);
     assert_eq!(cards.transition, OverviewTransition::Rise);
     assert_eq!(cards.easing, OverviewEasing::Custom([0.3, 0.0, 0.2, 1.0]));
@@ -3092,17 +3073,16 @@ mod tests {
     assert_eq!(config.look.colors.text, rgba(0xffff_ffff));
 
     let defaults = OverviewConfig::default();
-    assert_eq!(cards.gap, defaults.gap);
+    assert_eq!(cards.margin, defaults.margin);
     assert_eq!(config.look.colors.subtext, defaults.look.colors.subtext);
   }
 
   #[test]
-  fn overview_reads_a_custom_layout() {
+  fn overview_reads_a_layout_and_keeps_defaults_for_its_other_keys() {
     let config =
       serde_json::from_value::<OverviewConfig>(serde_json::json!({
-        "layout": "custom",
         "card_scale": 1.25,
-        "custom_layout": {
+        "layout": {
           "follow_selection": false,
           "card_size": [0.3, 0.4],
           "front": { "y": -0.1, "tilt": 20 },
@@ -3114,10 +3094,10 @@ mod tests {
       .expect("a custom layout should parse");
 
     let cards = config.cards();
-    let custom = &cards.custom_layout;
-    assert_eq!(cards.layout, OverviewLayout::Custom);
+    let custom = &cards.layout;
     assert!((cards.clamped_card_scale() - 1.25).abs() < f32::EPSILON);
-    assert!(!cards.follows_selection());
+    assert!(!custom.follow_selection);
+    assert!(!custom.center);
     assert_eq!(custom.card_size, [0.3, 0.4]);
     assert_eq!(custom.front.tilt, Some(20.0));
     assert_eq!(custom.front.x, None);
@@ -3127,7 +3107,7 @@ mod tests {
     assert_eq!(custom.clamped_swing_center(), (0.0, 1.5));
     assert!(custom.hide_backs);
     assert_eq!(custom.before, None);
-    assert_eq!(custom.shown, OverviewCustomLayout::default().shown);
+    assert_eq!(custom.shown, OverviewLayout::default().shown);
   }
 
   #[test]

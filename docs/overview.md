@@ -11,16 +11,10 @@ Its layout and look are set in [`overview.yaml`](config/Overview.md).
 
 ## Layouts
 
-[`layout`](config/Overview.md#layout) picks how the cards are laid out:
-
-| Layout | Shows |
-| --- | --- |
-| `grid` (default) | Rows of flat cards. |
-| `curve` | The grid on the inside of a curved wall, each card bent with it. |
-| `carousel` | A ring turning about the upright axis, the selected card in front. |
-| `coverflow` | A row, the selected card flat in the middle and the rest turned toward it. |
-| `stack` | A deck going back into the distance, the selected card in front. |
-| `custom` | Each card where you put it, in [`custom_layout`](config/Overview.md#custom-layout). |
+[`layout`](config/Overview.md#layout) puts each card where you say: the front card's place, then
+each card's after it, the last steps repeating. Without one, the cards sit in rows of three. Its
+[examples](config/Overview.md#layout-examples) build a grid, a curved wall, a carousel, a
+coverflow, a stack and a fan; copy one and change what you like.
 
 [`transition`](config/Overview.md#transition) picks how it comes in and goes (`zoom`, `fade`,
 `rise` or `none`), and [`easing`](config/Overview.md#easing) the curve every motion follows.
@@ -33,7 +27,7 @@ After the last workspace, a **+** card stands for a new one: the workspace
 | Input | Does |
 | --- | --- |
 | Click a window | Focus it, switching to its workspace, and close. |
-| Click a workspace | Switch to it and close. In `carousel`, `coverflow`, `stack` and a `custom` layout that follows the selection, a click on a side card turns it to the front first. |
+| Click a workspace | Switch to it and close. In a layout that follows the selection, a click on a side card brings it to the front first. |
 | Click off every card | Close without changing anything. |
 | Drag a window onto a card | Move it to that workspace, beside the window under the cursor. Dropped off every card, it stays. |
 | Wheel | Select the next or previous card. |
@@ -86,7 +80,7 @@ set under [`search`](config/Overview.md#search).
 
 `F2` opens a panel of the overview's settings on the screen with the selection. Each change
 shows at once, so you can tune it by eye. A setting that does nothing with the others as they
-are (`grid_columns` in a `carousel`) is dimmed, and its help says why.
+are (`hot_corner.delay_ms` without a corner) is dimmed, and its help says why.
 
 | Key | Does |
 | --- | --- |

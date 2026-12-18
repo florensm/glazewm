@@ -80,10 +80,10 @@ pub use overview::{
   },
   style::{
     OverviewCardStates, OverviewCards, OverviewCardsClose,
-    OverviewCardsOpen, OverviewCustomLayout, OverviewCustomPose,
-    OverviewEasing, OverviewEasingPreset, OverviewLayout, OverviewSearch,
-    OverviewSearchField, OverviewSearchMisses, OverviewSearchPosition,
-    OverviewStaggerOrder, OverviewTransition,
+    OverviewCardsOpen, OverviewEasing, OverviewEasingPreset,
+    OverviewLayout, OverviewPose, OverviewSearch, OverviewSearchField,
+    OverviewSearchMisses, OverviewSearchPosition, OverviewStaggerOrder,
+    OverviewTransition,
   },
   NativeOverview,
 };

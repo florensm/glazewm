@@ -3,51 +3,13 @@
 
 use serde::{Deserialize, Serialize};
 
-/// How the workspaces' cards are laid out.
-#[derive(
-  Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize,
-)]
-#[serde(rename_all = "snake_case")]
-pub enum OverviewLayout {
-  /// Rows of cards, flat.
-  #[default]
-  Grid,
-
-  /// The grid on the inside of a curved wall, like a curved monitor, each
-  /// card bent with it.
-  Curve,
-
-  /// A ring turning about the upright axis, the selected card in front,
-  /// each card bent to the ring.
-  Carousel,
-
-  /// A row, the selected card flat in the middle, the rest turned toward
-  /// it.
-  Coverflow,
-
-  /// A deck going back into the distance, the selected card in front and
-  /// those before it gone past.
-  Stack,
-
-  /// Each card where `OverviewCards::custom_layout` puts it.
-  Custom,
-}
-
-impl OverviewLayout {
-  /// Whether cards sit in rows the arrow keys move up and down.
-  #[must_use]
-  pub fn has_rows(self) -> bool {
-    matches!(self, Self::Grid | Self::Curve)
-  }
-}
-
-/// A card's place in a custom layout. Unset fields keep the place before
-/// it in the chain from the front card.
+/// A card's place in the layout. Unset fields keep the place before it in
+/// the chain from the front card.
 #[derive(
   Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize,
 )]
 #[serde(default)]
-pub struct OverviewCustomPose {
+pub struct OverviewPose {
   /// Right of the screen's middle, as a part of the screen's width.
   pub x: Option<f32>,
 
@@ -85,7 +47,7 @@ pub struct OverviewCustomPose {
   pub opacity: Option<f32>,
 }
 
-impl OverviewCustomPose {
+impl OverviewPose {
   /// Whether it bends a card.
   #[must_use]
   pub fn bends(&self) -> bool {
@@ -100,13 +62,13 @@ impl OverviewCustomPose {
 #[serde(default, rename_all(serialize = "camelCase"))]
 pub struct OverviewCardStates {
   /// The selected card.
-  pub selected: OverviewCustomPose,
+  pub selected: OverviewPose,
 
   /// Cards holding a window the search matches.
-  pub hit: OverviewCustomPose,
+  pub hit: OverviewPose,
 
   /// Cards holding none, while searching.
-  pub miss: OverviewCustomPose,
+  pub miss: OverviewPose,
 }
 
 impl OverviewCardStates {
@@ -121,16 +83,16 @@ impl OverviewCardStates {
   pub fn bends(&self) -> bool {
     [&self.selected, &self.hit, &self.miss]
       .into_iter()
-      .any(OverviewCustomPose::bends)
+      .any(OverviewPose::bends)
   }
 }
 
-/// The `custom` layout: the front card's place, and each neighbour's
-/// after and before it, the last `repeat` steps repeating for cards past
-/// the list.
+/// How the cards are laid out: the front card's place, and each
+/// neighbour's after and before it, the last `repeat` steps repeating for
+/// cards past the list.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(default, rename_all(serialize = "camelCase"))]
-pub struct OverviewCustomLayout {
+pub struct OverviewLayout {
   /// Whether the selected card is the front one, the rest moving along
   /// as it changes; otherwise the first card is, and none move.
   pub follow_selection: bool,
@@ -161,19 +123,24 @@ pub struct OverviewCustomLayout {
   /// showing their backs.
   pub hide_backs: bool,
 
-  pub front: OverviewCustomPose,
+  /// Whether the shown cards are moved together so their middles span
+  /// about the middle of the room, whatever their count.
+  pub center: bool,
+
+  pub front: OverviewPose,
 
   /// The cards after the front one, nearest first, each from the one
   /// before.
-  pub after: Vec<OverviewCustomPose>,
+  pub after: Vec<OverviewPose>,
 
   /// The cards before the front one, nearest first; `None` mirrors
   /// `after` about the screen's upright middle.
-  pub before: Option<Vec<OverviewCustomPose>>,
+  pub before: Option<Vec<OverviewPose>>,
 }
 
-impl Default for OverviewCustomLayout {
-  /// A row, the side cards behind and turned toward the front one.
+impl Default for OverviewLayout {
+  /// What each key left out of a layout takes: a row, the side cards
+  /// behind and turned toward the front one.
   fn default() -> Self {
     Self {
       follow_selection: true,
@@ -184,17 +151,18 @@ impl Default for OverviewCustomLayout {
       swing_center: [0.0, 2.0],
       orbit_radius: 0.42,
       hide_backs: true,
-      front: OverviewCustomPose::default(),
+      center: false,
+      front: OverviewPose::default(),
       after: vec![
-        OverviewCustomPose {
+        OverviewPose {
           x: Some(0.27),
           z: Some(-0.22),
           turn: Some(-50.0),
-          ..OverviewCustomPose::default()
+          ..OverviewPose::default()
         },
-        OverviewCustomPose {
+        OverviewPose {
           x: Some(0.35),
-          ..OverviewCustomPose::default()
+          ..OverviewPose::default()
         },
       ],
       before: None,
@@ -202,7 +170,35 @@ impl Default for OverviewCustomLayout {
   }
 }
 
-impl OverviewCustomLayout {
+impl OverviewLayout {
+  /// The overview's own layout: rows of three flat cards in reading
+  /// order, as many rows as it takes, in the middle of the room.
+  #[must_use]
+  pub fn grid() -> Self {
+    let x = |x: f32| OverviewPose {
+      x: Some(x),
+      ..OverviewPose::default()
+    };
+    Self {
+      follow_selection: false,
+      center: true,
+      card_size: [0.25, 0.25],
+      shown: 64,
+      columns: 3,
+      repeat: 3,
+      after: vec![
+        x(0.27),
+        x(0.54),
+        OverviewPose {
+          x: Some(0.0),
+          y: Some(0.29),
+          ..OverviewPose::default()
+        },
+      ],
+      ..Self::default()
+    }
+  }
+
   /// `card_size`, each within 0.05 and 1.
   #[must_use]
   pub fn clamped_card_size(&self) -> (f32, f32) {
@@ -254,7 +250,7 @@ impl OverviewCustomLayout {
     std::iter::once(&self.front)
       .chain(&self.after)
       .chain(self.before.iter().flatten())
-      .any(OverviewCustomPose::bends)
+      .any(OverviewPose::bends)
   }
 }
 
@@ -459,7 +455,7 @@ pub enum OverviewStaggerOrder {
 pub struct OverviewCardsOpen {
   /// Where cards start, as a change from where they rest, in place of
   /// `transition`'s start; unset (default) keeps that.
-  pub from: OverviewCustomPose,
+  pub from: OverviewPose,
 
   /// Between one card's start and the next's, from 0 to 200.
   pub stagger_ms: u32,
@@ -474,7 +470,7 @@ pub struct OverviewCardsOpen {
 pub struct OverviewCardsClose {
   /// Where cards end, as a change from where they rest, in place of
   /// `transition`'s end; unset (default) keeps that.
-  pub to: OverviewCustomPose,
+  pub to: OverviewPose,
 
   /// Between one card's start and the next's, from 0 to 200.
   pub stagger_ms: u32,
@@ -485,7 +481,7 @@ pub struct OverviewCardsClose {
 impl Default for OverviewCardsClose {
   fn default() -> Self {
     Self {
-      to: OverviewCustomPose::default(),
+      to: OverviewPose::default(),
       stagger_ms: 0,
       order: OverviewStaggerOrder::ToSelected,
     }
@@ -580,10 +576,8 @@ impl OverviewEasing {
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(default, rename_all(serialize = "camelCase"))]
 pub struct OverviewCards {
+  /// Where each card goes.
   pub layout: OverviewLayout,
-
-  /// Where the `custom` layout puts each card.
-  pub custom_layout: OverviewCustomLayout,
 
   /// Where cards go as they are selected, or found or missed by a search.
   pub states: OverviewCardStates,
@@ -594,16 +588,8 @@ pub struct OverviewCards {
   /// How cards go as it closes.
   pub close: OverviewCardsClose,
 
-  /// Columns of the grid, from 1 to 12; 0 picks however many show the
-  /// cards largest.
-  pub grid_columns: u32,
-
-  /// Times the size of cards in layouts other than `grid` and `curve`,
-  /// which fill the screen, from 0.5 to 2.
+  /// Times the layout's `card_size`, from 0.5 to 2.
   pub card_scale: f32,
-
-  /// Space between cards, from 0 to 200.
-  pub gap: f32,
 
   /// Space kept free along the screen's edges, from 0 to 300.
   pub margin: f32,
@@ -642,14 +628,11 @@ pub struct OverviewCards {
 impl Default for OverviewCards {
   fn default() -> Self {
     Self {
-      layout: OverviewLayout::default(),
-      custom_layout: OverviewCustomLayout::default(),
+      layout: OverviewLayout::grid(),
       states: OverviewCardStates::default(),
       open: OverviewCardsOpen::default(),
       close: OverviewCardsClose::default(),
-      grid_columns: 0,
       card_scale: 1.0,
-      gap: 40.0,
       margin: 64.0,
       dim: 0.45,
       duration_ms: 380,
@@ -665,48 +648,15 @@ impl Default for OverviewCards {
 }
 
 impl OverviewCards {
-  /// Whether the selected card is brought to the front, moving the rest
-  /// along.
-  #[must_use]
-  pub fn follows_selection(&self) -> bool {
-    match self.layout {
-      OverviewLayout::Grid | OverviewLayout::Curve => false,
-      OverviewLayout::Carousel
-      | OverviewLayout::Coverflow
-      | OverviewLayout::Stack => true,
-      OverviewLayout::Custom => self.custom_layout.follow_selection,
-    }
-  }
-
   /// Whether cards are bent, and so drawn as strips.
   #[must_use]
   pub fn bends(&self) -> bool {
-    self.states.bends()
-      || match self.layout {
-        OverviewLayout::Curve | OverviewLayout::Carousel => true,
-        OverviewLayout::Grid
-        | OverviewLayout::Coverflow
-        | OverviewLayout::Stack => false,
-        OverviewLayout::Custom => self.custom_layout.bends(),
-      }
-  }
-
-  /// `grid_columns`, at most 12; `None` to pick them by the room.
-  #[must_use]
-  pub fn clamped_grid_columns(&self) -> Option<usize> {
-    usize::try_from(self.grid_columns.min(12))
-      .ok()
-      .filter(|columns| *columns > 0)
+    self.states.bends() || self.layout.bends()
   }
 
   #[must_use]
   pub fn clamped_card_scale(&self) -> f32 {
     clamped(self.card_scale, (0.5, 2.0), Self::default().card_scale)
-  }
-
-  #[must_use]
-  pub fn clamped_gap(&self) -> f32 {
-    clamped(self.gap, (0.0, 200.0), Self::default().gap)
   }
 
   #[must_use]
@@ -771,34 +721,28 @@ fn clamped(value: f32, (min, max): (f32, f32), fallback: f32) -> f32 {
 mod tests {
   use super::{
     OverviewCards, OverviewCardsClose, OverviewCardsOpen, OverviewEasing,
-    OverviewLayout, OverviewTransition,
+    OverviewTransition,
   };
 
   #[test]
   fn settings_are_kept_within_their_ranges() {
     let style = OverviewCards {
-      grid_columns: 40,
-      gap: -3.0,
+      margin: -3.0,
       dim: f32::NAN,
       duration_ms: 9000,
       ..OverviewCards::default()
     };
-    assert_eq!(style.clamped_grid_columns(), Some(12));
-    assert!(style.clamped_gap().abs() < f32::EPSILON);
+    assert!(style.clamped_margin().abs() < f32::EPSILON);
     assert!(
       (style.clamped_dim() - OverviewCards::default().dim).abs()
         < f32::EPSILON
     );
     assert_eq!(style.clamped_duration_ms(), 1500);
-    assert_eq!(OverviewCards::default().clamped_grid_columns(), None);
   }
 
   #[test]
   fn a_bending_state_makes_cards_bendable_in_any_layout() {
-    let mut style = OverviewCards {
-      layout: OverviewLayout::Grid,
-      ..OverviewCards::default()
-    };
+    let mut style = OverviewCards::default();
     assert!(!style.bends());
     assert!(!style.states.moves());
 

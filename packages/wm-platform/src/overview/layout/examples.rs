@@ -1,0 +1,165 @@
+//! The layout examples in `docs/config/Overview.md`, read from the docs
+//! themselves, each checked for the shape it promises.
+
+use serde::Deserialize;
+
+use super::{
+  arrange, corners,
+  tests::{on_screen, ROOM},
+  Pose,
+};
+use crate::overview::style::{OverviewCards, OverviewLayout};
+
+const DOCS: &str = include_str!("../../../../../docs/config/Overview.md");
+
+#[derive(Deserialize)]
+struct Example {
+  overview: OverviewCards,
+}
+
+/// The cards of the example under heading `name`: its first YAML block,
+/// every key in it one the config reads.
+fn example(name: &str) -> OverviewCards {
+  let heading = format!("##### {name}\n");
+  let after = DOCS
+    .split_once(heading.as_str())
+    .unwrap_or_else(|| panic!("no example {name}"))
+    .1;
+  let yaml = after
+    .split_once("```yaml\n")
+    .and_then(|(_, rest)| rest.split_once("\n```"))
+    .unwrap_or_else(|| panic!("no YAML under {name}"))
+    .0;
+  let mut unknown = Vec::new();
+  let example: Example = serde_ignored::deserialize(
+    serde_yaml::Deserializer::from_str(yaml),
+    |path| unknown.push(path.to_string()),
+  )
+  .unwrap_or_else(|err| panic!("{name}: {err}"));
+  assert_eq!(unknown, Vec::<String>::new(), "{name}");
+  example.overview
+}
+
+fn layout(name: &str) -> OverviewLayout {
+  example(name).layout
+}
+
+fn poses(name: &str, count: usize, front: usize) -> Vec<Pose> {
+  arrange(&example(name), &ROOM, count, front).poses
+}
+
+fn close(a: f32, b: f32) -> bool {
+  (a - b).abs() < 0.5
+}
+
+/// Whether every card shown lies on the screen.
+fn shown_on_screen(poses: &[Pose]) -> bool {
+  poses
+    .iter()
+    .filter(|pose| pose.opacity > 0.0)
+    .all(|pose| corners(pose, &ROOM).is_some_and(|quad| on_screen(&quad)))
+}
+
+#[test]
+fn the_grid_is_the_default_layout() {
+  assert_eq!(layout("Grid"), OverviewLayout::grid());
+  assert_eq!(OverviewCards::default().layout, OverviewLayout::grid());
+}
+
+#[test]
+fn a_grid_fills_rows_in_reading_order_about_the_middle() {
+  let cards = poses("Grid", 7, 0);
+  for row in cards.chunks(3) {
+    assert!(row.iter().all(|pose| close(pose.y, row[0].y)), "{row:?}");
+    assert!(row.windows(2).all(|pair| pair[1].x > pair[0].x), "{row:?}");
+  }
+  assert!(cards[3].y > cards[0].y && cards[6].y > cards[3].y);
+  assert!(close(cards[0].x, cards[3].x) && close(cards[3].x, cards[6].x));
+  // The middle row sits in the middle of the screen, the first column as
+  // far left of it as the last is right.
+  let middle = arrange(&example("Grid"), &ROOM, 1, 0).poses[0];
+  assert!(close(cards[4].x, ROOM.center().0));
+  assert!(close(cards[4].y, middle.y));
+  assert!(shown_on_screen(&poses("Grid", 9, 0)));
+  assert_eq!(arrange(&example("Grid"), &ROOM, 7, 0).columns, 3);
+
+  // Two rows sit about the middle too.
+  let two = poses("Grid", 4, 0);
+  assert!(close(two[0].y + two[3].y, 2.0 * middle.y));
+  // No card moves as the selection does.
+  assert_eq!(poses("Grid", 7, 4), cards);
+}
+
+#[test]
+fn a_curve_brings_its_sides_forward_turned_to_the_middle() {
+  let cards = poses("Curve", 6, 0);
+  let (left, middle, right) = (cards[3], cards[4], cards[5]);
+  assert!(close(middle.x, ROOM.center().0));
+  assert!(left.z > middle.z && close(left.z, right.z));
+  assert!(left.rot_y > 0.0 && close(left.rot_y, -right.rot_y));
+  assert!(middle.rot_y.abs() < 1e-3);
+  assert!(cards.iter().all(|pose| pose.bend > 0.0));
+  assert!(layout("Curve").bends());
+  assert!(shown_on_screen(&cards));
+}
+
+#[test]
+fn a_carousel_turns_its_ring_to_the_selected_card() {
+  let cards = poses("Carousel", 7, 3);
+  assert!(cards[3].orbit.abs() < 1e-3 && close(cards[3].opacity, 1.0));
+  assert!(close(cards[4].orbit, 55.0) && close(cards[2].orbit, -55.0));
+  assert!(cards[4].opacity > 0.9, "its neighbours face you");
+  // Those round the back are gone.
+  assert!(cards[0].opacity < 1e-3 && cards[6].opacity < 1e-3);
+  assert!(cards.iter().all(|pose| pose.bend < 0.0));
+  assert!(layout("Carousel").follow_selection);
+}
+
+#[test]
+fn a_coverflow_turns_its_sides_toward_the_middle() {
+  let cards = poses("Coverflow", 15, 7);
+  let front = cards[7];
+  assert!(close(front.x, ROOM.center().0) && front.rot_y.abs() < 1e-3);
+  for side in [6, 8] {
+    assert!(cards[side].z < front.z, "{side} goes back");
+  }
+  assert!(cards[8].rot_y < 0.0 && close(cards[6].rot_y, -cards[8].rot_y));
+  assert!(close(
+    cards[6].x - ROOM.center().0,
+    ROOM.center().0 - cards[8].x
+  ));
+  assert!(cards[13].opacity > 0.0 && cards[14].opacity < 1e-3);
+}
+
+#[test]
+fn a_stack_goes_back_fainter_and_its_past_cards_are_gone() {
+  let cards = poses("Stack", 12, 3);
+  let front = cards[3];
+  for pair in cards[3..10].windows(2) {
+    assert!(pair[1].z < pair[0].z && pair[1].y < pair[0].y);
+    assert!(pair[1].opacity < pair[0].opacity);
+  }
+  assert!(cards[10].opacity < 1e-3, "past shown");
+  for past in &cards[..3] {
+    assert!(past.opacity < 1e-3 && past.z > front.z);
+  }
+  // No nearer than three steps.
+  let far_past = poses("Stack", 12, 8)[0];
+  assert!(close(far_past.z, 0.48 * ROOM.size.0));
+}
+
+#[test]
+fn a_fan_keeps_its_front_card_upright_and_highest() {
+  let cards = poses("Fan", 7, 3);
+  let front = cards[3];
+  assert!(front.roll.abs() < f32::EPSILON);
+  assert!(close(front.x, ROOM.center().0));
+  for (index, pose) in cards.iter().enumerate().filter(|(i, _)| *i != 3) {
+    assert!(pose.y > front.y, "{index}");
+    // Turned away from the middle, on its own side.
+    assert_eq!(pose.roll > 0.0, index > 3, "{index}");
+    assert_eq!(pose.x > front.x, index > 3, "{index}");
+  }
+  assert!((cards[6].roll - cards[5].roll - 4.0).abs() < 1e-3);
+  assert!(shown_on_screen(&poses("Fan", 12, 0)));
+}

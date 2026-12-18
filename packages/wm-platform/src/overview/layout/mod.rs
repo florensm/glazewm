@@ -5,27 +5,18 @@
 //! matrix: at `Pose::real` it covers that area exactly, which the zoom in
 //! and out goes from and to.
 
-mod carousel;
-mod coverflow;
-mod curve;
-mod custom;
-mod grid;
-mod stack;
+#[cfg(test)]
+mod examples;
+mod places;
 
 use super::{
   math::{self, Matrix},
-  style::{
-    OverviewCards, OverviewCustomPose, OverviewLayout,
-    OverviewStaggerOrder,
-  },
+  style::{OverviewCards, OverviewPose, OverviewStaggerOrder},
 };
 
 /// How far the viewer sits from the screen, in screen widths: nearer bends
 /// turned cards more.
 const VIEW_DISTANCE: f32 = 1.3;
-
-/// The carousel's radius, in screen widths.
-const RING_RADIUS: f32 = 0.42;
 
 /// Vertical strips a bent card is drawn as, each flat and turned a little
 /// more than the last.
@@ -36,7 +27,7 @@ pub(super) type Area = (f32, f32, f32, f32);
 
 /// One card's place: its middle (`x`, `y`, `z`, in screen pixels, positive
 /// `z` toward the viewer), its scale, turns in degrees (`roll` clockwise
-/// in the screen's plane), its turn about the carousel's axis, how far it
+/// in the screen's plane), its turn round the ring (`orbit`), how far it
 /// is bent, and its opacity.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Pose {
@@ -106,16 +97,13 @@ pub(super) struct Room {
   /// clear above them.
   pub area: [f32; 4],
 
-  /// Between cards.
-  pub gap: f32,
-
   /// Under each card, for its name.
   pub label: f32,
 
-  /// Times the size of cards in layouts that don't fill the room.
+  /// Times the size of every card.
   pub card_scale: f32,
 
-  /// The carousel's radius, in pixels.
+  /// The radius of the ring `orbit` turns cards round, in pixels.
   pub ring_radius: f32,
 }
 
@@ -143,15 +131,9 @@ impl Room {
       size,
       card,
       area,
-      gap: px(style.clamped_gap()),
       label: px(label_height(style)),
       card_scale: style.clamped_card_scale(),
-      ring_radius: match style.layout {
-        OverviewLayout::Custom => {
-          style.custom_layout.clamped_orbit_radius()
-        }
-        _ => RING_RADIUS,
-      } * size.0,
+      ring_radius: style.layout.clamped_orbit_radius() * size.0,
     }
   }
 
@@ -171,8 +153,8 @@ impl Room {
     VIEW_DISTANCE * self.size.0
   }
 
-  /// The point the carousel turns about: behind the screen's middle by
-  /// its radius, so the card in front sits on the screen.
+  /// The point the ring of `orbit` turns about: behind the screen's middle
+  /// by its radius, so the card in front sits on the screen.
   pub fn pivot(&self) -> [f32; 3] {
     [self.size.0 / 2.0, 0.0, -self.ring_radius]
   }
@@ -190,11 +172,7 @@ pub(super) fn label_height(style: &OverviewCards) -> f32 {
 
 /// `pose` changed `by` a state, on `room`: positions in parts of the
 /// screen and turns added, scale and opacity multiplied.
-pub(super) fn shifted(
-  pose: Pose,
-  by: &OverviewCustomPose,
-  room: &Room,
-) -> Pose {
+pub(super) fn shifted(pose: Pose, by: &OverviewPose, room: &Room) -> Pose {
   let of = |value: Option<f32>, neutral: f32| {
     value.filter(|value| value.is_finite()).unwrap_or(neutral)
   };
@@ -281,97 +259,38 @@ pub(super) struct Arranged {
   pub columns: usize,
 }
 
-/// `count` cards gathered from the rest, e.g. a search's hits: laid out
-/// as `arrange` lays out that many, and in layouts that neither follow
-/// the selection nor fill the room, moved so they sit about the middle.
-pub(super) fn gather(
-  style: &OverviewCards,
-  room: &Room,
-  count: usize,
-  front: usize,
-) -> Arranged {
-  let mut arranged = arrange(style, room, count, front);
-  if style.follows_selection() || style.layout.has_rows() {
-    return arranged;
-  }
-  let spread = |value: fn(&Pose) -> f32| {
-    let values = arranged.poses.iter().map(value);
-    let low = values.clone().fold(f32::INFINITY, f32::min);
-    let high = values.fold(f32::NEG_INFINITY, f32::max);
-    (low.is_finite() && high.is_finite()).then_some((low, high))
-  };
-  let (Some(xs), Some(ys)) =
-    (spread(|pose| pose.x), spread(|pose| pose.y))
-  else {
-    return arranged;
-  };
-  // Along the way they spread, the way a row or a column runs.
-  let (center_x, center_y) = room.center();
-  let (by_x, by_y) = if xs.1 - xs.0 >= ys.1 - ys.0 {
-    (center_x - f32::midpoint(xs.0, xs.1), 0.0)
-  } else {
-    (0.0, center_y - f32::midpoint(ys.0, ys.1))
-  };
-  for pose in &mut arranged.poses {
-    pose.x += by_x;
-    pose.y += by_y;
-  }
-  arranged
-}
-
 /// Each of `count` cards' pose in `style`'s layout on `room`, card
-/// `front` in front in layouts that have one.
+/// `front` in front if the layout follows the selection.
 pub(super) fn arrange(
   style: &OverviewCards,
   room: &Room,
   count: usize,
   front: usize,
 ) -> Arranged {
-  let columns = style.clamped_grid_columns();
-  match style.layout {
-    OverviewLayout::Grid => grid::arrange(room, count, columns),
-    OverviewLayout::Curve => curve::arrange(room, count, columns),
-    OverviewLayout::Carousel => carousel::arrange(room, count, front),
-    OverviewLayout::Coverflow => coverflow::arrange(room, count, front),
-    OverviewLayout::Stack => stack::arrange(room, count, front),
-    OverviewLayout::Custom => {
-      custom::arrange(&style.custom_layout, room, count, front)
-    }
-  }
+  places::arrange(&style.layout, room, count, front)
 }
 
-/// The order to draw `poses` in, back first, card `front` in front in
-/// layouts that have one; `None` where the cards never overlap.
+/// The order to draw `poses` in, back first: furthest from the viewer
+/// first, and of cards level with one another, those nearest card `front`
+/// last.
 pub(super) fn stacking(
-  style: &OverviewCards,
   room: &Room,
   poses: &[Pose],
   front: usize,
-) -> Option<Vec<usize>> {
-  if style.layout != OverviewLayout::Custom && !style.follows_selection() {
-    return None;
-  }
+) -> Vec<usize> {
   #[allow(clippy::cast_precision_loss)]
   let nearness = |index: usize| -(index as f32 - front as f32).abs();
-  let depth = |index: usize| -> f32 {
-    match style.layout {
-      OverviewLayout::Carousel => poses[index].orbit.to_radians().cos(),
-      OverviewLayout::Custom => depth(&poses[index], room),
-      _ => nearness(index),
-    }
-  };
   let mut order = (0..poses.len()).collect::<Vec<_>>();
-  // Ties, e.g. cards side by side, go nearest the front card last.
   order.sort_by(|&a, &b| {
-    depth(a)
-      .total_cmp(&depth(b))
+    depth(&poses[a], room)
+      .total_cmp(&depth(&poses[b], room))
       .then(nearness(a).total_cmp(&nearness(b)))
   });
-  Some(order)
+  order
 }
 
 /// How far toward the viewer a card's middle is, turned about the
-/// carousel's pivot with it.
+/// ring's pivot with it.
 fn depth(pose: &Pose, room: &Room) -> f32 {
   let m = math::about(room.pivot(), &math::rotate_y(pose.orbit));
   pose.x * m[0][2] + pose.y * m[1][2] + pose.z * m[2][2] + m[3][2]
@@ -518,58 +437,19 @@ pub(super) fn view_matrix(room: &Room) -> Matrix {
 #[cfg(test)]
 pub(super) mod tests {
   use super::{
-    arrange, corners, gather, shifted, stacking, stagger_ranks,
-    strip_on_arc, strip_place, strip_width, Pose, Room, STRIPS,
+    corners, shifted, stacking, stagger_ranks, strip_on_arc, strip_place,
+    strip_width, Pose, Room, STRIPS,
   };
-  use crate::overview::style::{
-    OverviewCards, OverviewCustomLayout, OverviewCustomPose,
-    OverviewLayout, OverviewStaggerOrder,
-  };
+  use crate::overview::style::{OverviewPose, OverviewStaggerOrder};
 
   pub const ROOM: Room = Room {
     size: (2560.0, 1440.0),
     card: (2560.0, 1392.0),
     area: [64.0, 64.0, 2432.0, 1312.0],
-    gap: 40.0,
     label: 30.0,
     card_scale: 1.0,
     ring_radius: 0.42 * 2560.0,
   };
-
-  #[test]
-  fn gathered_cards_sit_about_the_middle() {
-    let style = OverviewCards {
-      layout: OverviewLayout::Custom,
-      custom_layout: OverviewCustomLayout {
-        follow_selection: false,
-        front: OverviewCustomPose {
-          x: Some(-0.4),
-          ..OverviewCustomPose::default()
-        },
-        after: vec![OverviewCustomPose {
-          x: Some(-0.3),
-          ..OverviewCustomPose::default()
-        }],
-        ..OverviewCustomLayout::default()
-      },
-      ..OverviewCards::default()
-    };
-    let gathered = gather(&style, &ROOM, 3, 0);
-    let xs = gathered.poses.iter().map(|pose| pose.x).collect::<Vec<_>>();
-    let middle = ROOM.size.0 / 2.0;
-    assert!((xs[1] - middle).abs() < 1e-2, "{xs:?}");
-    assert!((xs[0] + xs[2] - 2.0 * middle).abs() < 1e-2, "{xs:?}");
-
-    // A layout following the selection keeps it where it puts it.
-    let coverflow = OverviewCards {
-      layout: OverviewLayout::Coverflow,
-      ..OverviewCards::default()
-    };
-    assert_eq!(
-      gather(&coverflow, &ROOM, 3, 1).poses,
-      arrange(&coverflow, &ROOM, 3, 1).poses
-    );
-  }
 
   #[test]
   fn staggers_go_by_place_on_screen_and_share_a_step_in_line() {
@@ -663,41 +543,24 @@ pub(super) mod tests {
   }
 
   #[test]
-  fn only_layouts_with_a_front_restack() {
-    let style = |layout| OverviewCards {
-      layout,
-      ..OverviewCards::default()
-    };
-    let poses = [Pose::real((0.0, 0.0)); 3];
-    assert_eq!(
-      stacking(&style(OverviewLayout::Grid), &ROOM, &poses, 1),
-      None
-    );
-    let order =
-      stacking(&style(OverviewLayout::Coverflow), &ROOM, &poses, 1)
-        .expect("restacks");
-    assert_eq!(order.last(), Some(&1));
-  }
-
-  #[test]
   fn a_state_moves_turns_and_scales_a_pose() {
     let pose = Pose {
       opacity: 0.8,
       ..Pose::flat(ROOM.center(), 0.4)
     };
-    let by = OverviewCustomPose {
+    let by = OverviewPose {
       y: Some(-0.1),
       turn: Some(-80.0),
       scale: Some(1.5),
       opacity: Some(0.5),
-      ..OverviewCustomPose::default()
+      ..OverviewPose::default()
     };
     let moved = shifted(pose, &by, &ROOM);
     assert!((moved.y - (pose.y - 0.1 * ROOM.size.1)).abs() < 1e-3);
     assert!((moved.rot_y + 80.0).abs() < 1e-3);
     assert!((moved.scale - 0.6).abs() < 1e-5);
     assert!((moved.opacity - 0.4).abs() < 1e-5);
-    assert_eq!(shifted(pose, &OverviewCustomPose::default(), &ROOM), pose);
+    assert_eq!(shifted(pose, &OverviewPose::default(), &ROOM), pose);
   }
 
   #[test]
@@ -717,15 +580,7 @@ pub(super) mod tests {
   }
 
   #[test]
-  fn custom_cards_draw_nearest_the_viewer_last() {
-    let style = OverviewCards {
-      layout: OverviewLayout::Custom,
-      custom_layout: OverviewCustomLayout {
-        follow_selection: false,
-        ..OverviewCustomLayout::default()
-      },
-      ..OverviewCards::default()
-    };
+  fn cards_draw_nearest_the_viewer_last() {
     let at = |z: f32, orbit: f32| Pose {
       z,
       orbit,
@@ -733,12 +588,10 @@ pub(super) mod tests {
     };
     // In front, behind, and turned round the back of the ring.
     let poses = [at(0.0, 0.0), at(-500.0, 0.0), at(0.0, 180.0)];
-    let order = stacking(&style, &ROOM, &poses, 0).expect("restacks");
-    assert_eq!(order, [2, 1, 0]);
+    assert_eq!(stacking(&ROOM, &poses, 0), [2, 1, 0]);
     // Level with one another, the front card goes last.
     let level = [at(0.0, 0.0); 3];
-    let order = stacking(&style, &ROOM, &level, 1).expect("restacks");
-    assert_eq!(order.last(), Some(&1));
+    assert_eq!(stacking(&ROOM, &level, 1).last(), Some(&1));
   }
 
   #[test]

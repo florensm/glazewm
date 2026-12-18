@@ -6,28 +6,27 @@ them while you watch, and saves them back here (see [Settings](../overview.md#se
 
 ```yaml
 overview:
-  layout: "grid"
-  custom_layout:
-    follow_selection: true
-    card_size: [0.5, 0.55]
-    shown: 6
-    columns: 0
-    repeat: 1
+  layout:
+    follow_selection: false
+    center: true
+    card_size: [0.25, 0.25]
+    shown: 64
+    columns: 3
+    repeat: 3
     swing_center: [0, 2]
     orbit_radius: 0.42
     hide_backs: true
     front: {}
     after:
-      - { x: 0.27, z: -0.22, turn: -50 }
-      - { x: 0.35 }
+      - { x: 0.27 }
+      - { x: 0.54 }
+      - { x: 0, y: 0.29 }
     before: null
-  grid_columns: 0
   card_scale: 1
   states:
     selected: {}
     hit: {}
     miss: {}
-  gap: 40
   margin: 64
   dim: 0.45
   selection_dim: 0.28
@@ -66,59 +65,46 @@ overview:
       accent: "accent"
 ```
 
-Lengths here are plain numbers of logical pixels, e.g. `gap: 24`, not `"24px"`.
+Lengths here are plain numbers of logical pixels, e.g. `margin: 24`, not `"24px"`.
 
 ## Cards
 
 ### Layout
 
-How the workspaces' cards are laid out.
+Where each workspace's card goes, under `overview.layout`. You place the front card, then each
+card after it, and each place keeps whatever it doesn't set from the one before it. Past the
+list, the last step repeats: two places 0.1 apart put the next card 0.1 further. The cards
+before the front one mirror those after it, about the screen's upright middle, unless `before`
+is set. [Examples](#layout-examples) builds grids, rings, rows, decks and fans this way.
 
-- `grid` (default): rows of flat cards.
-- `curve`: the grid on the inside of a curved wall, like a curved monitor, each card bent with
-  it.
-- `carousel`: a ring turning about the upright axis, each card bent to the ring. The selected
-  card turns to the front; the arrow keys and the wheel turn the ring, and a click on a card
-  beside the front one turns it to the front (a click on the front one picks it).
-- `coverflow`: a row, the selected card flat in the middle and the rest turned toward it, moved
-  as the carousel.
-- `stack`: a deck going back into the distance, the selected card in front and those after it
-  behind and above it, fainter the further back; those before it are gone past. Moved as the
-  carousel.
-
-```yaml
-overview:
-  layout: "carousel"
-```
-- `custom`: each card where [`custom_layout`](#custom-layout) puts it.
-
-### Custom layout
-
-Where the `custom` layout puts each card, under `overview.custom_layout`. You place the front
-card, then each card after it, and each place keeps whatever it doesn't set from the one before
-it. Past the list, the last step repeats: two places 0.1 apart put the next card 0.1 further.
-The cards before the front one mirror those after it, about the screen's upright middle,
-unless `before` is set.
+Left out, `layout` is the [grid](#grid) below. A `layout` you write starts from these instead,
+for each key it leaves out:
 
 - `follow_selection`: whether the selected card is the front one, the rest moving along as the
-  selection changes (as in `coverflow`). `false` makes the first card the front one, and no
-  card moves. Default: `true`.
+  selection changes. The arrow keys and the wheel then move every card, and a click on a card
+  beside the front one brings it to the front (a click on the front one picks it). `false` makes
+  the first card the front one, and no card moves. Default: `true`.
+- `center`: whether the cards shown move together so their middles span the middle of the
+  screen, however many there are: a grid of two rows sits as high as one of three. Suits layouts
+  that don't follow the selection. Default: `false`.
 - `card_size`: the largest a card is at `scale: 1`, as parts of the screen's `[width, height]`,
   each `0.05` to `1`, times [`card_scale`](#card-scale). Default: `[0.5, 0.55]`.
 - `shown`: cards further than this from the front one are hidden, `0` to `64`. Default: `6`.
 - `columns`: cards per row, which `up` and `down` move by. `0` (default) is one row, moved
   through with `left` and `right`; `1` is a column, moved through with `up` and `down` too, for
-  layouts going down the screen; `4` suits a grid of 4 columns.
+  layouts going down the screen; `3` suits a grid of 3 columns.
 - `repeat`: how many of the last steps repeat past the list, as a pattern. `2` with places going
-  up then down makes a zigzag. Default: `1`.
+  up then down makes a zigzag; `3` with two steps along a row and one back to the start of the
+  next makes rows of 3. Default: `1`.
 - `swing_center`: the point `swing` turns cards about, right of and below the screen's middle, as
   parts of the screen's `[width, height]`. Default: `[0, 2]`, two screens below.
 - `orbit_radius`: the radius of the ring `orbit` turns cards round, as a part of the screen's
   width, `0.05` to `2`. Default: `0.42`.
 - `hide_backs`: whether cards turned away from you fade out instead of showing their backs.
   Default: `true`.
-- `front`: the front card's place.
-- `after`: the places of the cards after the front one, nearest first.
+- `front`: the front card's place. Default: `{}`, in the middle.
+- `after`: the places of the cards after the front one, nearest first. Default: a row going
+  back, `[{ x: 0.27, z: -0.22, turn: -50 }, { x: 0.35 }]`.
 - `before`: the places of the cards before it, nearest first. Unset (default) mirrors `after`.
 
 A place takes any of:
@@ -139,19 +125,113 @@ A place takes any of:
 
 Cards nearer you are drawn over those further back, and clicks go to the card on top.
 
-To bend cards round a ring as `carousel` does, set `bend` to minus the card's width over
-`orbit_radius`, in degrees: `-(card width / orbit_radius) × 57.3`, both as parts of the screen's
-width. Neighbours stop overlapping once `orbit` steps by about that angle as well.
+To bend cards round a ring, set `bend` to minus the card's width over `orbit_radius`, in
+degrees: `-(card width / orbit_radius) × 57.3`, both as parts of the screen's width. Neighbours
+stop overlapping once `orbit` steps by about that angle as well.
+
+#### Layout examples
+
+Each is a whole `layout`; copy one in and change what you like. Steps are worked out for a 16:9
+screen.
+
+##### Grid
+
+Rows of three flat cards in reading order, in the middle of the screen. The layout you get
+without one. Two steps go along the row and the third goes back to the start of the next, and
+`repeat: 3` repeats all three. For four columns, add a step and set `columns` and `repeat` to
+`4`.
+
+```yaml
+overview:
+  layout:
+    follow_selection: false
+    center: true
+    card_size: [0.25, 0.25]
+    shown: 64
+    columns: 3
+    repeat: 3
+    after:
+      - { x: 0.27 }
+      - { x: 0.54 }
+      - { x: 0, y: 0.29 }
+```
+
+##### Curve
+
+The grid on the inside of a curved wall, like a curved monitor: the side columns come toward
+you, turn to face the middle and bend with the wall.
+
+```yaml
+overview:
+  layout:
+    follow_selection: false
+    center: true
+    card_size: [0.25, 0.25]
+    shown: 64
+    columns: 3
+    repeat: 3
+    front: { x: -0.265, z: 0.045, turn: 19.3, scale: 0.92, bend: 16.5 }
+    after:
+      - { x: 0, z: 0, turn: 0 }
+      - { x: 0.265, z: 0.045, turn: -19.3 }
+      - { x: -0.265, y: 0.267, turn: 19.3 }
+```
+
+##### Carousel
+
+A ring turning about the upright axis, the selected card in front, each card bent to the ring.
+Cards turning past its sides fade.
+
+```yaml
+overview:
+  layout:
+    card_size: [0.36, 0.42]
+    front: { bend: -49 }
+    after:
+      - { orbit: 55 }
+```
+
+##### Coverflow
+
+A row, the selected card flat in the middle and the rest behind it, turned toward it.
+
+```yaml
+overview:
+  layout:
+    card_size: [0.5, 0.55]
+    after:
+      - { x: 0.27, z: -0.22, turn: -55 }
+      - { x: 0.345 }
+```
+
+##### Stack
+
+A deck going back into the distance: the selected card in front, those after it behind, above
+and fainter, those before it gone past you.
+
+```yaml
+overview:
+  layout:
+    card_size: [0.5, 0.55]
+    after:
+      - { x: 0.03, y: -0.045, z: -0.16, opacity: 0.88 }
+    before:
+      - { z: 0.16, opacity: 0 }
+      - { z: 0.32 }
+      - { z: 0.48 }
+      - { z: 0.48 }
+```
+
+##### Fan
 
 A hand of cards fanned out about a point two screens below (`swing_center`'s default), the
 selected one upright and raised. The front place lifts it; the first step drops back to `y: 0`
 and the next adds `4` degrees each, so only the swing repeats. `shown: 4` hides cards that would
-leave a 16:9 screen's sides.
+leave the screen's sides.
 
 ```yaml
 overview:
-  layout: "custom"
-  custom_layout:
+  layout:
     card_size: [0.34, 0.4]
     shown: 4
     front: { y: -0.04 }
@@ -160,7 +240,7 @@ overview:
       - { swing: 8 }
 ```
 
-`custom_layout` isn't in the `F2` panel; edit it here and the overview picks it up as the config
+`layout` isn't in the `F2` panel; edit it here and the overview picks it up as the config
 reloads.
 
 ### States
@@ -171,7 +251,7 @@ How cards move from where the layout puts them, in every layout, under `overview
 - `hit`: while searching, cards holding a window the search matches.
 - `miss`: while searching, cards holding none.
 
-Each takes the keys of a [custom layout's place](#custom-layout), but as a change: `x`, `y`, `z`
+Each takes the keys of a [layout's place](#layout), but as a change: `x`, `y`, `z`
 and the turns (`roll`, `tilt`, `turn`, `orbit`, `bend`) add to the card's own, and `scale` and
 `opacity` multiply it. `swing` isn't used. A selected card is also a hit or a miss while
 searching, and gets both. Cards move to their states as the selection or search changes, along
@@ -182,7 +262,6 @@ keeps them from being pointed at; raising it clear of them (a negative `y`) keep
 
 ```yaml
 overview:
-  layout: "grid"
   states:
     # Lifts toward you, tipping back.
     selected: { z: 0.03, scale: 1.08, tilt: -8 }
@@ -191,19 +270,20 @@ overview:
 ```
 
 A bookshelf: workspaces as spines, a selected one lifted out and turned to you, and search hits
-half pulled from the shelf.
+half pulled from the shelf. `center` keeps the shelf in the middle however many workspaces it
+holds.
 
 ```yaml
 overview:
-  layout: "custom"
-  custom_layout:
+  layout:
     follow_selection: false
+    center: true
     hide_backs: false
     card_size: [0.36, 0.56]
     shown: 12
-    front: { x: -0.4, turn: 84 }
+    front: { turn: 84 }
     after:
-      - { x: -0.3, turn: 80 }
+      - { x: 0.1, turn: 80 }
   states:
     selected: { turn: -64, y: -0.3, z: 0.04, scale: 0.85 }
     hit: { turn: -30, z: 0.05, y: -0.02 }
@@ -213,27 +293,19 @@ overview:
 `states` isn't in the `F2` panel; edit it here and the overview picks it up as the config
 reloads.
 
-### Grid columns
-
-Columns of `grid` and `curve`, `1` to `12`. `0` (default) picks however many show the cards
-largest. The other layouts ignore it.
-
 ### Card scale
 
-How large the cards are, times the layout's own size, `0.5` to `2`. Cards never grow past the
-size of their workspace. `grid` and `curve` ignore it, as their cards fill the screen. With
-`custom`, it multiplies `custom_layout.card_size`. Default: `1`.
+How large the cards are, times the layout's `card_size`, `0.5` to `2`. Cards never grow past the
+size of their workspace. Default: `1`.
 
 ```yaml
 overview:
-  layout: "coverflow"
   card_scale: 1.3
 ```
 
-### Gap and margin
+### Margin
 
-- `gap`: space between cards, `0` to `200`. Default: `40`.
-- `margin`: space kept free along the screen's edges, `0` to `300`. Default: `64`.
+Space kept free along the screen's edges, `0` to `300`. Default: `64`.
 
 ### Dim
 
@@ -305,8 +377,8 @@ overview:
 
 ### Easing
 
-The curve every motion eases along: the transition, and the turns of the carousel, coverflow,
-stack and custom layouts.
+The curve every motion eases along: the transition, cards moving along as the selection changes,
+and states.
 
 - `smooth` (default): a soft start and a long, gentle settle.
 - `snappy`: most of the way at once, then settling.
@@ -347,26 +419,27 @@ How the search looks and what it matches, under `overview.search`. See
   are.
 - `miss_opacity`: how opaque a dimmed miss stays, `0` to `1`. Default: `0.35`.
 - `empty_card_dim`: how dark a card with no matching window turns, `0` to `0.9`. Default: `0`.
-- `gather`: whether the cards with hits gather in the middle, laid out as if they were the only
-  ones, while the rest go out of sight. The arrow keys then step through the hits alone.
-  Default: `false`.
+- `gather`: whether the cards with hits close up, laid out as if they were the only ones, while
+  the rest go out of sight. With [`center`](#layout) they sit in the middle. The arrow keys then
+  step through the hits alone. Default: `false`.
 
 To move, shrink or turn cards by whether they hold a hit, see [States](#states). States apply
 to gathered cards too, from where they gather.
 
-A bookshelf whose search pulls the hits together, half out of the shelf:
+A bookshelf whose search pulls the hits together, half out of the shelf. With `center`, the
+gathered hits sit in the middle too:
 
 ```yaml
 overview:
-  layout: "custom"
-  custom_layout:
+  layout:
     follow_selection: false
+    center: true
     hide_backs: false
     card_size: [0.36, 0.56]
     shown: 12
-    front: { x: -0.4, turn: 84 }
+    front: { turn: 84 }
     after:
-      - { x: -0.3, turn: 80 }
+      - { x: 0.1, turn: 80 }
   states:
     selected: { turn: -64, y: -0.26, z: 0.04, scale: 0.85 }
     hit: { turn: -30, z: 0.05 }
