@@ -364,22 +364,30 @@ impl Screen {
       motion.card(card.handles()?, start, target);
     }
 
+    // Zooming, the working area's wallpaper stays opaque, so the real
+    // windows the WM shows under it stay hidden until the card lands on
+    // them and the screen hides; the taskbar's part still fades.
+    let work_at_real =
+      if self.arrangement.transition == OverviewTransition::Zoom {
+        1.0
+      } else {
+        0.0
+      };
     let backdrop = |stage: Stage| match stage {
-      Stage::Real => (0.0, 0.0),
-      Stage::Open => (1.0, self.dim),
+      Stage::Real => [0.0, work_at_real, 0.0],
+      Stage::Open => [1.0, 1.0, self.dim],
     };
     let start = from.map(backdrop);
-    let (wallpaper, shade) = backdrop(to);
-    motion.fade(
-      self.visuals.wallpaper.cast()?,
-      start.map(|start| start.0),
-      wallpaper,
-    );
-    motion.fade(
-      self.visuals.shade.cast()?,
-      start.map(|start| start.1),
-      shade,
-    );
+    let layers = [
+      &self.visuals.wallpaper,
+      &self.visuals.work_wallpaper,
+      &self.visuals.shade,
+    ];
+    for (index, (layer, opacity)) in
+      layers.into_iter().zip(backdrop(to)).enumerate()
+    {
+      motion.fade(layer.cast()?, start.map(|start| start[index]), opacity);
+    }
     Ok(motion)
   }
 
@@ -743,6 +751,10 @@ struct Visuals {
   /// dropping it would unbind composition from the window.
   _target: DesktopWindowTarget,
   wallpaper: SpriteVisual,
+
+  /// The working area's part of the wallpaper, over `wallpaper`, kept
+  /// opaque through a zoom.
+  work_wallpaper: SpriteVisual,
   shade: SpriteVisual,
   cards: ContainerVisual,
   labels: ContainerVisual,
@@ -773,6 +785,7 @@ impl Visuals {
       let root = compositor.CreateContainerVisual()?;
       root.SetRelativeSizeAdjustment(FILL_PARENT)?;
       let wallpaper = compositor.CreateSpriteVisual()?;
+      let work_wallpaper = compositor.CreateSpriteVisual()?;
       let shade = compositor.CreateSpriteVisual()?;
       shade.SetRelativeSizeAdjustment(FILL_PARENT)?;
       shade.SetBrush(
@@ -787,6 +800,7 @@ impl Visuals {
 
       let children = root.Children()?;
       children.InsertAtTop(&wallpaper)?;
+      children.InsertAtTop(&work_wallpaper)?;
       children.InsertAtTop(&shade)?;
       children.InsertAtTop(&cards)?;
       children.InsertAtTop(&labels)?;
@@ -796,6 +810,7 @@ impl Visuals {
       Ok(Self {
         _target: target,
         wallpaper,
+        work_wallpaper,
         shade,
         cards,
         labels,
@@ -853,6 +868,15 @@ impl Visuals {
     self
       .wallpaper
       .SetSize(size(monitor.width() as f32, monitor.height() as f32))?;
+    self.work_wallpaper.SetBrush(&crop)?;
+    self.work_wallpaper.SetOffset(Vector3 {
+      X: (work.x() - bounds.x()) as f32,
+      Y: (work.y() - bounds.y()) as f32,
+      Z: 0.0,
+    })?;
+    self
+      .work_wallpaper
+      .SetSize(size(work.width() as f32, work.height() as f32))?;
     self.card_wallpaper = crop;
     self.wallpaper_of = Some(wanted);
     Ok(true)
