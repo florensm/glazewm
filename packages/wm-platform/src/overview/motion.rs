@@ -33,7 +33,7 @@ use crate::platform_impl::{
 
 /// A card's transform from its pose after its first step, putting its
 /// middle at the origin: `layout::card_matrix`, step by step.
-const CARD_POSE: &str = "Matrix4x4.CreateScale(Vector3(p.Scale * (1 - p.Shrink), p.Scale * (1 - p.Shrink), 1)) \
+const CARD_POSE: &str = "Matrix4x4.CreateScale(Vector3(p.Scale, p.Scale, 1)) \
   * Matrix4x4.CreateFromAxisAngle(Vector3(0, 0, 1), ToRadians(p.Roll)) \
   * Matrix4x4.CreateFromAxisAngle(Vector3(1, 0, 0), ToRadians(p.RotX + p.LeanX)) \
   * Matrix4x4.CreateFromAxisAngle(Vector3(0, 1, 0), ToRadians(p.RotY + p.LeanY)) \
@@ -54,18 +54,17 @@ const CONTENT_FIT: &str = "Matrix4x4.CreateScale(Vector3(\
 
 /// How far a bent card's strip reaches under a neighbour, `Seam` screen
 /// pixels whatever the card's scale.
-const STRIP_SEAM: &str = "-Seam / Max(p.Scale * (1 - p.Shrink), 0.01)";
+const STRIP_SEAM: &str = "-Seam / Max(p.Scale, 0.01)";
 
 /// The clip's corners, in the card's own pixels: `Radius` on screen
 /// whatever its scale.
-const CARD_CORNER: &str =
-  "Vector2(p.Radius / Max(p.Scale * (1 - p.Shrink), 0.01), \
-  p.Radius / Max(p.Scale * (1 - p.Shrink), 0.01))";
+const CARD_CORNER: &str = "Vector2(p.Radius / Max(p.Scale, 0.01), \
+  p.Radius / Max(p.Scale, 0.01))";
 
 /// A card's name, centered under the middle of its bottom edge, at its
 /// own size `p.LabelGap` below it, turning with the card.
 const LABEL_PLACE: &str = "Matrix4x4.CreateTranslation(Vector3(this.Target.Size.X * -0.5, p.LabelGap, 0)) \
-  * Matrix4x4.CreateScale(Vector3(1 / Max(p.Scale * (1 - p.Shrink), 0.01), 1 / Max(p.Scale * (1 - p.Shrink), 0.01), 1)) \
+  * Matrix4x4.CreateScale(Vector3(1 / Max(p.Scale, 0.01), 1 / Max(p.Scale, 0.01), 1)) \
   * Matrix4x4.CreateTranslation(Vector3(0, -p.Origin.Y, 0))";
 
 /// Strip `k` of a bent card's `n`, in the card's own pixels: shrunk to
@@ -177,9 +176,8 @@ pub(super) struct CardProps {
   /// How far it dims while another card is selected.
   shade: Arc<Spring>,
 
-  /// How far it dims, and how much it shrinks, while a search finds
-  /// nothing on it.
-  empty: Arc<[Spring; 2]>,
+  /// How far it dims while a search finds nothing on it.
+  empty: Arc<Spring>,
 }
 
 impl CardProps {
@@ -217,10 +215,8 @@ impl CardProps {
     ];
     let shade =
       Spring::bind(compositor, &props, "Shade", SHADE_SPRING, 0.01)?;
-    let empty = [
-      Spring::bind(compositor, &props, "Empty", SHADE_SPRING, 0.01)?,
-      Spring::bind(compositor, &props, "Shrink", SHADE_SPRING, 0.005)?,
-    ];
+    let empty =
+      Spring::bind(compositor, &props, "Empty", SHADE_SPRING, 0.01)?;
 
     let bind = |target: &CompositionObject,
                 property: &HSTRING,
@@ -268,11 +264,9 @@ impl CardProps {
     self.shade.aim(shade.clamp(0.0, 1.0))
   }
 
-  /// Dims the card by `dim` and sizes it `size` times its own, as while a
-  /// search finds nothing on it.
-  pub fn set_empty(&self, dim: f32, size: f32) -> crate::Result<()> {
-    self.empty[0].aim(dim.clamp(0.0, 1.0))?;
-    self.empty[1].aim(1.0 - size.clamp(0.0, 1.0))
+  /// Dims the card by `dim`, as while a search finds nothing on it.
+  pub fn set_empty(&self, dim: f32) -> crate::Result<()> {
+    self.empty.aim(dim.clamp(0.0, 1.0))
   }
 
   /// Places a strip of a bent card by its pose, the strip's middle `k`

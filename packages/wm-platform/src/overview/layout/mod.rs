@@ -15,7 +15,7 @@ mod stack;
 
 use super::{
   math::{self, Matrix},
-  style::{OverviewCards, OverviewLayout},
+  style::{OverviewCards, OverviewCustomPose, OverviewLayout},
 };
 
 /// How far the viewer sits from the screen, in screen widths: nearer bends
@@ -183,6 +183,31 @@ pub(super) fn label_height(style: &OverviewCards) -> f32 {
     style.clamped_label_size() * 2.0
   } else {
     0.0
+  }
+}
+
+/// `pose` changed `by` a state, on `room`: positions in parts of the
+/// screen and turns added, scale and opacity multiplied.
+pub(super) fn shifted(
+  pose: Pose,
+  by: &OverviewCustomPose,
+  room: &Room,
+) -> Pose {
+  let of = |value: Option<f32>, neutral: f32| {
+    value.filter(|value| value.is_finite()).unwrap_or(neutral)
+  };
+  Pose {
+    x: pose.x + of(by.x, 0.0) * room.size.0,
+    y: pose.y + of(by.y, 0.0) * room.size.1,
+    z: pose.z + of(by.z, 0.0) * room.size.0,
+    scale: pose.scale * of(by.scale, 1.0).clamp(0.0, 4.0),
+    roll: pose.roll + of(by.roll, 0.0),
+    rot_x: pose.rot_x + of(by.tilt, 0.0),
+    rot_y: pose.rot_y + of(by.turn, 0.0),
+    orbit: pose.orbit + of(by.orbit, 0.0),
+    bend: (pose.bend + of(by.bend, 0.0)).clamp(-360.0, 360.0),
+    opacity: (pose.opacity * of(by.opacity, 1.0)).clamp(0.0, 1.0),
+    real: pose.real,
   }
 }
 
@@ -405,11 +430,12 @@ pub(super) fn view_matrix(room: &Room) -> Matrix {
 #[cfg(test)]
 pub(super) mod tests {
   use super::{
-    corners, stacking, strip_on_arc, strip_place, strip_width, Pose, Room,
-    STRIPS,
+    corners, shifted, stacking, strip_on_arc, strip_place, strip_width,
+    Pose, Room, STRIPS,
   };
   use crate::overview::style::{
-    OverviewCards, OverviewCustomLayout, OverviewLayout,
+    OverviewCards, OverviewCustomLayout, OverviewCustomPose,
+    OverviewLayout,
   };
 
   pub const ROOM: Room = Room {
@@ -487,6 +513,27 @@ pub(super) mod tests {
       stacking(&style(OverviewLayout::Coverflow), &ROOM, &poses, 1)
         .expect("restacks");
     assert_eq!(order.last(), Some(&1));
+  }
+
+  #[test]
+  fn a_state_moves_turns_and_scales_a_pose() {
+    let pose = Pose {
+      opacity: 0.8,
+      ..Pose::flat(ROOM.center(), 0.4)
+    };
+    let by = OverviewCustomPose {
+      y: Some(-0.1),
+      turn: Some(-80.0),
+      scale: Some(1.5),
+      opacity: Some(0.5),
+      ..OverviewCustomPose::default()
+    };
+    let moved = shifted(pose, &by, &ROOM);
+    assert!((moved.y - (pose.y - 0.1 * ROOM.size.1)).abs() < 1e-3);
+    assert!((moved.rot_y + 80.0).abs() < 1e-3);
+    assert!((moved.scale - 0.6).abs() < 1e-5);
+    assert!((moved.opacity - 0.4).abs() < 1e-5);
+    assert_eq!(shifted(pose, &OverviewCustomPose::default(), &ROOM), pose);
   }
 
   #[test]

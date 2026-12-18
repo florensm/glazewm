@@ -433,14 +433,6 @@ pub(super) static SETTINGS: &[Setting<OverviewConfig>] = &[
     "How dark a card with no matching window turns.",
   ),
   setting(
-    "search.empty_card_scale",
-    Group::Search,
-    number(0.5, 1.0, 0.05, Unit::None),
-    field!(search.empty_card_scale),
-    never,
-    "How large a card with no matching window stays, times its size.",
-  ),
-  setting(
     "look.corner_radius",
     Group::Look,
     number(0.0, 40.0, 1.0, Unit::Pixels),

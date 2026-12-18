@@ -89,6 +89,46 @@ pub struct OverviewCustomPose {
   pub opacity: Option<f32>,
 }
 
+impl OverviewCustomPose {
+  /// Whether it bends a card.
+  #[must_use]
+  pub fn bends(&self) -> bool {
+    self.bend.is_some_and(|bend| bend != 0.0)
+  }
+}
+
+/// Where cards go in a state, as a change to where the layout puts them:
+/// `x`, `y`, `z` and the turns add, `scale` and `opacity` multiply, and
+/// `swing` isn't used.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[serde(default, rename_all(serialize = "camelCase"))]
+pub struct OverviewCardStates {
+  /// The selected card.
+  pub selected: OverviewCustomPose,
+
+  /// Cards holding a window the search matches.
+  pub hit: OverviewCustomPose,
+
+  /// Cards holding none, while searching.
+  pub miss: OverviewCustomPose,
+}
+
+impl OverviewCardStates {
+  /// Whether any state moves a card.
+  #[must_use]
+  pub fn moves(&self) -> bool {
+    *self != Self::default()
+  }
+
+  /// Whether any state bends a card.
+  #[must_use]
+  pub fn bends(&self) -> bool {
+    [&self.selected, &self.hit, &self.miss]
+      .into_iter()
+      .any(OverviewCustomPose::bends)
+  }
+}
+
 /// The `custom` layout: the front card's place, and each neighbour's
 /// after and before it, the last `repeat` steps repeating for cards past
 /// the list.
@@ -218,7 +258,7 @@ impl OverviewCustomLayout {
     std::iter::once(&self.front)
       .chain(&self.after)
       .chain(self.before.iter().flatten())
-      .any(|pose| pose.bend.is_some_and(|bend| bend != 0.0))
+      .any(OverviewCustomPose::bends)
   }
 }
 
@@ -299,10 +339,6 @@ pub struct OverviewSearch {
   /// How dark a card with no matching window turns, from 0 (not at all)
   /// to 0.9.
   pub empty_card_dim: f32,
-
-  /// The size of a card with no matching window, times its own, from 0.5
-  /// to 1.
-  pub empty_card_scale: f32,
 }
 
 impl Default for OverviewSearch {
@@ -320,7 +356,6 @@ impl Default for OverviewSearch {
       ],
       fuzzy: false,
       empty_card_dim: 0.0,
-      empty_card_scale: 1.0,
     }
   }
 }
@@ -371,11 +406,6 @@ impl OverviewSearch {
   #[must_use]
   pub fn clamped_empty_card_dim(&self) -> f32 {
     clamped(self.empty_card_dim, (0.0, 0.9), 0.0)
-  }
-
-  #[must_use]
-  pub fn clamped_empty_card_scale(&self) -> f32 {
-    clamped(self.empty_card_scale, (0.5, 1.0), 1.0)
   }
 }
 
@@ -465,6 +495,9 @@ pub struct OverviewCards {
   /// Where the `custom` layout puts each card.
   pub custom_layout: OverviewCustomLayout,
 
+  /// Where cards go as they are selected, or found or missed by a search.
+  pub states: OverviewCardStates,
+
   /// Columns of the grid, from 1 to 12; 0 picks however many show the
   /// cards largest.
   pub grid_columns: u32,
@@ -515,6 +548,7 @@ impl Default for OverviewCards {
     Self {
       layout: OverviewLayout::default(),
       custom_layout: OverviewCustomLayout::default(),
+      states: OverviewCardStates::default(),
       grid_columns: 0,
       card_scale: 1.0,
       gap: 40.0,
@@ -550,14 +584,15 @@ impl OverviewCards {
   /// Whether cards are bent, and so drawn as strips.
   #[must_use]
   pub fn bends(&self) -> bool {
-    match self.layout {
-      OverviewLayout::Curve | OverviewLayout::Carousel => true,
-      OverviewLayout::Grid
-      | OverviewLayout::Coverflow
-      | OverviewLayout::Fan
-      | OverviewLayout::Stack => false,
-      OverviewLayout::Custom => self.custom_layout.bends(),
-    }
+    self.states.bends()
+      || match self.layout {
+        OverviewLayout::Curve | OverviewLayout::Carousel => true,
+        OverviewLayout::Grid
+        | OverviewLayout::Coverflow
+        | OverviewLayout::Fan
+        | OverviewLayout::Stack => false,
+        OverviewLayout::Custom => self.custom_layout.bends(),
+      }
   }
 
   /// `grid_columns`, at most 12; `None` to pick them by the room.
@@ -638,7 +673,9 @@ fn clamped(value: f32, (min, max): (f32, f32), fallback: f32) -> f32 {
 
 #[cfg(test)]
 mod tests {
-  use super::{OverviewCards, OverviewEasing, OverviewTransition};
+  use super::{
+    OverviewCards, OverviewEasing, OverviewLayout, OverviewTransition,
+  };
 
   #[test]
   fn settings_are_kept_within_their_ranges() {
@@ -657,6 +694,20 @@ mod tests {
     );
     assert_eq!(style.clamped_duration_ms(), 1500);
     assert_eq!(OverviewCards::default().clamped_grid_columns(), None);
+  }
+
+  #[test]
+  fn a_bending_state_makes_cards_bendable_in_any_layout() {
+    let mut style = OverviewCards {
+      layout: OverviewLayout::Grid,
+      ..OverviewCards::default()
+    };
+    assert!(!style.bends());
+    assert!(!style.states.moves());
+
+    style.states.hit.bend = Some(-30.0);
+    assert!(style.bends());
+    assert!(style.states.moves());
   }
 
   #[test]

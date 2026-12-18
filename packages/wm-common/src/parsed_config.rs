@@ -4,9 +4,9 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use wm_platform::{
   BackdropOverlayParams, BorderGlow, BorderOverlayParams, Color,
   CornerStyle, GrabModifier, Key, Keybinding, LengthUnit, LengthValue,
-  OpacityValue, OverviewCards, OverviewCustomLayout, OverviewEasing,
-  OverviewLayout, OverviewSearch, OverviewTransition, ParticleEffects,
-  ParticleLook, RectDelta,
+  OpacityValue, OverviewCardStates, OverviewCards, OverviewCustomLayout,
+  OverviewEasing, OverviewLayout, OverviewSearch, OverviewTransition,
+  ParticleEffects, ParticleLook, RectDelta,
 };
 
 use crate::{app_command::InvokeCommand, Layout};
@@ -699,6 +699,10 @@ pub struct OverviewConfig {
   /// all) to 0.8.
   pub selection_dim: f32,
 
+  /// How the selected card, and search's hits and misses, move from where
+  /// the layout puts them.
+  pub states: OverviewCardStates,
+
   /// How the search looks and matches.
   pub search: OverviewSearch,
 
@@ -728,6 +732,7 @@ impl Default for OverviewConfig {
       show_labels: cards.show_labels,
       lean: cards.lean,
       selection_dim: cards.selection_dim,
+      states: cards.states,
       search: OverviewSearch::default(),
       hot_corner: OverviewHotCornerConfig::default(),
       look: OverviewLookConfig::default(),
@@ -755,6 +760,7 @@ impl OverviewConfig {
       lean: self.lean,
       selection_dim: self.selection_dim,
       show_labels: self.show_labels,
+      states: self.states.clone(),
     }
   }
 }
@@ -3111,6 +3117,25 @@ mod tests {
     assert!(custom.hide_backs);
     assert_eq!(custom.before, None);
     assert_eq!(custom.shown, OverviewCustomLayout::default().shown);
+  }
+
+  #[test]
+  fn overview_reads_its_card_states() {
+    let config: OverviewConfig =
+      serde_json::from_value(serde_json::json!({
+        "states": {
+          "selected": { "y": -0.1, "tilt": 10 },
+          "hit": { "turn": -80, "z": 0.1 }
+        }
+      }))
+      .expect("card states should parse");
+
+    let states = &config.cards().states;
+    assert_eq!(states.selected.y, Some(-0.1));
+    assert_eq!(states.selected.tilt, Some(10.0));
+    assert_eq!(states.hit.turn, Some(-80.0));
+    assert_eq!(states.miss.x, None);
+    assert!(states.moves());
   }
 
   #[test]

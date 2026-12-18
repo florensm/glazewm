@@ -139,11 +139,40 @@ impl Overview {
         _ => (None, None),
       })
       .collect::<Vec<_>>();
-    for (screen, (card, window)) in self.screens.iter_mut().zip(cards) {
-      if let Err(err) = screen.mark(card, window) {
-        tracing::debug!("Failed to mark the selection: {err}");
+    let mut moved = Vec::new();
+    for (index, (screen, (card, window))) in
+      self.screens.iter_mut().zip(cards).enumerate()
+    {
+      match screen.mark(card, window) {
+        Ok(true) => moved.push(index),
+        Ok(false) => {}
+        Err(err) => tracing::debug!("Failed to mark the selection: {err}"),
       }
     }
+    self.restate(&moved);
+  }
+
+  /// Moves the cards on screens `moved` to where their states now put
+  /// them, unless closing, whose zoom they would undo.
+  fn restate(&mut self, moved: &[usize]) {
+    let timing = self.frame.as_ref().map(|frame| {
+      let cards = &frame.style.cards;
+      Timing::new(cards.clamped_duration_ms(), cards.easing)
+    });
+    let Some(timing) = timing.filter(|_| !self.is_closing) else {
+      return;
+    };
+    if moved.is_empty() {
+      return;
+    }
+    for &index in moved {
+      if let Some(screen) = self.screens.get_mut(index) {
+        if let Err(err) = screen.restate(timing) {
+          tracing::warn!("Failed to move cards to their states: {err}");
+        }
+      }
+    }
+    self.settle_after_motion();
   }
 
   /// Takes every mark and lean away, e.g. as the overview closes, but
@@ -153,7 +182,7 @@ impl Overview {
       self.frame.as_ref().and_then(|frame| frame.focused_window);
     for screen in &mut self.screens {
       if let Err(err) =
-        screen.mark(None, focused).and_then(|()| screen.unlean())
+        screen.mark(None, focused).and_then(|_| screen.unlean())
       {
         tracing::debug!("Failed to clear a screen's marks: {err}");
       }
@@ -260,6 +289,7 @@ impl Overview {
       Some((shown, fonts)) if *shown == family => fonts,
       fonts => &mut fonts.insert((family.clone(), Fonts::new(&family))).1,
     };
+    let mut moved = Vec::new();
     for (index, screen) in self.screens.iter_mut().enumerate() {
       let search = (index == self.keyboard && !self.query.is_empty())
         .then_some((self.query.as_str(), matches.windows.len()));
@@ -268,11 +298,17 @@ impl Overview {
           is_searching.then_some(&matches.windows),
           &style.search,
         )
-        .and_then(|()| screen.show_search(search, &style, fonts));
+        .and_then(|is_moved| {
+          if is_moved {
+            moved.push(index);
+          }
+          screen.show_search(search, &style, fonts)
+        });
       if let Err(err) = result {
         tracing::debug!("Failed to show the search: {err}");
       }
     }
+    self.restate(&moved);
 
     if select {
       if let Some((screen, workspace, window)) = matches.best {

@@ -79,10 +79,10 @@ pub use overview::{
     OverviewSettings, OverviewSettingsAction, OverviewSettingsNote,
   },
   style::{
-    OverviewCards, OverviewCustomLayout, OverviewCustomPose,
-    OverviewEasing, OverviewEasingPreset, OverviewLayout, OverviewSearch,
-    OverviewSearchField, OverviewSearchMisses, OverviewSearchPosition,
-    OverviewTransition,
+    OverviewCardStates, OverviewCards, OverviewCustomLayout,
+    OverviewCustomPose, OverviewEasing, OverviewEasingPreset,
+    OverviewLayout, OverviewSearch, OverviewSearchField,
+    OverviewSearchMisses, OverviewSearchPosition, OverviewTransition,
   },
   NativeOverview,
 };

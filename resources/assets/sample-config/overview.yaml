@@ -48,9 +48,15 @@ overview:
   #   fuzzy: false
   #   # What misses look like: 'dim', 'hide' or 'none'.
   #   misses: "dim"
-  #   # Cards with no hits: how dark they turn, and how large they stay.
+  #   # How dark cards with no hits turn.
   #   empty_card_dim: 0
-  #   empty_card_scale: 1
+
+  # How cards move from where the layout puts them: the selected one, and
+  # while searching, those with hits and those without. Each takes x, y, z,
+  # scale, roll, tilt, turn, orbit, bend and opacity, as changes.
+  # states:
+  #   selected: { y: -0.05, scale: 1.1 }
+  #   miss: { y: 0.3, opacity: 0 }
 
   # Opening the overview by resting the cursor in a corner: 'top_left',
   # 'top_right', 'bottom_left' or 'bottom_right', after `delay_ms`.

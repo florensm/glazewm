@@ -356,9 +356,8 @@ impl Card {
   }
 
   /// Shows its windows `matches` lacks as `search` has misses look, or
-  /// brings every one back for `None`; dims and shrinks it as `search`
-  /// has an empty card while it holds none of them. Returns whether it
-  /// is empty so.
+  /// brings every one back for `None`; dims it as `search` has an empty
+  /// card while it holds none of them. Returns whether it is empty so.
   pub fn set_misses(
     &mut self,
     matches: Option<&HashSet<isize>>,
@@ -371,14 +370,11 @@ impl Card {
       is_empty &= is_miss;
       window.set_miss(is_miss, look)?;
     }
-    if is_empty {
-      self.props.set_empty(
-        search.clamped_empty_card_dim(),
-        search.clamped_empty_card_scale(),
-      )?;
+    self.props.set_empty(if is_empty {
+      search.clamped_empty_card_dim()
     } else {
-      self.props.set_empty(0.0, 1.0)?;
-    }
+      0.0
+    })?;
     Ok(is_empty)
   }
 

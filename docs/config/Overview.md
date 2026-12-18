@@ -23,6 +23,10 @@ overview:
     before: null
   grid_columns: 0
   card_scale: 1
+  states:
+    selected: {}
+    hit: {}
+    miss: {}
   gap: 40
   margin: 64
   dim: 0.45
@@ -43,7 +47,6 @@ overview:
     misses: "dim"
     miss_opacity: 0.35
     empty_card_dim: 0
-    empty_card_scale: 1
   hot_corner:
     corner: "none"
     delay_ms: 300
@@ -134,6 +137,56 @@ To bend cards round a ring as `carousel` does, set `bend` to minus the card's wi
 width. Neighbours stop overlapping once `orbit` steps by about that angle as well.
 
 `custom_layout` isn't in the `F2` panel; edit it here and the overview picks it up as the config
+reloads.
+
+### States
+
+How cards move from where the layout puts them, in every layout, under `overview.states`:
+
+- `selected`: the selected card (under the cursor, or picked with the keys).
+- `hit`: while searching, cards holding a window the search matches.
+- `miss`: while searching, cards holding none.
+
+Each takes the keys of a [custom layout's place](#custom-layout), but as a change: `x`, `y`, `z`
+and the turns (`roll`, `tilt`, `turn`, `orbit`, `bend`) add to the card's own, and `scale` and
+`opacity` multiply it. `swing` isn't used. A selected card is also a hit or a miss while
+searching, and gets both. Cards move to their states as the selection or search changes, along
+`duration_ms` and `easing`, and the selected card is drawn over the rest while a state moves it.
+
+A card hides what it covers from the cursor, so a selected card that grows over its neighbours
+keeps them from being pointed at; raising it clear of them (a negative `y`) keeps them in reach.
+
+```yaml
+overview:
+  layout: "grid"
+  states:
+    # Lifts toward you, tipping back.
+    selected: { z: 0.03, scale: 1.08, tilt: -8 }
+    # Cards without a hit shrink and fade while searching.
+    miss: { scale: 0.8, opacity: 0.35 }
+```
+
+A bookshelf: workspaces as spines, a selected one lifted out and turned to you, and search hits
+half pulled from the shelf.
+
+```yaml
+overview:
+  layout: "custom"
+  custom_layout:
+    follow_selection: false
+    hide_backs: false
+    card_size: [0.36, 0.56]
+    shown: 12
+    front: { x: -0.4, turn: 84 }
+    after:
+      - { x: -0.3, turn: 80 }
+  states:
+    selected: { turn: -64, y: -0.3, z: 0.04, scale: 0.85 }
+    hit: { turn: -30, z: 0.05, y: -0.02 }
+    miss: { y: 0.03, opacity: 0.4 }
+```
+
+`states` isn't in the `F2` panel; edit it here and the overview picks it up as the config
 reloads.
 
 ### Grid columns
@@ -231,8 +284,8 @@ How the search looks and what it matches, under `overview.search`. See
   are.
 - `miss_opacity`: how opaque a dimmed miss stays, `0` to `1`. Default: `0.35`.
 - `empty_card_dim`: how dark a card with no matching window turns, `0` to `0.9`. Default: `0`.
-- `empty_card_scale`: how large a card with no matching window stays, times its size, `0.5` to
-  `1`. Default: `1`.
+
+To move, shrink or turn cards by whether they hold a hit, see [States](#states).
 
 ```yaml
 overview:
@@ -242,7 +295,6 @@ overview:
     fuzzy: true
     misses: "hide"
     empty_card_dim: 0.5
-    empty_card_scale: 0.85
 ```
 
 ## Hot corner

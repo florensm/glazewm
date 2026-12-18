@@ -114,8 +114,12 @@ pub(super) struct Screen {
   /// Where its cards go, as of the last frame shown.
   arranged: Arranged,
 
-  /// Each card's size while a search finds nothing on it, times its own.
-  empty_scales: Vec<f32>,
+  /// The selected card, which `states.selected` moves.
+  selected: Option<usize>,
+
+  /// Whether each card holds a search's hit, while searching, which
+  /// `states.hit` and `states.miss` move.
+  hits: Vec<bool>,
 
   /// How cards are laid out, as of the last frame shown.
   arrangement: OverviewCards,
@@ -156,7 +160,8 @@ impl Screen {
         poses: Vec::new(),
         columns: 1,
       },
-      empty_scales: Vec::new(),
+      selected: None,
+      hits: Vec::new(),
       arrangement: OverviewCards::default(),
       front: None,
       look: None,
@@ -322,7 +327,20 @@ impl Screen {
   /// never overlap.
   fn stacking(&self, room: &Room) -> Option<Vec<usize>> {
     let front = self.front.or(self.displayed).unwrap_or(0);
-    layout::stacking(&self.arrangement, room, &self.arranged.poses, front)
+    let mut order =
+      layout::stacking(&self.arrangement, room, &self.poses(), front);
+    // A selected card a state moves goes over its neighbours.
+    if let (true, Some(selected)) =
+      (self.arrangement.states.moves(), self.selected)
+    {
+      let order = order
+        .get_or_insert_with(|| (0..self.arranged.poses.len()).collect());
+      if let Some(at) = order.iter().position(|&index| index == selected) {
+        order.remove(at);
+        order.push(selected);
+      }
+    }
+    order
   }
 
   /// The card in front, in layouts that bring the selected one there.
@@ -402,13 +420,18 @@ impl Screen {
   /// in the overview.
   pub(super) fn card_at(&self, point: (f32, f32)) -> Option<usize> {
     let room = self.look.as_ref()?.room;
-    let count = self.arranged.poses.len();
-    let order =
-      self.stacking(&room).unwrap_or_else(|| (0..count).collect());
-    let poses = (0..count)
-      .filter_map(|index| self.pose(index))
-      .collect::<Vec<_>>();
-    input::card_at(&poses, &order, &room, point)
+    let poses = self.poses();
+    let order = self
+      .stacking(&room)
+      .unwrap_or_else(|| (0..poses.len()).collect());
+    let hit = input::card_at(&poses, &order, &room, point);
+    // A selected card its state moved still holds the cursor where it
+    // was, so hovering doesn't move it away and back.
+    hit.or_else(|| {
+      let selected = self.selected?;
+      let rest = self.arranged.poses.get(selected)?;
+      input::point_on_card(rest, &room, point).map(|_| selected)
+    })
   }
 
   /// The top-most window of card `index` at `point`, in the screen's
@@ -492,17 +515,30 @@ impl Screen {
 
   /// Marks card `selected`, dimming the others, and window `window`,
   /// which takes a focused window's border; nothing for `None`.
+  ///
+  /// Returns whether a state moves a card, for `restate` to show.
   pub(super) fn mark(
     &mut self,
     selected: Option<usize>,
     window: Option<isize>,
-  ) -> crate::Result<()> {
+  ) -> crate::Result<bool> {
     let dim = self.arrangement.clamped_selection_dim();
     for (index, card) in self.cards.iter_mut().enumerate() {
       let is_shaded = selected.is_some_and(|selected| selected != index);
       card.mark(if is_shaded { dim } else { 0.0 }, window)?;
     }
-    Ok(())
+    let is_changed = self.selected != selected;
+    self.selected = selected;
+    Ok(is_changed && self.arrangement.states.moves())
+  }
+
+  /// Moves the cards along `timing` to where their states now put them.
+  pub(super) fn restate(&mut self, timing: Timing) -> crate::Result<()> {
+    if self.look.is_none() {
+      return Ok(());
+    }
+    self.restack()?;
+    self.go(None, Stage::Open, timing)
   }
 
   /// Leans card `hovered` toward `point` by up to `lean` degrees, and
@@ -516,7 +552,7 @@ impl Screen {
       return Ok(());
     };
     for (index, (card, pose)) in
-      self.cards.iter().zip(&self.arranged.poses).enumerate()
+      self.cards.iter().zip(&self.poses()).enumerate()
     {
       let (about_x, about_y) = match hovered {
         Some((hovered, point)) if hovered == index && lean > 0.0 => {
@@ -531,31 +567,48 @@ impl Screen {
 
   /// Shows the windows `matches` lacks, and the cards with none of them,
   /// as `search` has them look, or brings every one back for `None`.
+  ///
+  /// Returns whether a state moves a card, for `restate` to show.
   pub(super) fn set_misses(
     &mut self,
     matches: Option<&HashSet<isize>>,
     search: &OverviewSearch,
-  ) -> crate::Result<()> {
-    self.empty_scales.clear();
+  ) -> crate::Result<bool> {
+    let mut hits = Vec::with_capacity(self.cards.len());
     for card in &mut self.cards {
       let is_empty = card.set_misses(matches, search)?;
-      self.empty_scales.push(if is_empty {
-        search.clamped_empty_card_scale()
-      } else {
-        1.0
-      });
+      if matches.is_some() {
+        hits.push(!is_empty);
+      }
     }
-    Ok(())
+    let is_changed = self.hits != hits;
+    self.hits = hits;
+    Ok(is_changed && self.arrangement.states.moves())
   }
 
-  /// Card `index`'s pose in the overview, shrunk as a search has it.
+  /// Card `index`'s pose in the overview, moved as its states have it:
+  /// a search's hit or miss, then its selection.
   fn pose(&self, index: usize) -> Option<Pose> {
-    let pose = *self.arranged.poses.get(index)?;
-    let scale = self.empty_scales.get(index).copied().unwrap_or(1.0);
-    Some(Pose {
-      scale: pose.scale * scale,
-      ..pose
-    })
+    let mut pose = *self.arranged.poses.get(index)?;
+    let Some(look) = &self.look else {
+      return Some(pose);
+    };
+    let states = &self.arrangement.states;
+    if let Some(&is_hit) = self.hits.get(index) {
+      let by = if is_hit { &states.hit } else { &states.miss };
+      pose = layout::shifted(pose, by, &look.room);
+    }
+    if self.selected == Some(index) {
+      pose = layout::shifted(pose, &states.selected, &look.room);
+    }
+    Some(pose)
+  }
+
+  /// Every card's pose in the overview, as `pose` has it.
+  fn poses(&self) -> Vec<Pose> {
+    (0..self.arranged.poses.len())
+      .filter_map(|index| self.pose(index))
+      .collect()
   }
 
   /// Shows `search`, a query and how many windows it matches, where the
@@ -622,7 +675,7 @@ impl Screen {
     let look = self.look.as_ref()?;
     let arranged = *self.arranged.poses.get(index)?;
     let open = CardTarget {
-      pose: arranged,
+      pose: self.pose(index)?,
       radius: look.radius,
       label_gap: look.label_gap(),
       label_opacity: if self.arrangement.show_labels {
@@ -753,7 +806,8 @@ impl Screen {
     self.displayed = None;
     self.front = None;
     self.arranged.poses.clear();
-    self.empty_scales.clear();
+    self.selected = None;
+    self.hits.clear();
   }
 
   /// Whether `hwnd` is its window.
