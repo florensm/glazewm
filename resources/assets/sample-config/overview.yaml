@@ -4,8 +4,18 @@
 overview:
   # 'grid', 'curve' (rows on a curved wall), 'carousel' (a turning ring),
   # 'coverflow' (a row turned toward the selected card), 'fan' (a hand of
-  # cards) or 'stack' (a deck going back).
+  # cards), 'stack' (a deck going back) or 'custom' (as `custom_layout`).
   layout: "grid"
+  # Where 'custom' puts each card: the front one, then each after it, the
+  # last step repeating. Cards before it mirror those after, unless
+  # `before` is set. Every option is in docs/config/Overview.md.
+  # custom_layout:
+  #   card_size: [0.5, 0.55]
+  #   front: { y: -0.05 }
+  #   after:
+  #     - { x: 0.03, y: -0.09, z: -0.16, opacity: 0.88 }
+  #   before:
+  #     - { z: 0.16, opacity: 0 }
   # Columns of 'grid' and 'curve'; 0 picks them.
   grid_columns: 0
   gap: 40

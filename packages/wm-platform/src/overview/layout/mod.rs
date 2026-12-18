@@ -8,6 +8,7 @@
 mod carousel;
 mod coverflow;
 mod curve;
+mod custom;
 mod fan;
 mod grid;
 mod stack;
@@ -193,29 +194,47 @@ pub(super) fn arrange(
     OverviewLayout::Coverflow => coverflow::arrange(room, count, front),
     OverviewLayout::Fan => fan::arrange(room, count, front),
     OverviewLayout::Stack => stack::arrange(room, count, front),
+    OverviewLayout::Custom => {
+      custom::arrange(&style.custom_layout, room, count, front)
+    }
   }
 }
 
 /// The order to draw `poses` in, back first, card `front` in front in
 /// layouts that have one; `None` where the cards never overlap.
 pub(super) fn stacking(
-  layout: OverviewLayout,
+  style: &OverviewCards,
+  room: &Room,
   poses: &[Pose],
   front: usize,
 ) -> Option<Vec<usize>> {
-  if !layout.follows_selection() {
+  if style.layout != OverviewLayout::Custom && !style.follows_selection() {
     return None;
   }
   #[allow(clippy::cast_precision_loss)]
+  let nearness = |index: usize| -(index as f32 - front as f32).abs();
   let depth = |index: usize| -> f32 {
-    match layout {
+    match style.layout {
       OverviewLayout::Carousel => poses[index].orbit.to_radians().cos(),
-      _ => -(index as f32 - front as f32).abs(),
+      OverviewLayout::Custom => depth(&poses[index], room),
+      _ => nearness(index),
     }
   };
   let mut order = (0..poses.len()).collect::<Vec<_>>();
-  order.sort_by(|&a, &b| depth(a).total_cmp(&depth(b)));
+  // Ties, e.g. cards side by side, go nearest the front card last.
+  order.sort_by(|&a, &b| {
+    depth(a)
+      .total_cmp(&depth(b))
+      .then(nearness(a).total_cmp(&nearness(b)))
+  });
   Some(order)
+}
+
+/// How far toward the viewer a card's middle is, turned about the
+/// carousel's pivot with it.
+fn depth(pose: &Pose, room: &Room) -> f32 {
+  let m = math::about(room.pivot(), &math::rotate_y(pose.orbit));
+  pose.x * m[0][2] + pose.y * m[1][2] + pose.z * m[2][2] + m[3][2]
 }
 
 /// Where composition draws a card in `pose` on `room`: the product the
@@ -362,7 +381,9 @@ pub(super) mod tests {
     corners, stacking, strip_on_arc, strip_place, strip_width, Pose, Room,
     STRIPS,
   };
-  use crate::overview::style::OverviewLayout;
+  use crate::overview::style::{
+    OverviewCards, OverviewCustomLayout, OverviewLayout,
+  };
 
   pub const ROOM: Room = Room {
     size: (2560.0, 1440.0),
@@ -424,10 +445,43 @@ pub(super) mod tests {
 
   #[test]
   fn only_layouts_with_a_front_restack() {
+    let style = |layout| OverviewCards {
+      layout,
+      ..OverviewCards::default()
+    };
     let poses = [Pose::real((0.0, 0.0)); 3];
-    assert_eq!(stacking(OverviewLayout::Grid, &poses, 1), None);
+    assert_eq!(
+      stacking(&style(OverviewLayout::Grid), &ROOM, &poses, 1),
+      None
+    );
     let order =
-      stacking(OverviewLayout::Coverflow, &poses, 1).expect("restacks");
+      stacking(&style(OverviewLayout::Coverflow), &ROOM, &poses, 1)
+        .expect("restacks");
+    assert_eq!(order.last(), Some(&1));
+  }
+
+  #[test]
+  fn custom_cards_draw_nearest_the_viewer_last() {
+    let style = OverviewCards {
+      layout: OverviewLayout::Custom,
+      custom_layout: OverviewCustomLayout {
+        follow_selection: false,
+        ..OverviewCustomLayout::default()
+      },
+      ..OverviewCards::default()
+    };
+    let at = |z: f32, orbit: f32| Pose {
+      z,
+      orbit,
+      ..Pose::flat(ROOM.center(), 0.3)
+    };
+    // In front, behind, and turned round the back of the ring.
+    let poses = [at(0.0, 0.0), at(-500.0, 0.0), at(0.0, 180.0)];
+    let order = stacking(&style, &ROOM, &poses, 0).expect("restacks");
+    assert_eq!(order, [2, 1, 0]);
+    // Level with one another, the front card goes last.
+    let level = [at(0.0, 0.0); 3];
+    let order = stacking(&style, &ROOM, &level, 1).expect("restacks");
     assert_eq!(order.last(), Some(&1));
   }
 

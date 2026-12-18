@@ -231,19 +231,19 @@ fn unit_point_in_quad(
   (u.clamp(0.0, 1.0), v.clamp(0.0, 1.0))
 }
 
-/// The top-most card at `point` among `poses`, the last drawn on top.
+/// The top-most card at `point` among `poses`, drawn in `order`, back
+/// first.
 pub(super) fn card_at(
   poses: &[Pose],
+  order: &[usize],
   room: &Room,
   point: (f32, f32),
 ) -> Option<usize> {
-  poses
-    .iter()
-    .enumerate()
-    .rev()
-    .filter(|(_, pose)| pose.opacity > 0.05)
-    .find(|(_, pose)| point_on_card(pose, room, point).is_some())
-    .map(|(index, _)| index)
+  order.iter().rev().copied().find(|&index| {
+    poses.get(index).is_some_and(|pose| {
+      pose.opacity > 0.05 && point_on_card(pose, room, point).is_some()
+    })
+  })
 }
 
 #[cfg(test)]
@@ -376,8 +376,15 @@ mod tests {
       opacity: 0.0,
       ..Pose::flat((850.0, 520.0), 0.3)
     };
-    assert_eq!(card_at(&[under, over], &ROOM, (820.0, 510.0)), Some(1));
-    assert_eq!(card_at(&[under, hidden], &ROOM, (820.0, 510.0)), Some(0));
-    assert_eq!(card_at(&[under, over], &ROOM, (10.0, 10.0)), None);
+    let order = [0, 1];
+    let at = |poses: &[Pose], point| card_at(poses, &order, &ROOM, point);
+    assert_eq!(at(&[under, over], (820.0, 510.0)), Some(1));
+    assert_eq!(at(&[under, hidden], (820.0, 510.0)), Some(0));
+    assert_eq!(at(&[under, over], (10.0, 10.0)), None);
+    // Drawn the other way round, the first is on top.
+    assert_eq!(
+      card_at(&[under, over], &[1, 0], &ROOM, (820.0, 510.0)),
+      Some(0)
+    );
   }
 }

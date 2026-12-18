@@ -192,7 +192,7 @@ impl Screen {
     self.scale_factor = screen.scale_factor.max(0.5);
 
     let look = card_look(screen, style);
-    self.arrangement = style.cards;
+    self.arrangement = style.cards.clone();
     self.displayed = screen
       .workspaces
       .iter()
@@ -265,9 +265,7 @@ impl Screen {
     index: usize,
     timing: Option<Timing>,
   ) -> crate::Result<()> {
-    if !self.arrangement.layout.follows_selection()
-      || self.front == Some(index)
-    {
+    if !self.arrangement.follows_selection() || self.front == Some(index) {
       return Ok(());
     }
     let Some(room) = self.look.as_ref().map(|look| look.room) else {
@@ -288,7 +286,7 @@ impl Screen {
     let mut arranged =
       layout::arrange(&self.arrangement, room, count, front);
     // Each card turns the short way round the carousel to its new place.
-    if self.arrangement.layout.follows_selection() {
+    if self.arrangement.follows_selection() {
       for (pose, before) in
         arranged.poses.iter_mut().zip(&self.arranged.poses)
       {
@@ -301,12 +299,10 @@ impl Screen {
 
   /// Draws its cards back to front, in layouts where they overlap.
   fn restack(&self) -> crate::Result<()> {
-    let front = self.front.or(self.displayed).unwrap_or(0);
-    let Some(order) = layout::stacking(
-      self.arrangement.layout,
-      &self.arranged.poses,
-      front,
-    ) else {
+    let Some(room) = self.look.as_ref().map(|look| look.room) else {
+      return Ok(());
+    };
+    let Some(order) = self.stacking(&room) else {
       return Ok(());
     };
     order
@@ -315,11 +311,17 @@ impl Screen {
       .try_for_each(Card::raise)
   }
 
+  /// The order its cards are drawn in, back first; `None` where they
+  /// never overlap.
+  fn stacking(&self, room: &Room) -> Option<Vec<usize>> {
+    let front = self.front.or(self.displayed).unwrap_or(0);
+    layout::stacking(&self.arrangement, room, &self.arranged.poses, front)
+  }
+
   /// The card in front, in layouts that bring the selected one there.
   pub(super) fn front(&self) -> Option<usize> {
     self
       .arrangement
-      .layout
       .follows_selection()
       .then(|| self.front.or(self.displayed))
       .flatten()
@@ -385,7 +387,10 @@ impl Screen {
   /// in the overview.
   pub(super) fn card_at(&self, point: (f32, f32)) -> Option<usize> {
     let room = self.look.as_ref()?.room;
-    input::card_at(&self.arranged.poses, &room, point)
+    let order = self
+      .stacking(&room)
+      .unwrap_or_else(|| (0..self.arranged.poses.len()).collect());
+    input::card_at(&self.arranged.poses, &order, &room, point)
   }
 
   /// The top-most window of card `index` at `point`, in the screen's
@@ -653,7 +658,7 @@ impl Screen {
       card.show(
         workspace,
         look,
-        self.arrangement.layout.bends(),
+        self.arrangement.bends(),
         feeds,
         fonts,
         thumbnail_on,

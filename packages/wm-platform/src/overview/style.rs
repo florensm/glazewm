@@ -32,29 +32,135 @@ pub enum OverviewLayout {
   /// A deck going back into the distance, the selected card in front and
   /// those before it gone past.
   Stack,
+
+  /// Each card where `OverviewCards::custom_layout` puts it.
+  Custom,
 }
 
 impl OverviewLayout {
-  /// Whether the selected card is brought to the front, turning the rest
-  /// along.
-  #[must_use]
-  pub fn follows_selection(self) -> bool {
-    matches!(
-      self,
-      Self::Carousel | Self::Coverflow | Self::Fan | Self::Stack
-    )
-  }
-
   /// Whether cards sit in rows the arrow keys move up and down.
   #[must_use]
   pub fn has_rows(self) -> bool {
     matches!(self, Self::Grid | Self::Curve)
   }
+}
 
-  /// Whether cards are bent, and so drawn as strips.
+/// A card's place in a custom layout. Unset fields keep the place before
+/// it in the chain from the front card.
+#[derive(
+  Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize,
+)]
+#[serde(default)]
+pub struct OverviewCustomPose {
+  /// Right of the screen's middle, as a part of the screen's width.
+  pub x: Option<f32>,
+
+  /// Below the middle of the cards' area, as a part of the screen's
+  /// height.
+  pub y: Option<f32>,
+
+  /// Toward the viewer, as a part of the screen's width.
+  pub z: Option<f32>,
+
+  /// Times `card_size`.
+  pub scale: Option<f32>,
+
+  /// Degrees clockwise in the screen's plane.
+  pub roll: Option<f32>,
+
+  /// Degrees about the horizontal axis, the top going away.
+  pub tilt: Option<f32>,
+
+  /// Degrees about the upright axis, the right side coming forward.
+  pub turn: Option<f32>,
+
+  /// Degrees round the carousel's ring, about an upright axis behind the
+  /// screen's middle.
+  pub orbit: Option<f32>,
+
+  /// The arc the card's width is bent into, in degrees: positive brings
+  /// its sides forward.
+  pub bend: Option<f32>,
+
+  /// From 0 (unseen) to 1.
+  pub opacity: Option<f32>,
+}
+
+/// The `custom` layout: the front card's place, and each neighbour's
+/// after and before it, the last step repeating for cards past the list.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(default, rename_all(serialize = "camelCase"))]
+pub struct OverviewCustomLayout {
+  /// Whether the selected card is the front one, the rest moving along
+  /// as it changes; otherwise the first card is, and none move.
+  pub follow_selection: bool,
+
+  /// The largest a card is at scale 1, as parts of the screen's width
+  /// and height, each from 0.05 to 1.
+  pub card_size: [f32; 2],
+
+  /// Cards further than this from the front one are hidden, at most 64.
+  pub shown: u32,
+
+  pub front: OverviewCustomPose,
+
+  /// The cards after the front one, nearest first, each from the one
+  /// before.
+  pub after: Vec<OverviewCustomPose>,
+
+  /// The cards before the front one, nearest first; `None` mirrors
+  /// `after` about the screen's upright middle.
+  pub before: Option<Vec<OverviewCustomPose>>,
+}
+
+impl Default for OverviewCustomLayout {
+  /// A row, the side cards behind and turned toward the front one.
+  fn default() -> Self {
+    Self {
+      follow_selection: true,
+      card_size: [0.5, 0.55],
+      shown: 6,
+      front: OverviewCustomPose::default(),
+      after: vec![
+        OverviewCustomPose {
+          x: Some(0.27),
+          z: Some(-0.22),
+          turn: Some(-50.0),
+          ..OverviewCustomPose::default()
+        },
+        OverviewCustomPose {
+          x: Some(0.35),
+          ..OverviewCustomPose::default()
+        },
+      ],
+      before: None,
+    }
+  }
+}
+
+impl OverviewCustomLayout {
+  /// `card_size`, each within 0.05 and 1.
   #[must_use]
-  pub fn bends(self) -> bool {
-    matches!(self, Self::Curve | Self::Carousel)
+  pub fn clamped_card_size(&self) -> (f32, f32) {
+    let fallback = Self::default().card_size;
+    (
+      clamped(self.card_size[0], (0.05, 1.0), fallback[0]),
+      clamped(self.card_size[1], (0.05, 1.0), fallback[1]),
+    )
+  }
+
+  #[must_use]
+  pub fn clamped_shown(&self) -> usize {
+    usize::try_from(self.shown.min(64)).unwrap_or(64)
+  }
+
+  /// Whether any card is bent, and so drawn as strips.
+  #[must_use]
+  pub fn bends(&self) -> bool {
+    std::iter::once(&self.front)
+      .chain(&self.after)
+      .chain(self.before.iter().flatten())
+      .any(|pose| pose.bend.is_some_and(|bend| bend != 0.0))
   }
 }
 
@@ -136,10 +242,13 @@ impl OverviewEasing {
 
 /// How the overview's cards are laid out, sized and moved. Lengths are
 /// logical pixels.
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(default, rename_all(serialize = "camelCase"))]
 pub struct OverviewCards {
   pub layout: OverviewLayout,
+
+  /// Where the `custom` layout puts each card.
+  pub custom_layout: OverviewCustomLayout,
 
   /// Columns of the grid, from 1 to 12; 0 picks however many show the
   /// cards largest.
@@ -186,6 +295,7 @@ impl Default for OverviewCards {
   fn default() -> Self {
     Self {
       layout: OverviewLayout::default(),
+      custom_layout: OverviewCustomLayout::default(),
       grid_columns: 0,
       gap: 40.0,
       margin: 64.0,
@@ -203,6 +313,33 @@ impl Default for OverviewCards {
 }
 
 impl OverviewCards {
+  /// Whether the selected card is brought to the front, moving the rest
+  /// along.
+  #[must_use]
+  pub fn follows_selection(&self) -> bool {
+    match self.layout {
+      OverviewLayout::Grid | OverviewLayout::Curve => false,
+      OverviewLayout::Carousel
+      | OverviewLayout::Coverflow
+      | OverviewLayout::Fan
+      | OverviewLayout::Stack => true,
+      OverviewLayout::Custom => self.custom_layout.follow_selection,
+    }
+  }
+
+  /// Whether cards are bent, and so drawn as strips.
+  #[must_use]
+  pub fn bends(&self) -> bool {
+    match self.layout {
+      OverviewLayout::Curve | OverviewLayout::Carousel => true,
+      OverviewLayout::Grid
+      | OverviewLayout::Coverflow
+      | OverviewLayout::Fan
+      | OverviewLayout::Stack => false,
+      OverviewLayout::Custom => self.custom_layout.bends(),
+    }
+  }
+
   /// `grid_columns`, at most 12; `None` to pick them by the room.
   #[must_use]
   pub fn clamped_grid_columns(&self) -> Option<usize> {
@@ -308,7 +445,7 @@ mod tests {
     assert_eq!(style.transition_ms(true), 200);
     let same = OverviewCards {
       close_duration_ms: None,
-      ..style
+      ..style.clone()
     };
     assert_eq!(same.transition_ms(true), 300);
     let none = OverviewCards {

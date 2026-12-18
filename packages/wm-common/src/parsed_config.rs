@@ -4,8 +4,9 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use wm_platform::{
   BackdropOverlayParams, BorderGlow, BorderOverlayParams, Color,
   CornerStyle, GrabModifier, Key, Keybinding, LengthUnit, LengthValue,
-  OpacityValue, OverviewCards, OverviewEasing, OverviewLayout,
-  OverviewTransition, ParticleEffects, ParticleLook, RectDelta,
+  OpacityValue, OverviewCards, OverviewCustomLayout, OverviewEasing,
+  OverviewLayout, OverviewTransition, ParticleEffects, ParticleLook,
+  RectDelta,
 };
 
 use crate::{app_command::InvokeCommand, Layout};
@@ -647,6 +648,9 @@ pub struct OverviewConfig {
   /// How the cards are laid out.
   pub layout: OverviewLayout,
 
+  /// Where the `custom` layout puts each card.
+  pub custom_layout: OverviewCustomLayout,
+
   /// Columns of the `grid` and `curve` layouts, from 1 to 12; `0` picks
   /// however many show the cards largest.
   pub grid_columns: u32,
@@ -703,6 +707,7 @@ impl Default for OverviewConfig {
     let cards = OverviewCards::default();
     Self {
       layout: cards.layout,
+      custom_layout: cards.custom_layout,
       grid_columns: cards.grid_columns,
       gap: cards.gap,
       margin: cards.margin,
@@ -727,6 +732,7 @@ impl OverviewConfig {
   pub fn cards(&self) -> OverviewCards {
     OverviewCards {
       layout: self.layout,
+      custom_layout: self.custom_layout.clone(),
       grid_columns: self.grid_columns,
       gap: self.gap,
       margin: self.margin,
@@ -2808,9 +2814,9 @@ mod tests {
     rgba, BackdropEffectConfig, BorderEffectConfig, BorderGlow,
     BorderGlowConfig, Color, EasingFunction, GapsConfig, GeneralConfig,
     GrabAndMoveConfig, GrabDraw, GrabModifier, HotCorner, LengthValue,
-    OverviewConfig, OverviewEasing, OverviewLayout, OverviewTransition,
-    ParticlesConfig, ScrollingLayoutConfig, SpringParams,
-    WindowEffectConfig, WindowEffectsConfig,
+    OverviewConfig, OverviewCustomLayout, OverviewEasing, OverviewLayout,
+    OverviewTransition, ParticlesConfig, ScrollingLayoutConfig,
+    SpringParams, WindowEffectConfig, WindowEffectsConfig,
     WorkspaceSwitchAnimationConfig, WorkspaceSwitchStyle,
   };
 
@@ -3058,6 +3064,32 @@ mod tests {
     let defaults = OverviewConfig::default();
     assert_eq!(cards.gap, defaults.gap);
     assert_eq!(config.look.colors.subtext, defaults.look.colors.subtext);
+  }
+
+  #[test]
+  fn overview_reads_a_custom_layout() {
+    let config =
+      serde_json::from_value::<OverviewConfig>(serde_json::json!({
+        "layout": "custom",
+        "custom_layout": {
+          "follow_selection": false,
+          "card_size": [0.3, 0.4],
+          "front": { "y": -0.1, "tilt": 20 },
+          "after": [{ "x": 0.2, "turn": -30 }],
+        },
+      }))
+      .expect("a custom layout should parse");
+
+    let cards = config.cards();
+    let custom = &cards.custom_layout;
+    assert_eq!(cards.layout, OverviewLayout::Custom);
+    assert!(!cards.follows_selection());
+    assert_eq!(custom.card_size, [0.3, 0.4]);
+    assert_eq!(custom.front.tilt, Some(20.0));
+    assert_eq!(custom.front.x, None);
+    assert_eq!(custom.after.len(), 1);
+    assert_eq!(custom.before, None);
+    assert_eq!(custom.shown, OverviewCustomLayout::default().shown);
   }
 
   #[test]

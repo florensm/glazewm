@@ -7,6 +7,15 @@ them while you watch, and saves them back here (see [Settings](../overview.md#se
 ```yaml
 overview:
   layout: "grid"
+  custom_layout:
+    follow_selection: true
+    card_size: [0.5, 0.55]
+    shown: 6
+    front: {}
+    after:
+      - { x: 0.27, z: -0.22, turn: -50 }
+      - { x: 0.35 }
+    before: null
   grid_columns: 0
   gap: 40
   margin: 64
@@ -55,6 +64,98 @@ How the workspaces' cards are laid out.
 overview:
   layout: "carousel"
 ```
+- `custom`: each card where [`custom_layout`](#custom-layout) puts it.
+
+### Custom layout
+
+Where the `custom` layout puts each card, under `overview.custom_layout`. You place the front
+card, then each card after it, and each place keeps whatever it doesn't set from the one before
+it. Past the list, the last step repeats: two places 0.1 apart put the next card 0.1 further.
+The cards before the front one mirror those after it, about the screen's upright middle,
+unless `before` is set.
+
+- `follow_selection`: whether the selected card is the front one, the rest moving along as the
+  selection changes (as in `coverflow`). `false` makes the first card the front one, and no
+  card moves. Default: `true`.
+- `card_size`: the largest a card is at `scale: 1`, as parts of the screen's `[width, height]`,
+  each `0.05` to `1`. Default: `[0.5, 0.55]`.
+- `shown`: cards further than this from the front one are hidden, `0` to `64`. Default: `6`.
+- `front`: the front card's place.
+- `after`: the places of the cards after the front one, nearest first.
+- `before`: the places of the cards before it, nearest first. Unset (default) mirrors `after`.
+
+A place takes any of:
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `x` | `0` | Right of the screen's middle, as a part of the screen's width. |
+| `y` | `0` | Below the middle, as a part of the screen's height. |
+| `z` | `0` | Toward you, as a part of the screen's width; negative goes back. |
+| `scale` | `1` | Times `card_size`, `0` to `4`. |
+| `roll` | `0` | Degrees clockwise, flat on the screen. |
+| `tilt` | `0` | Degrees about the horizontal, the top going away. |
+| `turn` | `0` | Degrees about the upright, the right side coming toward you. |
+| `orbit` | `0` | Degrees round the `carousel`'s ring, about an upright axis behind the screen. |
+| `bend` | `0` | The arc the card is bent into, in degrees: positive brings its sides toward you. |
+| `opacity` | `1` | `0` (unseen) to `1`. |
+
+Cards nearer you are drawn over those further back, and clicks go to the card on top. The
+default is a `coverflow`-like row. A deck, as `stack`, the cards gone past fading toward you:
+
+```yaml
+overview:
+  layout: "custom"
+  custom_layout:
+    front: { y: -0.05 }
+    after:
+      - { x: 0.03, y: -0.09, z: -0.16, opacity: 0.88 }
+    before:
+      - { z: 0.16, opacity: 0 }
+```
+
+A staircase going down to the right, fixed in place, the selected card brightest:
+
+```yaml
+overview:
+  layout: "custom"
+  custom_layout:
+    follow_selection: false
+    card_size: [0.3, 0.3]
+    front: { x: -0.3, y: -0.3, tilt: 25 }
+    after:
+      - { x: -0.15, y: -0.15, z: -0.05 }
+```
+
+A hand of cards larger than `fan`'s, each place listed so the hand curves:
+
+```yaml
+overview:
+  layout: "custom"
+  custom_layout:
+    card_size: [0.42, 0.5]
+    shown: 3
+    front: { y: -0.04 }
+    after:
+      - { x: 0.2, y: 0.04, roll: 8 }
+      - { x: 0.37, y: 0.13, roll: 16 }
+      - { x: 0.5, y: 0.26, roll: 24 }
+```
+
+A ring tipped toward you, each card bent to it:
+
+```yaml
+overview:
+  layout: "custom"
+  custom_layout:
+    card_size: [0.36, 0.42]
+    shown: 4
+    front: { tilt: 12, bend: -40 }
+    after:
+      - { orbit: 40 }
+```
+
+`custom_layout` isn't in the `F2` panel; edit it here and the overview picks it up as the config
+reloads.
 
 ### Grid columns
 

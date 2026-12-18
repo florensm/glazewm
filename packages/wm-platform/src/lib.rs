@@ -79,7 +79,8 @@ pub use overview::{
     OverviewSettings, OverviewSettingsAction, OverviewSettingsNote,
   },
   style::{
-    OverviewCards, OverviewEasing, OverviewEasingPreset, OverviewLayout,
+    OverviewCards, OverviewCustomLayout, OverviewCustomPose,
+    OverviewEasing, OverviewEasingPreset, OverviewLayout,
     OverviewTransition,
   },
   NativeOverview,

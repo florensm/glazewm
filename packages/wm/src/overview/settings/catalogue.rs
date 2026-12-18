@@ -197,12 +197,13 @@ pub(super) static SETTINGS: &[Setting<OverviewConfig>] = &[
       "\"coverflow\"",
       "\"fan\"",
       "\"stack\"",
+      "\"custom\"",
     ]),
     field!(layout),
     never,
     "How the workspaces' cards are laid out: rows, rows on a curved wall, \
      a turning ring, a row turned toward the selected card, a hand of \
-     cards, or a deck going back.",
+     cards, a deck going back, or where custom_layout puts them.",
   ),
   setting(
     "grid_columns",
