@@ -17,6 +17,7 @@ overview:
       - { x: 0.35 }
     before: null
   grid_columns: 0
+  card_scale: 1
   gap: 40
   margin: 64
   dim: 0.45
@@ -78,7 +79,7 @@ unless `before` is set.
   selection changes (as in `coverflow`). `false` makes the first card the front one, and no
   card moves. Default: `true`.
 - `card_size`: the largest a card is at `scale: 1`, as parts of the screen's `[width, height]`,
-  each `0.05` to `1`. Default: `[0.5, 0.55]`.
+  each `0.05` to `1`, times [`card_scale`](#card-scale). Default: `[0.5, 0.55]`.
 - `shown`: cards further than this from the front one are hidden, `0` to `64`. Default: `6`.
 - `front`: the front card's place.
 - `after`: the places of the cards after the front one, nearest first.
@@ -161,6 +162,18 @@ reloads.
 
 Columns of `grid` and `curve`, `1` to `12`. `0` (default) picks however many show the cards
 largest. The other layouts ignore it.
+
+### Card scale
+
+How large the cards are, times the layout's own size, `0.5` to `2`. Cards never grow past the
+size of their workspace. `grid` and `curve` ignore it, as their cards fill the screen. With
+`custom`, it multiplies `custom_layout.card_size`. Default: `1`.
+
+```yaml
+overview:
+  layout: "fan"
+  card_scale: 1.3
+```
 
 ### Gap and margin
 

@@ -3,8 +3,8 @@
 
 use super::{Arranged, Pose, Room};
 
-/// The largest the front card may be, as parts of the screen's width and
-/// height.
+/// The largest the front card may be at `card_scale` 1, as parts of
+/// the screen's width and height.
 const CARD_ROOM: (f32, f32) = (0.5, 0.55);
 
 /// How far the side cards turn toward the middle, in degrees.
@@ -23,9 +23,7 @@ pub(super) fn arrange(
   let [_, top, _, height] = room.area;
   let center_y = top + (height - room.label) / 2.0;
   let width = room.size.0;
-  let scale = (CARD_ROOM.0 * width / room.card.0)
-    .min(CARD_ROOM.1 * room.size.1 / room.card.1)
-    .min(1.0);
+  let scale = room.fit(CARD_ROOM);
 
   #[allow(clippy::cast_precision_loss)]
   let poses = (0..count)

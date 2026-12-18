@@ -254,6 +254,10 @@ pub struct OverviewCards {
   /// cards largest.
   pub grid_columns: u32,
 
+  /// Times the size of cards in layouts other than `grid` and `curve`,
+  /// which fill the screen, from 0.5 to 2.
+  pub card_scale: f32,
+
   /// Space between cards, from 0 to 200.
   pub gap: f32,
 
@@ -297,6 +301,7 @@ impl Default for OverviewCards {
       layout: OverviewLayout::default(),
       custom_layout: OverviewCustomLayout::default(),
       grid_columns: 0,
+      card_scale: 1.0,
       gap: 40.0,
       margin: 64.0,
       dim: 0.45,
@@ -346,6 +351,11 @@ impl OverviewCards {
     usize::try_from(self.grid_columns.min(12))
       .ok()
       .filter(|columns| *columns > 0)
+  }
+
+  #[must_use]
+  pub fn clamped_card_scale(&self) -> f32 {
+    clamped(self.card_scale, (0.5, 2.0), Self::default().card_scale)
   }
 
   #[must_use]

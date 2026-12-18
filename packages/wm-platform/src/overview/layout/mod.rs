@@ -109,6 +109,9 @@ pub(super) struct Room {
 
   /// Under each card, for its name.
   pub label: f32,
+
+  /// Times the size of cards in layouts that don't fill the room.
+  pub card_scale: f32,
 }
 
 impl Room {
@@ -137,7 +140,16 @@ impl Room {
       area,
       gap: px(style.clamped_gap()),
       label: px(label_height(style)),
+      card_scale: style.clamped_card_scale(),
     }
+  }
+
+  /// A card's scale at most `part` of the screen's width and height,
+  /// times `card_scale`, and never past full size.
+  pub fn fit(&self, part: (f32, f32)) -> f32 {
+    let fit = (part.0 * self.size.0 / self.card.0)
+      .min(part.1 * self.size.1 / self.card.1);
+    (fit * self.card_scale).min(1.0)
   }
 
   pub fn center(&self) -> (f32, f32) {
@@ -391,6 +403,7 @@ pub(super) mod tests {
     area: [64.0, 64.0, 2432.0, 1312.0],
     gap: 40.0,
     label: 30.0,
+    card_scale: 1.0,
   };
 
   #[test]
@@ -458,6 +471,22 @@ pub(super) mod tests {
       stacking(&style(OverviewLayout::Coverflow), &ROOM, &poses, 1)
         .expect("restacks");
     assert_eq!(order.last(), Some(&1));
+  }
+
+  #[test]
+  fn card_scale_grows_cards_up_to_full_size() {
+    let part = (0.3, 0.3);
+    let base = ROOM.fit(part);
+    let larger = Room {
+      card_scale: 1.5,
+      ..ROOM
+    };
+    assert!((larger.fit(part) - 1.5 * base).abs() < 1e-4);
+    let huge = Room {
+      card_scale: 2.0,
+      ..ROOM
+    };
+    assert!((huge.fit((0.9, 0.9)) - 1.0).abs() < f32::EPSILON);
   }
 
   #[test]

@@ -3,7 +3,8 @@
 
 use super::{Arranged, Pose, Room};
 
-/// The largest a card may be, as parts of the screen's width and height.
+/// The largest a card may be at `card_scale` 1, as parts of
+/// the screen's width and height.
 const CARD_ROOM: (f32, f32) = (0.34, 0.4);
 
 /// The fan's radius, in screen heights.
@@ -26,9 +27,7 @@ pub(super) fn arrange(
   let (center_x, _) = room.center();
   let [_, top, _, height] = room.area;
   let center_y = top + (height - room.label) / 2.0;
-  let scale = (CARD_ROOM.0 * room.size.0 / room.card.0)
-    .min(CARD_ROOM.1 * room.size.1 / room.card.1)
-    .min(1.0);
+  let scale = room.fit(CARD_ROOM);
   let (width, tall) = (room.card.0 * scale, room.card.1 * scale);
   let radius = RADIUS * room.size.1;
   let pivot = (center_x, center_y + radius);

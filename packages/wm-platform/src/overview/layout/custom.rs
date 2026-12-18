@@ -121,10 +121,7 @@ pub(super) fn arrange(
   let (center_x, _) = room.center();
   let [_, top, _, height] = room.area;
   let center_y = top + (height - room.label) / 2.0;
-  let (part_x, part_y) = custom.clamped_card_size();
-  let fit = (part_x * room.size.0 / room.card.0)
-    .min(part_y * room.size.1 / room.card.1)
-    .min(1.0);
+  let fit = room.fit(custom.clamped_card_size());
   let shown = custom.clamped_shown();
 
   let first = Place::FRONT.with(&custom.front);

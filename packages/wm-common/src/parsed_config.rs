@@ -655,6 +655,10 @@ pub struct OverviewConfig {
   /// however many show the cards largest.
   pub grid_columns: u32,
 
+  /// Times the size of cards in layouts other than `grid` and `curve`,
+  /// from 0.5 to 2.
+  pub card_scale: f32,
+
   /// Space between cards, in logical pixels, from 0 to 200.
   pub gap: f32,
 
@@ -709,6 +713,7 @@ impl Default for OverviewConfig {
       layout: cards.layout,
       custom_layout: cards.custom_layout,
       grid_columns: cards.grid_columns,
+      card_scale: cards.card_scale,
       gap: cards.gap,
       margin: cards.margin,
       dim: cards.dim,
@@ -734,6 +739,7 @@ impl OverviewConfig {
       layout: self.layout,
       custom_layout: self.custom_layout.clone(),
       grid_columns: self.grid_columns,
+      card_scale: self.card_scale,
       gap: self.gap,
       margin: self.margin,
       dim: self.dim,
@@ -3071,6 +3077,7 @@ mod tests {
     let config =
       serde_json::from_value::<OverviewConfig>(serde_json::json!({
         "layout": "custom",
+        "card_scale": 1.25,
         "custom_layout": {
           "follow_selection": false,
           "card_size": [0.3, 0.4],
@@ -3083,6 +3090,7 @@ mod tests {
     let cards = config.cards();
     let custom = &cards.custom_layout;
     assert_eq!(cards.layout, OverviewLayout::Custom);
+    assert!((cards.clamped_card_scale() - 1.25).abs() < f32::EPSILON);
     assert!(!cards.follows_selection());
     assert_eq!(custom.card_size, [0.3, 0.4]);
     assert_eq!(custom.front.tilt, Some(20.0));

@@ -301,6 +301,14 @@ pub(super) static SETTINGS: &[Setting<OverviewConfig>] = &[
     "Height of a workspace's name under its card.",
   ),
   setting(
+    "card_scale",
+    Group::Cards,
+    number(0.5, 2.0, 0.05, Unit::None),
+    field!(card_scale),
+    fills_room,
+    "How large the cards are, times the layout's own size.",
+  ),
+  setting(
     "lean",
     Group::Cards,
     number(0.0, 15.0, 1.0, Unit::Degrees),
@@ -455,6 +463,12 @@ pub(super) static SETTINGS: &[Setting<OverviewConfig>] = &[
     "Secondary text, e.g. the search's hit count.",
   ),
 ];
+
+fn fills_room(overview: &OverviewConfig) -> Option<&'static str> {
+  overview.layout.has_rows().then_some(
+    "Not with layout: grid or curve, whose cards fill the screen.",
+  )
+}
 
 fn needs_rows(overview: &OverviewConfig) -> Option<&'static str> {
   (!overview.layout.has_rows())

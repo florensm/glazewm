@@ -18,6 +18,8 @@ overview:
   #     - { z: 0.16, opacity: 0 }
   # Columns of 'grid' and 'curve'; 0 picks them.
   grid_columns: 0
+  # How large the cards of the other layouts are, from 0.5 to 2.
+  card_scale: 1
   gap: 40
   margin: 64
   # How dark the wallpaper turns, from 0 to 1, and the other cards while
