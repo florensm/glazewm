@@ -40,19 +40,6 @@ pub enum Turn {
   Spin,
 }
 
-/// How a moving window leans, about its middle.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Lean {
-  /// About its upright middle: positive brings its right edge toward the
-  /// viewer.
-  pub yaw_degrees: f32,
-  /// About its level middle: positive brings its bottom edge toward the
-  /// viewer.
-  pub pitch_degrees: f32,
-  /// How far it sinks back, as a fraction of its size it shrinks by.
-  pub sink: f32,
-}
-
 /// Largest angle a flip turns to, edge-on.
 const FLIP_DEGREES: f32 = 90.0;
 /// Largest angle a door swings to, short of edge-on so its hinge side
@@ -142,27 +129,6 @@ impl TurnedStandIn {
     away: f32,
     opacity: f32,
   ) {
-    self.show(frame, opacity, |size, offset| {
-      turn_matrix(turn, away, size, offset)
-    });
-  }
-
-  /// Shows the window, its visible frame at `frame`, leaning by `lean`,
-  /// at `opacity`. Nothing shows before its first frame.
-  pub fn place_leaning(&mut self, frame: &Rect, lean: Lean, opacity: f32) {
-    self.show(frame, opacity, |size, offset| {
-      lean_matrix(lean, size, offset)
-    });
-  }
-
-  /// Shows the window at `frame`, drawn by the matrix `matrix` gives for
-  /// its size and offset within the stand-in.
-  fn show(
-    &mut self,
-    frame: &Rect,
-    opacity: f32,
-    matrix: impl FnOnce((f32, f32), (f32, f32)) -> [[f32; 4]; 4],
-  ) {
     let Some(visual) = self.visual.as_ref().filter(|v| v.has_frame())
     else {
       return;
@@ -176,7 +142,7 @@ impl TurnedStandIn {
         (frame.top - self.origin.1) as f32,
       ),
     );
-    let matrix = matrix(size, offset);
+    let matrix = turn_matrix(turn, away, size, offset);
     if let Err(err) = visual.show(size, &matrix, opacity) {
       tracing::warn!("Failed to place a turned stand-in: {err}");
       return;
@@ -254,30 +220,6 @@ fn turn_matrix(
   }
 }
 
-/// The matrix drawing a `size` window leaning by `lean`, its top-left at
-/// rest at `offset`. Flat at `offset` for no lean.
-fn lean_matrix(
-  lean: Lean,
-  (width, height): (f32, f32),
-  (x, y): (f32, f32),
-) -> [[f32; 4]; 4] {
-  let (cx, cy) = (width / 2.0, height / 2.0);
-  let core = mul(
-    &mul(
-      &scale(1.0 - lean.sink.clamp(0.0, 0.9)),
-      &rotate_y(lean.yaw_degrees.to_radians()),
-    ),
-    &mul(
-      &rotate_x(lean.pitch_degrees.to_radians()),
-      &perspective(width.max(height) * VIEW_DISTANCE),
-    ),
-  );
-  mul(
-    &mul(&translate(-cx, -cy), &core),
-    &translate(x + cx, y + cy),
-  )
-}
-
 /// `a` then `b`, for row vectors.
 fn mul(a: &[[f32; 4]; 4], b: &[[f32; 4]; 4]) -> [[f32; 4]; 4] {
   let mut out = [[0.0; 4]; 4];
@@ -315,18 +257,6 @@ fn rotate_y(radians: f32) -> [[f32; 4]; 4] {
     [cos, 0.0, sin, 0.0],
     [0.0, 1.0, 0.0, 0.0],
     [-sin, 0.0, cos, 0.0],
-    [0.0, 0.0, 0.0, 1.0],
-  ]
-}
-
-/// About the X axis: a positive angle brings the bottom edge toward the
-/// viewer.
-fn rotate_x(radians: f32) -> [[f32; 4]; 4] {
-  let (sin, cos) = radians.sin_cos();
-  [
-    [1.0, 0.0, 0.0, 0.0],
-    [0.0, cos, sin, 0.0],
-    [0.0, -sin, cos, 0.0],
     [0.0, 0.0, 0.0, 1.0],
   ]
 }
@@ -400,55 +330,6 @@ mod tests {
     let (right, top) = project(&matrix, (800.0, 0.0));
     let (_, bottom) = project(&matrix, (800.0, 600.0));
     assert!(right < 900.0 && top > 50.0 && bottom < 650.0);
-  }
-
-  #[test]
-  fn no_lean_rests_flat_and_a_lean_keeps_its_middle() {
-    let flat = lean_matrix(Lean::default(), SIZE, OFFSET);
-    assert_near(project(&flat, (0.0, 0.0)), OFFSET);
-    assert_near(project(&flat, SIZE), (900.0, 650.0));
-
-    let lean = Lean {
-      yaw_degrees: -12.0,
-      pitch_degrees: 8.0,
-      sink: 0.1,
-    };
-    let matrix = lean_matrix(lean, SIZE, OFFSET);
-    assert_near(project(&matrix, (400.0, 300.0)), (500.0, 350.0));
-  }
-
-  #[test]
-  fn a_lean_sends_the_edges_it_turns_away_back() {
-    // Its right edge goes away, so draws shorter than its left.
-    let lean = Lean {
-      yaw_degrees: -15.0,
-      ..Lean::default()
-    };
-    let matrix = lean_matrix(lean, SIZE, OFFSET);
-    let height =
-      |x| project(&matrix, (x, 600.0)).1 - project(&matrix, (x, 0.0)).1;
-    assert!(height(800.0) < 600.0 && height(0.0) > 600.0);
-
-    // Its bottom edge comes nearer, so draws wider than its top.
-    let lean = Lean {
-      pitch_degrees: 15.0,
-      ..Lean::default()
-    };
-    let matrix = lean_matrix(lean, SIZE, OFFSET);
-    let width =
-      |y| project(&matrix, (800.0, y)).0 - project(&matrix, (0.0, y)).0;
-    assert!(width(600.0) > 800.0 && width(0.0) < 800.0);
-  }
-
-  #[test]
-  fn sinking_shrinks_it_about_its_middle() {
-    let lean = Lean {
-      sink: 0.1,
-      ..Lean::default()
-    };
-    let matrix = lean_matrix(lean, SIZE, OFFSET);
-    assert_near(project(&matrix, (0.0, 0.0)), (140.0, 80.0));
-    assert_near(project(&matrix, SIZE), (860.0, 620.0));
   }
 
   #[test]
