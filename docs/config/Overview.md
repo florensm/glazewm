@@ -6,6 +6,8 @@ them while you watch, and saves them back here (see [Settings](../overview.md#se
 
 ```yaml
 overview:
+  area: "monitor"
+  dock: null
   layout:
     follow_selection: false
     center: true
@@ -128,6 +130,67 @@ keybindings:
     bindings: ["alt+w"]
   - commands: ["toggle-overview --preset shelf"]
     bindings: ["alt+shift+w"]
+```
+
+## Area and dock
+
+- `area`: what the overview covers of each monitor. `"monitor"` (default) covers all of it,
+  app bars and the taskbar included; `"work_area"` only the working area the windows tile in,
+  leaving app bars (e.g. YASB), the taskbar and a dock on show. It zooms out of and back into
+  the windows there as ever. In the `F2` panel.
+- `dock`: docks the overview along an edge of each monitor's working area instead, as a strip
+  the windows tile beside. Unset (default) for an overview that covers the desktop.
+  - `edge`: `"left"`, `"right"` (default), `"top"` or `"bottom"`.
+  - `size`: how far it reaches in from that edge, in logical pixels: from 80 to half the
+    working area (default 280).
+
+Set `dock` in a preset, and `toggle-overview --preset <name>` docks that overview, and undocks it
+when run again; the windows move aside as it comes and back as it goes. Docked, it stays open as
+you work: it never takes the keyboard (so has no search or `F2` panel), and keybindings run on
+the WM as ever. Clicking a card switches to its workspace, clicking a window focuses it, and
+dragging a window onto a card moves it there; its selection is always the WM's focus. Clicking
+off the cards does nothing. It runs apart from the overview that covers the desktop, which
+`toggle-overview` still opens over it.
+
+It stays under topmost windows and goes over the others, which can't tile under it; a
+fullscreen window covers it. Its cards show the workspaces as their windows tile beside it. Its
+layout lays cards out in the strip, so `card_size`, `x` and `y` are parts of the strip's
+width and height. A column suits a side dock, a row a top or bottom one; with
+`follow_selection`, it scrolls to keep the focused workspace's card in the middle. `transition: "zoom"`
+zooms the displayed card from where it rests, as the others; `"fade"` or `"rise"` suit a dock
+better. `F2` shows no dock preset.
+
+```yaml
+overview:
+  presets:
+    side:
+      dock: { edge: "right", size: 260 }
+      transition: "fade"
+      duration_ms: 200
+      margin: 16
+      dim: 0.6
+      lean: 0
+      selection_dim: 0
+      show_labels: true
+      label_size: 12
+      layout:
+        follow_selection: true
+        center: false
+        card_size: [0.9, 0.15]
+        shown: 64
+        columns: 1
+        repeat: 1
+        front: {}
+        after: [{ y: 0.17 }]
+        before: [{ y: -0.17 }]
+      layout_rules: []
+      states: { selected: { scale: 1.04 }, hovered: { scale: 1.02 } }
+```
+
+```yaml
+keybindings:
+  - commands: ["toggle-overview --preset side"]
+    bindings: ["alt+shift+d"]
 ```
 
 ## Cards

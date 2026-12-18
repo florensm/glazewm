@@ -17,7 +17,10 @@ each card's after it, the last steps repeating. Without one, the cards sit in ro
 coverflow, a stack and a fan; copy one and change what you like.
 
 [`presets`](config/Overview.md#presets) keep whole overviews by name, each changing only what
-differs; `toggle-overview --preset <name>` opens one, and `F2` switches between them.
+differs; `toggle-overview --preset <name>` opens one, and `F2` switches between them. A preset
+with [`dock`](config/Overview.md#area-and-dock) set docks beside the windows instead, staying
+open as you work. [`area`](config/Overview.md#area-and-dock) keeps app bars and the taskbar on
+show.
 
 [`transition`](config/Overview.md#transition) picks how it comes in and goes (`zoom`, `fade`,
 `rise` or `none`), and [`easing`](config/Overview.md#easing) the curve every motion follows.

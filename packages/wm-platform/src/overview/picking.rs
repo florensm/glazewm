@@ -407,7 +407,7 @@ impl Overview {
         };
         if self.is_settings_open() {
           self.move_settings_row(isize::from(notches));
-        } else {
+        } else if !self.is_dock() {
           self.on_intent(Intent::Step(i32::from(notches)));
         }
       }
@@ -460,9 +460,11 @@ impl Overview {
     };
 
     self.lean(Some((screen, card, point)));
-    if self.screens[screen]
-      .front()
-      .is_some_and(|front| front != card)
+    // A dock's selection stays on the WM's focus.
+    if self.is_dock()
+      || self.screens[screen]
+        .front()
+        .is_some_and(|front| front != card)
     {
       return;
     }
@@ -503,13 +505,17 @@ impl Overview {
   }
 
   /// Goes to what was clicked at `point` on `screen`: a window, a card, or
-  /// back to the desktop off every card. A card beside the one in front,
-  /// in layouts with one, is brought to the front instead.
+  /// back to the desktop off every card (a dock stays open). A card beside
+  /// the one in front, in layouts with one, is brought to the front
+  /// instead.
   fn click(&mut self, screen: usize, point: (f32, f32)) {
     let Some(card) =
       self.screens.get(screen).and_then(|s| s.card_at(point))
     else {
-      self.finish(OverviewAction::Cancel);
+      // A dock stays open until toggled.
+      if !self.is_dock() {
+        self.finish(OverviewAction::Cancel);
+      }
       return;
     };
     if self.screens[screen]

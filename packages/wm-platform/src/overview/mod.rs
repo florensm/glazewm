@@ -9,6 +9,7 @@
 mod badge;
 mod captures;
 mod card;
+pub(crate) mod dock;
 mod drag;
 mod face;
 mod input;
@@ -481,9 +482,29 @@ impl Overview {
     self.face_selection(false);
     self.refresh_settings();
 
+    // A dock leaves the keyboard where it is.
+    if !self.is_dock() && !self.take_foreground(focused) {
+      return;
+    }
+
+    let length = self.zoom(Some(Stage::Real), Stage::Open);
+    self.set_timer(MARK_TIMER, length);
+    if has_thumbnails {
+      self.pacer.start(self.control, WM_PLACE_THUMBNAILS);
+    }
+
+    tracing::debug!(
+      "The overview opened, session {session}, in {:.1} ms.",
+      opening.elapsed().as_secs_f64() * 1000.0
+    );
+  }
+
+  /// Takes the foreground on screen `focused`. Returns whether it did;
+  /// if not, it closed.
+  fn take_foreground(&mut self, focused: usize) -> bool {
     let Some(foreground) = self.screens.get(focused).map(Screen::hwnd)
     else {
-      return;
+      return false;
     };
 
     // Asked for right before it is taken: input reaching another window in
@@ -501,19 +522,14 @@ impl Overview {
       );
       self.finish(OverviewAction::Cancel);
       self.close();
-      return;
+      return false;
     }
+    true
+  }
 
-    let length = self.zoom(Some(Stage::Real), Stage::Open);
-    self.set_timer(MARK_TIMER, length);
-    if has_thumbnails {
-      self.pacer.start(self.control, WM_PLACE_THUMBNAILS);
-    }
-
-    tracing::debug!(
-      "The overview opened, session {session}, in {:.1} ms.",
-      opening.elapsed().as_secs_f64() * 1000.0
-    );
+  /// Whether the shown frame is a dock's.
+  fn is_dock(&self) -> bool {
+    self.frame.as_ref().is_some_and(|frame| frame.is_dock)
   }
 
   /// Shows `frame` in the open overview.
@@ -546,7 +562,14 @@ impl Overview {
             .all(|workspace| workspace.name != selection.workspace)
         })
     });
-    if is_gone {
+    // A dock's selection is the WM's focus, wherever that went.
+    if self.is_dock() {
+      let selected = self.selection.clone();
+      self.select_focus();
+      if self.selection != selected {
+        self.face_selection(true);
+      }
+    } else if is_gone {
       self.select_focus();
       self.face_selection(true);
     }
@@ -676,7 +699,7 @@ impl Overview {
     for (screen, monitor) in self.screens.iter_mut().zip(&frame.screens) {
       screen.show(
         monitor,
-        &frame.style,
+        frame,
         &mut self.feeds,
         fonts,
         is_shown,
@@ -728,8 +751,13 @@ impl Overview {
   }
 
   /// Sends `action`, the last of the open, unless one already was; the WM
-  /// then hides the overview once focus moved on.
+  /// then hides the overview once focus moved on. A dock stays open, so
+  /// its actions are only sent.
   fn finish(&mut self, action: OverviewAction) {
+    if self.is_dock() {
+      self.send(action);
+      return;
+    }
     if std::mem::replace(&mut self.is_done, true) {
       return;
     }
@@ -742,7 +770,7 @@ impl Overview {
   }
 
   /// Closes on losing the foreground to another window, unless it is
-  /// done and waits for the WM to hide it.
+  /// done and waits for the WM to hide it, or is a dock.
   fn on_activate(&mut self, wparam: WPARAM, lparam: LPARAM) {
     // The low word of `wparam` is the activation state, and `lparam` the
     // window being activated.
@@ -750,7 +778,12 @@ impl Overview {
     let is_to_own =
       self.screens.iter().any(|screen| screen.is(HWND(lparam.0)));
 
-    if is_inactive && !is_to_own && self.frame.is_some() && !self.is_done {
+    if is_inactive
+      && !is_to_own
+      && self.frame.is_some()
+      && !self.is_done
+      && !self.is_dock()
+    {
       tracing::debug!("The overview lost the foreground; closing.");
       // Told first, so closing also stops the wait for the WM to hide it.
       self.finish(OverviewAction::Deactivated);

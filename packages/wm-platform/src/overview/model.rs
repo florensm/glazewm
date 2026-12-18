@@ -31,6 +31,10 @@ pub struct OverviewFrame {
 
   /// The settings panel's contents, while it is open.
   pub settings: Option<Arc<OverviewSettings>>,
+
+  /// Docked beside the windows: it never takes the keyboard, and stays
+  /// open when something in it is picked or focus moves elsewhere.
+  pub is_dock: bool,
 }
 
 /// The overview of one monitor.
@@ -43,8 +47,9 @@ pub struct OverviewScreen {
   /// windows, which the workspaces' cards show.
   pub rect: Rect,
 
-  /// Bounds of the monitor, all of which the overview covers, the space
-  /// reserved by app bars or the taskbar included.
+  /// What the overview covers on the monitor: its bounds, the space
+  /// reserved by app bars or the taskbar included, its working area, or
+  /// a dock's strip.
   pub bounds: Rect,
 
   pub scale_factor: f32,

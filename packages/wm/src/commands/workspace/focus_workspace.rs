@@ -211,7 +211,7 @@ fn is_on_screen(window: &WindowContainer) -> bool {
 
   match (rect, window.monitor()) {
     (Ok(rect), Some(monitor)) => {
-      rect.intersection_area(&monitor.native_properties().working_area) > 0
+      rect.intersection_area(&monitor.working_area()) > 0
     }
     _ => false,
   }

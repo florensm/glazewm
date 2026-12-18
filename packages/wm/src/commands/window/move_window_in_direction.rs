@@ -490,7 +490,7 @@ fn new_floating_position(
   state: &mut WmState,
 ) -> anyhow::Result<Option<(Rect, Monitor)>> {
   let monitor = window_to_move.monitor().context("No monitor.")?;
-  let monitor_rect = monitor.native_properties().working_area;
+  let monitor_rect = monitor.working_area();
   let window_pos = window_to_move.native_properties().frame;
 
   let is_on_monitor_edge = match direction {
@@ -506,7 +506,7 @@ fn new_floating_position(
     let next_monitor = state.monitor_in_direction(&monitor, direction)?;
 
     if let Some(next_monitor) = next_monitor {
-      let monitor_rect = next_monitor.native().working_area()?.clone();
+      let monitor_rect = next_monitor.working_area();
 
       let position = snap_to_monitor_edge(
         &window_pos,

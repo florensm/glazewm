@@ -1,9 +1,11 @@
 //! What the overview shows, built from the WM's state.
 
 use uuid::Uuid;
-use wm_common::{EffectSet, Layout, WindowState, WorkspaceConfig};
+use wm_common::{
+  EffectSet, Layout, OverviewConfig, WindowState, WorkspaceConfig,
+};
 use wm_platform::{
-  BorderOverlayParams, Color, OverviewBorder, OverviewFrame,
+  BorderOverlayParams, Color, OverviewArea, OverviewBorder, OverviewFrame,
   OverviewScreen, OverviewStyle, OverviewWindow, OverviewWorkspace, Rect,
 };
 
@@ -39,16 +41,17 @@ pub(super) fn overview_frame(
     (bounds.x(), bounds.y())
   });
 
+  let overview = config.value.overview.preset(open.preset.as_deref());
   let looks = WindowLooks::new(state, config);
   let screens = monitors
     .iter()
     .map(|monitor| {
       let is_focused = focused_monitor == Some(monitor.id());
-      overview_screen(state, monitor, is_focused, &looks, config)
+      let covered = covered_area(monitor, overview);
+      overview_screen(state, monitor, covered, is_focused, &looks, config)
     })
     .collect();
 
-  let overview = config.value.overview.preset(open.preset.as_deref());
   let look = &overview.look;
   let colors = &look.colors;
 
@@ -69,21 +72,42 @@ pub(super) fn overview_frame(
       cards: overview.cards(),
       search: overview.search.clone(),
     },
-    settings: state.overview.settings.panel(config, open),
+    // A dock takes no keyboard, so never shows the panel.
+    settings: overview
+      .dock
+      .is_none()
+      .then(|| state.overview.settings.panel(config, open))
+      .flatten(),
+    is_dock: overview.dock.is_some(),
   }
 }
 
-/// `monitor`'s screen: its workspaces, the "+" card, and the special
-/// workspace's card.
+/// What `overview` covers on `monitor`: the strip it is docked in, or
+/// the part of the monitor its `area` names.
+fn covered_area(monitor: &Monitor, overview: &OverviewConfig) -> Rect {
+  let properties = monitor.native_properties();
+  match (&overview.dock, overview.area) {
+    (Some(dock), _) => {
+      dock.strip(&properties.working_area, properties.scale_factor)
+    }
+    (None, OverviewArea::Monitor) => properties.bounds,
+    (None, OverviewArea::WorkArea) => monitor.working_area(),
+  }
+}
+
+/// `monitor`'s screen, covering `covered`: its workspaces, the "+" card,
+/// and the special workspace's card.
 fn overview_screen(
   state: &WmState,
   monitor: &Monitor,
+  covered: Rect,
   is_focused: bool,
   looks: &WindowLooks,
   config: &UserConfig,
 ) -> OverviewScreen {
   let properties = monitor.native_properties();
-  let area = &properties.working_area;
+  let working_area = monitor.working_area();
+  let area = &working_area;
   let displayed = monitor
     .displayed_workspace()
     .map(|workspace| workspace.id());
@@ -103,8 +127,8 @@ fn overview_screen(
 
   OverviewScreen {
     id: monitor.id().as_u128(),
-    rect: properties.working_area,
-    bounds: properties.bounds,
+    rect: working_area.clone(),
+    bounds: covered,
     scale_factor: properties.scale_factor,
     number: monitor.index(),
     is_focused,
@@ -147,9 +171,9 @@ fn special_workspace(
   config: &UserConfig,
 ) -> OverviewWorkspace {
   let special = state.workspaces().into_iter().find(Workspace::is_special);
-  let own_area = special.as_ref().and_then(|workspace| {
-    Some(workspace.monitor()?.native_properties().working_area)
-  });
+  let own_area = special
+    .as_ref()
+    .and_then(|workspace| Some(workspace.monitor()?.working_area()));
 
   let (Some(workspace), Some(own_area)) = (special, own_area) else {
     let special_config = config.special_workspace_config();
@@ -789,6 +813,89 @@ mod tests {
         && shown.right <= working_area.right
         && shown.bottom <= working_area.bottom,
       "{shown:?} not in {working_area:?}"
+    );
+  }
+
+  #[test]
+  fn the_work_area_option_covers_only_the_working_area() {
+    use wm_platform::OverviewArea;
+
+    use crate::{models::Monitor, wm_state::WmState};
+
+    let config = mock_config_with(|config| {
+      config.overview.area = OverviewArea::WorkArea;
+    });
+    let bounds = Rect::from_xy(0, 0, 1920, 1080);
+    let working_area = Rect::from_ltrb(0, 40, 1920, 1080);
+    let monitor = Monitor::mock()
+      .bounds(bounds)
+      .working_area(working_area.clone())
+      .workspaces(vec![Workspace::mock().name("1".to_string()).call()])
+      .call();
+    let state = WmState::mock(vec![monitor]);
+
+    let frame = frame(&state, &config);
+    assert_eq!(frame.screens[0].bounds, working_area);
+    assert!(!frame.is_dock);
+  }
+
+  #[test]
+  fn a_dock_covers_its_strip_and_its_cards_show_the_rest() {
+    use wm_common::WindowState;
+    use wm_platform::{OverviewDock, OverviewDockEdge};
+
+    use crate::{
+      commands::container::set_focused_descendant,
+      layout::{attach, insertion_target},
+      models::Monitor,
+      traits::PositionGetters,
+      wm_state::WmState,
+    };
+
+    let dock = OverviewDock {
+      edge: OverviewDockEdge::Right,
+      size: 300.0,
+    };
+    let config = mock_config_with(|config| {
+      config.overview.dock = Some(dock);
+    });
+    let working_area = Rect::from_ltrb(0, 40, 1920, 1080);
+    let workspace = Workspace::mock().name("1".to_string()).call();
+    let monitor = Monitor::mock()
+      .bounds(Rect::from_xy(0, 0, 1920, 1080))
+      .working_area(working_area.clone())
+      .workspaces(vec![workspace])
+      .call();
+    let scale_factor = monitor.scale_factor();
+    assert!(monitor.set_dock(Some(dock)));
+    let state = WmState::mock(vec![monitor]);
+
+    let window = tiling("a");
+    let insertion =
+      insertion_target(&WindowState::Tiling, false, &state).unwrap();
+    attach(&window.clone().into(), &insertion, &config).unwrap();
+    set_focused_descendant(&window.clone().into(), None);
+
+    let frame = frame(&state, &config);
+    let (strip, rest) = (
+      dock.strip(&working_area, scale_factor),
+      dock.rest(&working_area, scale_factor),
+    );
+    let screen = &frame.screens[0];
+    assert!(frame.is_dock);
+    assert!(frame.settings.is_none());
+    assert_eq!(screen.bounds, strip);
+    assert_eq!(screen.rect, rest);
+
+    // The window tiles beside the dock, never under it.
+    let real = window.to_rect().unwrap();
+    assert!(
+      real.intersection(&strip).is_none(),
+      "{real:?} under {strip:?}"
+    );
+    assert!(
+      real.left >= rest.left && real.right <= rest.right,
+      "{real:?} not in {rest:?}"
     );
   }
 

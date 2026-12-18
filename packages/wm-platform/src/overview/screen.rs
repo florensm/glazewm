@@ -15,9 +15,10 @@ use windows::{
     Foundation::HWND,
     System::WinRT::Composition::ICompositorDesktopInterop,
     UI::WindowsAndMessaging::{
-      DestroyWindow, SetWindowPos, ShowWindow, HWND_TOPMOST,
-      SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, WS_EX_NOACTIVATE,
-      WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+      DestroyWindow, SetWindowPos, ShowWindow, HWND_NOTOPMOST,
+      HWND_TOPMOST, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE,
+      WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
+      WS_EX_TOPMOST,
     },
   },
   UI::Composition::{
@@ -51,7 +52,7 @@ use crate::{
     wallpaper_surface,
   },
   text::Fonts,
-  window_class, Color, OverviewScreen, OverviewStyle, Rect,
+  window_class, Color, OverviewFrame, OverviewScreen, OverviewStyle, Rect,
 };
 
 /// Window class of every screen's window.
@@ -160,6 +161,9 @@ pub(super) struct Screen {
 
   /// Of the monitor, as of the last frame shown.
   scale_factor: f32,
+
+  /// Whether it shows a dock, as of the last frame shown.
+  is_dock: bool,
 }
 
 impl Screen {
@@ -193,6 +197,7 @@ impl Screen {
       displayed: None,
       dim: 0.0,
       scale_factor: 1.0,
+      is_dock: false,
     })
   }
 
@@ -200,22 +205,25 @@ impl Screen {
     self.window.0
   }
 
-  /// Shows `screen`'s workspaces as `style` has them, a card each, and
-  /// covers its monitor, moving there at once if `is_shown`. Cards it
+  /// Shows `screen`'s workspaces as `frame`'s style has them, a card
+  /// each, and covers its bounds, as a dock if the frame is one's, moving
+  /// there at once if `is_shown`. Cards it
   /// adds are put at `stage`, faded out; at `Stage::Real`, the displayed
   /// card's windows show by DWM thumbnails until their captures' first
   /// frames.
   pub(super) fn show(
     &mut self,
     screen: &OverviewScreen,
-    style: &OverviewStyle,
+    frame: &OverviewFrame,
     feeds: &mut Feeds,
     fonts: &mut Fonts,
     is_shown: bool,
     stage: Stage,
   ) -> crate::Result<()> {
-    if self.bounds != screen.bounds {
+    let (style, is_dock) = (&frame.style, frame.is_dock);
+    if self.bounds != screen.bounds || self.is_dock != is_dock {
       self.bounds = screen.bounds.clone();
+      self.is_dock = is_dock;
       if is_shown {
         self.raise();
       }
@@ -923,9 +931,11 @@ impl Screen {
 
     Some(match stage {
       Stage::Open => open,
+      // A dock's strip is beside the desktop, not over it.
       Stage::Real
         if transition == OverviewTransition::Zoom
-          && self.displayed == Some(index) =>
+          && self.displayed == Some(index)
+          && !self.is_dock =>
       {
         CardTarget {
           pose: Pose::real(self.real_center(look)),
@@ -1019,14 +1029,20 @@ impl Screen {
   }
 
   /// Shows it over every other window on its monitor, without taking
-  /// the foreground.
+  /// the foreground. A dock goes over the other windows that aren't
+  /// topmost instead, so a fullscreen window still covers it.
   pub(super) fn raise(&self) {
     let bounds = &self.bounds;
+    let above = if self.is_dock {
+      HWND_NOTOPMOST
+    } else {
+      HWND_TOPMOST
+    };
     // SAFETY: `self.window` is the screen's window, on this thread.
     let result = unsafe {
       SetWindowPos(
         self.window.0,
-        HWND_TOPMOST,
+        above,
         bounds.x(),
         bounds.y(),
         bounds.width(),

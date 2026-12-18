@@ -30,6 +30,7 @@ pub fn reload_config(
 
   state.tab_bar_settings = None;
   state.overview.forget_setting_changes();
+  crate::overview::reload_dock(state, config);
 
   // Marks are re-applied by the window rules below, so that removing
   // the rule takes effect.
