@@ -602,9 +602,9 @@ impl Overview {
     let Some(frame) = &self.frame else {
       return Duration::ZERO;
     };
-    let cards = &frame.style.cards;
-    let timing =
-      Timing::new(cards.transition_ms(to == Stage::Real), cards.easing);
+    let (duration_ms, easing) =
+      frame.style.cards.transition_timing(to == Stage::Real);
+    let timing = Timing::new(duration_ms, easing);
     let mut length = timing.duration;
     for screen in &mut self.screens {
       match screen.go(from, to, timing) {
@@ -622,9 +622,8 @@ impl Overview {
   /// started ends, or at once for one taking no time.
   fn settle_after_motion(&mut self) {
     let length = self.frame.as_ref().map_or(Duration::ZERO, |frame| {
-      Duration::from_millis(u64::from(
-        frame.style.cards.transition_ms(self.is_closing),
-      ))
+      let (duration_ms, easing) = frame.style.cards.move_timing();
+      Timing::new(duration_ms, easing).duration
     });
     self.settle_after(length);
   }

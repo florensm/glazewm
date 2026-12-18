@@ -41,8 +41,9 @@ moves the card under the cursor away doesn't make it flicker.
 `transition` sets how the overview comes in and goes. `zoom` takes the desktop into its card
 and back; `fade` and `rise` leave the desktop where it is and bring the cards and dimmed
 wallpaper in over it, fading, growing or rising, and take them away the same way. `none` is
-instant. Every motion eases along `easing`, a preset or a cubic Bézier; the opening and moves
-within the overview take `duration_ms`, the closing `close_duration_ms` if set.
+instant. Motions ease along `easing`, a preset, a cubic Bézier or a spring, over `duration_ms`;
+`open`, `close` and `moves` (selecting, hovering, searching) can each take their own. A spring
+is drawn as key frames sampled from it, so composition still moves the cards by itself.
 
 ## Usage
 

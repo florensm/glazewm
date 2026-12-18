@@ -31,6 +31,7 @@ mod platform_event;
 mod platform_impl;
 mod single_instance;
 mod size_to_content;
+mod spring;
 mod surface;
 mod system_accent_color;
 mod tab_bar;
@@ -80,10 +81,11 @@ pub use overview::{
   },
   style::{
     OverviewCardStates, OverviewCards, OverviewCardsClose,
-    OverviewCardsOpen, OverviewEasing, OverviewEasingPreset,
-    OverviewLayout, OverviewLayoutRule, OverviewPose, OverviewSearch,
-    OverviewSearchField, OverviewSearchMisses, OverviewSearchPosition,
-    OverviewStaggerOrder, OverviewTransition,
+    OverviewCardsMoves, OverviewCardsOpen, OverviewEasing,
+    OverviewEasingPreset, OverviewLayout, OverviewLayoutRule,
+    OverviewPose, OverviewSearch, OverviewSearchField,
+    OverviewSearchMisses, OverviewSearchPosition, OverviewStaggerOrder,
+    OverviewTransition,
   },
   NativeOverview,
 };
@@ -94,6 +96,7 @@ pub use particles::{
 pub use peek_surface::PeekSurface;
 pub use platform_event::*;
 pub use single_instance::*;
+pub use spring::SpringParams;
 pub use system_accent_color::*;
 pub use tab_bar::{layout::TabAction, native::NativeStackTabBar};
 pub use thread_bound::*;

@@ -43,15 +43,21 @@ overview:
   transition: "zoom"
   easing: "smooth"
   duration_ms: 380
-  close_duration_ms: null
   open:
     from: {}
     stagger_ms: 0
     order: "from_selected"
+    duration_ms: null
+    easing: null
   close:
     to: {}
     stagger_ms: 0
     order: "to_selected"
+    duration_ms: null
+    easing: null
+  moves:
+    duration_ms: null
+    easing: null
   search:
     position: "top"
     text_size: null
@@ -330,7 +336,7 @@ Each takes the keys of a [layout's place](#layout), but as a change: `x`, `y`, `
 and the turns (`roll`, `tilt`, `turn`, `orbit`, `bend`) add to the card's own, and `scale` and
 `opacity` multiply it. `swing` isn't used. A card in several states takes each, in the order
 above, so a card under the cursor is both `hovered` and `selected`, while one the keys moved to
-is only `selected`. Cards move to their states as they change, along `duration_ms` and `easing`,
+is only `selected`. Cards move to their states as they change, along [`moves`' timing](#duration),
 and the selected card is drawn over the rest while a state moves it.
 
 A card hides what it covers from the cursor, so a hovered or selected card that grows over its
@@ -457,12 +463,15 @@ overview:
     stagger_ms: 20
 ```
 
-`open.from` and `close.to` aren't in the `F2` panel; `stagger_ms` and `order` are.
+`open` and `close` can each have their own `duration_ms` and `easing` too; see
+[Duration](#duration).
+
+`open.from` and `close.to` aren't in the `F2` panel; the rest are.
 
 ### Easing
 
-The curve every motion eases along: the transition, cards moving along as the selection changes,
-and states.
+The curve motions ease along: the transition, cards moving along as the selection changes, and
+states. `open`, `close` and `moves` can each take their own; see [Duration](#duration).
 
 - `smooth` (default): a soft start and a long, gentle settle.
 - `snappy`: most of the way at once, then settling.
@@ -470,19 +479,45 @@ and states.
 - `linear`: even speed throughout.
 - A cubic Bézier's `[x1, y1, x2, y2]`, as in CSS, e.g. `[0.3, 0, 0.2, 1]`. `y`s past `0` or `1`
   overshoot and come back.
+- A spring: `"spring"`, or `"spring(damping_ratio, stiffness, epsilon)"`, whose arguments may
+  also be named and left out, e.g. `"spring(damping_ratio=0.6)"`. `damping_ratio` `1` (default)
+  settles as fast as it can without going past; less bounces, more creeps in. `stiffness`
+  (default `800`) makes it quicker; `epsilon` (default `0.0001`) is how close counts as there,
+  bigger ending sooner. Same as the [animations' springs](./Animations.md#spring).
+
+A spring takes as long as it takes to settle, not `duration_ms`, unless that is `0`, which is
+still instant. It can't be paused halfway and picked up with its speed: a move that starts while
+another is under way starts the spring again from where the card is.
 
 ```yaml
 overview:
   transition: "rise"
   easing: [0.2, 1.3, 0.3, 1]
+  # Cards bounce as the selection moves.
+  moves:
+    easing: "spring(0.6, 300, 0.001)"
 ```
 
 ### Duration
 
-- `duration_ms`: length of the opening and of moves within the overview, `0` (instant) to
-  `1500`. Default: `380`.
-- `close_duration_ms`: length of the closing, `0` to `1500`; unset (default) for
-  `duration_ms`.
+- `duration_ms`: length of the overview's motions, `0` (instant) to `1500`. Default: `380`.
+- `open.duration_ms`, `close.duration_ms`, `moves.duration_ms`: lengths of the opening, the
+  closing, and moves within the open overview (selecting, hovering, searching), `0` to `1500`;
+  unset (default) for `duration_ms`.
+- `open.easing`, `close.easing`, `moves.easing`: their curves, as [Easing](#easing); unset
+  (default) for `easing`.
+
+```yaml
+overview:
+  duration_ms: 380
+  easing: "smooth"
+  # Quick out of the way as it closes.
+  close: { duration_ms: 200, easing: "snappy" }
+  # Springy as the selection moves.
+  moves: { easing: "spring(0.7, 500)" }
+```
+
+`close_duration_ms` is gone; it is `close.duration_ms` now.
 
 ## Search
 

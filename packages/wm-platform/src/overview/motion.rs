@@ -20,16 +20,20 @@ use windows::{
   UI::Composition::{
     AnimationDelayBehavior, CompositionEasingFunction, CompositionObject,
     CompositionPropertySet, Compositor, KeyFrameAnimation,
-    SpringScalarNaturalMotionAnimation, Visual,
+    ScalarKeyFrameAnimation, SpringScalarNaturalMotionAnimation,
+    Vector3KeyFrameAnimation, Visual,
   },
 };
 
 use super::{
   layout::{view_matrix, Pose, Room, STRIPS},
-  style::OverviewEasing,
+  style::{OverviewCurve, OverviewEasing},
 };
-use crate::platform_impl::{
-  composition::with_composition_thread, turned_visual::to_matrix4x4,
+use crate::{
+  platform_impl::{
+    composition::with_composition_thread, turned_visual::to_matrix4x4,
+  },
+  SpringParams,
 };
 
 /// A card's transform from its pose after its first step, putting its
@@ -112,16 +116,27 @@ const SHADE_SPRING: SpringFeel = SpringFeel {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Timing {
   pub duration: Duration,
-  pub curve: CubicBezier,
+  pub curve: Curve,
 }
 
 impl Timing {
-  /// `duration_ms` long, along `easing`.
+  /// `duration_ms` long, along `easing`; a spring takes as long as it
+  /// takes to settle, unless `duration_ms` is 0.
   pub fn new(duration_ms: u32, easing: OverviewEasing) -> Self {
-    let [x1, y1, x2, y2] = easing.points();
-    Self {
-      duration: Duration::from_millis(u64::from(duration_ms)),
-      curve: CubicBezier(x1, y1, x2, y2),
+    let duration = Duration::from_millis(u64::from(duration_ms));
+    match easing.curve() {
+      OverviewCurve::Bezier([x1, y1, x2, y2]) => Self {
+        duration,
+        curve: Curve::Bezier(CubicBezier(x1, y1, x2, y2)),
+      },
+      OverviewCurve::Spring(spring) => Self {
+        duration: if duration.is_zero() {
+          duration
+        } else {
+          spring.duration()
+        },
+        curve: Curve::Spring(spring),
+      },
     }
   }
 
@@ -129,6 +144,47 @@ impl Timing {
   pub fn instant() -> Self {
     Self::new(0, OverviewEasing::default())
   }
+
+  /// How far along the motion is at `t`, the part of its duration gone;
+  /// a spring can go past 1 on the way.
+  pub fn at(&self, t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    match self.curve {
+      Curve::Bezier(bezier) => bezier.at(t),
+      // Settled within its epsilon by its end, so it ends on 1 exactly.
+      Curve::Spring(_) if t >= 1.0 => 1.0,
+      Curve::Spring(spring) => {
+        spring.value_at(t * self.duration.as_secs_f32())
+      }
+    }
+  }
+
+  /// Where a spring is at each of its key frames, as (the part of its
+  /// duration gone, how far along); `None` for a Bézier curve, which
+  /// composition draws itself.
+  fn spring_keys(&self) -> Option<Vec<(f32, f32)>> {
+    let Curve::Spring(_) = self.curve else {
+      return None;
+    };
+    Some(
+      (1..=SPRING_KEYS)
+        .map(|step| {
+          let t = f32::from(step) / f32::from(SPRING_KEYS);
+          (t, self.at(t))
+        })
+        .collect(),
+    )
+  }
+}
+
+/// Key frames a spring motion is drawn with, straight lines between them.
+const SPRING_KEYS: u16 = 40;
+
+/// The curve a motion eases along.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Curve {
+  Bezier(CubicBezier),
+  Spring(SpringParams),
 }
 
 /// A CSS-style cubic Bézier easing curve from (0, 0) to (1, 1) through
@@ -534,13 +590,7 @@ impl Motion {
     }
 
     with_composition_thread(move |compositor, _| {
-      let CubicBezier(x1, y1, x2, y2) = timing.curve;
-      let easing: CompositionEasingFunction = compositor
-        .CreateCubicBezierEasingFunction(
-          Vector2 { X: x1, Y: y1 },
-          Vector2 { X: x2, Y: y2 },
-        )?
-        .cast()?;
+      let ease = Ease::new(&compositor, &timing)?;
 
       // Without a start, a key frame animation starts from the value the
       // property has when it starts. A delayed one holds its start until
@@ -564,10 +614,7 @@ impl Motion {
                     delay: Duration|
        -> windows::core::Result<()> {
         let animation = compositor.CreateScalarKeyFrameAnimation()?;
-        if let Some(from) = from {
-          animation.InsertKeyFrame(0.0, from)?;
-        }
-        animation.InsertKeyFrameWithEasingFunction(1.0, value, &easing)?;
+        ease.scalar(&animation, from, value)?;
         time(&animation.cast()?, delay)?;
         target.StartAnimation(name, &animation)
       };
@@ -584,13 +631,10 @@ impl Motion {
         }
 
         let glide = compositor.CreateVector3KeyFrameAnimation()?;
-        if let Some(from) = from {
-          glide.InsertKeyFrame(0.0, center(&from.pose))?;
-        }
-        glide.InsertKeyFrameWithEasingFunction(
-          1.0,
+        ease.vector3(
+          &glide,
+          from.as_ref().map(|from| center(&from.pose)),
           center(&target.pose),
-          &easing,
         )?;
         time(&glide.cast()?, delay)?;
         props.StartAnimation(h!("Center"), &glide)?;
@@ -654,6 +698,120 @@ pub(super) fn size(width: f32, height: f32) -> Vector2 {
   }
 }
 
+/// Key frames from a start to an end along a motion's curve.
+struct Ease {
+  easing: CompositionEasingFunction,
+
+  /// A spring's key frames, as `Timing::spring_keys`, drawn in straight
+  /// lines; `None` for a Bézier curve, one key frame eased by `easing`.
+  springs: Option<Vec<(f32, f32)>>,
+}
+
+impl Ease {
+  fn new(
+    compositor: &Compositor,
+    timing: &Timing,
+  ) -> windows::core::Result<Self> {
+    // A key frame's default easing is a curve of its own, so a spring's
+    // straight lines need a linear one.
+    let easing = match timing.curve {
+      Curve::Bezier(CubicBezier(x1, y1, x2, y2)) => compositor
+        .CreateCubicBezierEasingFunction(
+          Vector2 { X: x1, Y: y1 },
+          Vector2 { X: x2, Y: y2 },
+        )?
+        .cast()?,
+      Curve::Spring(_) => {
+        compositor.CreateLinearEasingFunction()?.cast()?
+      }
+    };
+    Ok(Self {
+      easing,
+      springs: timing.spring_keys(),
+    })
+  }
+
+  /// Fills `animation` from `from`, or from where it is as it starts, to
+  /// `to`.
+  fn scalar(
+    &self,
+    animation: &ScalarKeyFrameAnimation,
+    from: Option<f32>,
+    to: f32,
+  ) -> windows::core::Result<()> {
+    if let Some(from) = from {
+      animation.InsertKeyFrame(0.0, from)?;
+    }
+    let Some(keys) = &self.springs else {
+      return animation.InsertKeyFrameWithEasingFunction(
+        1.0,
+        to,
+        &self.easing,
+      );
+    };
+    for &(t, k) in keys {
+      match from {
+        Some(from) => animation.InsertKeyFrameWithEasingFunction(
+          t,
+          from + (to - from) * k,
+          &self.easing,
+        )?,
+        None => animation.InsertExpressionKeyFrameWithEasingFunction(
+          t,
+          &HSTRING::from(along("this.StartingValue", &to, k)),
+          &self.easing,
+        )?,
+      }
+    }
+    Ok(())
+  }
+
+  /// As `scalar`, for a `Vector3`.
+  fn vector3(
+    &self,
+    animation: &Vector3KeyFrameAnimation,
+    from: Option<Vector3>,
+    to: Vector3,
+  ) -> windows::core::Result<()> {
+    if let Some(from) = from {
+      animation.InsertKeyFrame(0.0, from)?;
+    }
+    let Some(keys) = &self.springs else {
+      return animation.InsertKeyFrameWithEasingFunction(
+        1.0,
+        to,
+        &self.easing,
+      );
+    };
+    let literal = format!("Vector3({}, {}, {})", to.X, to.Y, to.Z);
+    for &(t, k) in keys {
+      match from {
+        Some(from) => animation.InsertKeyFrameWithEasingFunction(
+          t,
+          Vector3 {
+            X: from.X + (to.X - from.X) * k,
+            Y: from.Y + (to.Y - from.Y) * k,
+            Z: from.Z + (to.Z - from.Z) * k,
+          },
+          &self.easing,
+        )?,
+        None => animation.InsertExpressionKeyFrameWithEasingFunction(
+          t,
+          &HSTRING::from(along("this.StartingValue", &literal, k)),
+          &self.easing,
+        )?,
+      }
+    }
+    Ok(())
+  }
+}
+
+/// An expression for the point `k` of the way from `from` to `to`, for
+/// a key frame whose start is only known once it runs.
+fn along(from: &str, to: &impl std::fmt::Display, k: f32) -> String {
+  format!("{from} + ({to} - {from}) * {k}")
+}
+
 /// Where a card is along its last motion, mirrored for what composition
 /// can't move itself (the DWM thumbnails of the first moments of an open).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -703,7 +861,7 @@ impl Track {
       return self.to;
     }
     let gone = now.saturating_duration_since(self.start).as_secs_f32();
-    let t = self.timing.curve.at(gone / duration);
+    let t = self.timing.at(gone / duration);
     let lerp = |a: f32, b: f32| a + (b - a) * t;
     let (from, to) = (&self.from, &self.to);
     Pose {
@@ -726,13 +884,16 @@ impl Track {
 mod tests {
   use std::time::{Duration, Instant};
 
-  use super::{CubicBezier, Timing, Track};
+  use super::{CubicBezier, Curve, Timing, Track};
   use crate::{
     overview::layout::Pose, OverviewEasing, OverviewEasingPreset,
   };
 
   fn preset(preset: OverviewEasingPreset) -> CubicBezier {
-    Timing::new(0, OverviewEasing::Preset(preset)).curve
+    match Timing::new(0, OverviewEasing::Preset(preset)).curve {
+      Curve::Bezier(bezier) => bezier,
+      Curve::Spring(_) => unreachable!("a preset is a Bézier curve"),
+    }
   }
 
   #[test]
@@ -798,5 +959,28 @@ mod tests {
     assert!((track.pose(Instant::now()).x - from.x).abs() < 1e-3);
     let end = track.pose(track.start + Duration::from_millis(400));
     assert!((end.x - to.x).abs() < 1e-3);
+  }
+
+  #[test]
+  fn a_spring_takes_its_own_time_and_ends_on_its_end() {
+    let spring = OverviewEasing::Spring(crate::SpringParams::default());
+    let timing = Timing::new(400, spring);
+    assert_eq!(timing.duration, crate::SpringParams::default().duration());
+    assert!(timing.at(0.0).abs() < 1e-3);
+    assert!((timing.at(1.0) - 1.0).abs() < f32::EPSILON);
+    assert!(Timing::new(0, spring).duration.is_zero());
+
+    let keys = timing.spring_keys().unwrap_or_default();
+    assert_eq!(keys.len(), usize::from(super::SPRING_KEYS));
+    assert_eq!(keys.last(), Some(&(1.0, 1.0)));
+    assert!(Timing::instant().spring_keys().is_none());
+  }
+
+  #[test]
+  fn an_expression_key_frame_reads_its_start() {
+    assert_eq!(
+      super::along("this.StartingValue", &2.5, 0.5),
+      "this.StartingValue + (2.5 - this.StartingValue) * 0.5"
+    );
   }
 }

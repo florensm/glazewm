@@ -42,12 +42,16 @@ overview:
 
   # How it comes in and goes: 'zoom', 'fade', 'rise' or 'none'.
   transition: "zoom"
-  # 'smooth', 'snappy', 'gentle', 'linear', or a curve's [x1, y1, x2, y2].
+  # 'smooth', 'snappy', 'gentle', 'linear', a curve's [x1, y1, x2, y2], or
+  # a spring: 'spring' or 'spring(damping_ratio, stiffness, epsilon)'.
   easing: "smooth"
-  # Length of the opening and of moves; 0 is instant.
+  # Length of its motions; 0 is instant. A spring takes its own time.
   duration_ms: 380
-  # Length of the closing; unset for duration_ms.
-  # close_duration_ms: 250
+  # Moves within the open overview, as cards are selected, hovered or
+  # searched; open and close take duration_ms and easing the same way.
+  # moves:
+  #   duration_ms: 300
+  #   easing: "spring(0.7, 500)"
 
   # Where cards come in from and go to, as changes from where they rest,
   # one after another `stagger_ms` apart, in `order`: 'from_selected',
@@ -60,6 +64,7 @@ overview:
   # close:
   #   to: { z: -0.5, opacity: 0 }
   #   stagger_ms: 20
+  #   duration_ms: 250
 
   # Typing searches window titles and app names.
   # search:

@@ -111,8 +111,8 @@ impl Overview {
       self.card_index(selection.screen, &selection.workspace),
     );
     let timing = self.frame.as_ref().map(|frame| {
-      let cards = &frame.style.cards;
-      Timing::new(cards.clamped_duration_ms(), cards.easing)
+      let (duration_ms, easing) = frame.style.cards.move_timing();
+      Timing::new(duration_ms, easing)
     });
     let (Some(index), Some(timing)) = (index, timing) else {
       return;
@@ -156,8 +156,8 @@ impl Overview {
   /// them, unless closing, whose zoom they would undo.
   fn restate(&mut self, moved: &[usize]) {
     let timing = self.frame.as_ref().map(|frame| {
-      let cards = &frame.style.cards;
-      Timing::new(cards.clamped_duration_ms(), cards.easing)
+      let (duration_ms, easing) = frame.style.cards.move_timing();
+      Timing::new(duration_ms, easing)
     });
     let Some(timing) = timing.filter(|_| !self.is_closing) else {
       return;

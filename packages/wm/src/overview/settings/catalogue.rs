@@ -263,12 +263,14 @@ pub(super) static SETTINGS: &[Setting<OverviewConfig>] = &[
   setting(
     "easing",
     Group::Motion,
-    choice(&["\"smooth\"", "\"snappy\"", "\"gentle\"", "\"linear\""]),
+    choice(EASINGS),
     field!(easing),
     never,
     "The curve motions ease along: a soft start and long settle, most of \
-     the way at once, slow at both ends, or even. The config also takes a \
-     curve's [x1, y1, x2, y2].",
+     the way at once, slow at both ends, even, a spring that settles \
+     without overshooting, or one that bounces. The config also takes a \
+     curve's [x1, y1, x2, y2] or any spring(damping_ratio, stiffness, \
+     epsilon).",
   ),
   setting(
     "duration_ms",
@@ -276,18 +278,58 @@ pub(super) static SETTINGS: &[Setting<OverviewConfig>] = &[
     number(0.0, 1500.0, 20.0, Unit::Milliseconds),
     field!(duration_ms),
     never,
-    "Length of the opening and of moves within the overview; 0 for none.",
+    "Length of the overview's motions, unless open, close or moves take \
+     their own; 0 for none. A spring takes as long as it settles in.",
   ),
   setting(
-    "close_duration_ms",
+    "open.duration_ms",
     Group::Motion,
-    Kind::Choice {
-      options: &["null", "120", "200", "280", "380", "500", "700"],
-      unset: "as opening",
-    },
-    field!(close_duration_ms),
+    STAGE_DURATIONS,
+    field!(open.duration_ms),
     never,
-    "Length of the closing, in milliseconds; unset for the opening's.",
+    "Length of the opening, in milliseconds; unset for duration_ms.",
+  ),
+  setting(
+    "open.easing",
+    Group::Motion,
+    STAGE_EASINGS,
+    field!(open.easing),
+    never,
+    "The curve the opening eases along; unset for easing.",
+  ),
+  setting(
+    "close.duration_ms",
+    Group::Motion,
+    STAGE_DURATIONS,
+    field!(close.duration_ms),
+    never,
+    "Length of the closing, in milliseconds; unset for duration_ms.",
+  ),
+  setting(
+    "close.easing",
+    Group::Motion,
+    STAGE_EASINGS,
+    field!(close.easing),
+    never,
+    "The curve the closing eases along; unset for easing.",
+  ),
+  setting(
+    "moves.duration_ms",
+    Group::Motion,
+    STAGE_DURATIONS,
+    field!(moves.duration_ms),
+    never,
+    "Length of moves within the open overview, as cards are selected, \
+     hovered or searched; unset for duration_ms.",
+  ),
+  setting(
+    "moves.easing",
+    Group::Motion,
+    STAGE_EASINGS,
+    field!(moves.easing),
+    never,
+    "The curve moves within the open overview ease along; unset for \
+     easing.",
   ),
   setting(
     "show_labels",
@@ -562,6 +604,36 @@ pub(super) static SETTINGS: &[Setting<OverviewConfig>] = &[
 ];
 
 /// The orders cards can open and close in, as the config writes them.
+/// The easings F2 goes round: four curves and two springs.
+const EASINGS: &[&str] = &[
+  "\"smooth\"",
+  "\"snappy\"",
+  "\"gentle\"",
+  "\"linear\"",
+  "\"spring\"",
+  "\"spring(0.6, 300, 0.001)\"",
+];
+
+/// A stage's own length, unset for the cards' `duration_ms`.
+const STAGE_DURATIONS: Kind = Kind::Choice {
+  options: &["null", "120", "200", "280", "380", "500", "700"],
+  unset: "as duration_ms",
+};
+
+/// A stage's own easing, unset for the cards' `easing`.
+const STAGE_EASINGS: Kind = Kind::Choice {
+  options: &[
+    "null",
+    "\"smooth\"",
+    "\"snappy\"",
+    "\"gentle\"",
+    "\"linear\"",
+    "\"spring\"",
+    "\"spring(0.6, 300, 0.001)\"",
+  ],
+  unset: "as easing",
+};
+
 const STAGGER_ORDERS: &[&str] = &[
   "\"from_selected\"",
   "\"to_selected\"",

@@ -5,6 +5,8 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::SpringParams;
+
 /// A card's place in the layout. Unset fields keep the place before it in
 /// the chain from the front card.
 #[derive(
@@ -489,6 +491,12 @@ pub struct OverviewCardsOpen {
   /// `transition`'s start; unset (default) keeps that.
   pub from: OverviewPose,
 
+  /// Length of the opening, from 0 to 1500; `None` for `duration_ms`.
+  pub duration_ms: Option<u32>,
+
+  /// The curve the opening eases along; `None` for `easing`.
+  pub easing: Option<OverviewEasing>,
+
   /// Between one card's start and the next's, from 0 to 200.
   pub stagger_ms: u32,
 
@@ -504,6 +512,12 @@ pub struct OverviewCardsClose {
   /// `transition`'s end; unset (default) keeps that.
   pub to: OverviewPose,
 
+  /// Length of the closing, from 0 to 1500; `None` for `duration_ms`.
+  pub duration_ms: Option<u32>,
+
+  /// The curve the closing eases along; `None` for `easing`.
+  pub easing: Option<OverviewEasing>,
+
   /// Between one card's start and the next's, from 0 to 200.
   pub stagger_ms: u32,
 
@@ -514,10 +528,26 @@ impl Default for OverviewCardsClose {
   fn default() -> Self {
     Self {
       to: OverviewPose::default(),
+      duration_ms: None,
+      easing: None,
       stagger_ms: 0,
       order: OverviewStaggerOrder::ToSelected,
     }
   }
+}
+
+/// How cards move within the open overview: as the selection, a state or
+/// a search moves them.
+#[derive(
+  Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize,
+)]
+#[serde(default, rename_all(serialize = "camelCase"))]
+pub struct OverviewCardsMoves {
+  /// Length of a move, from 0 to 1500; `None` for `duration_ms`.
+  pub duration_ms: Option<u32>,
+
+  /// The curve moves ease along; `None` for `easing`.
+  pub easing: Option<OverviewEasing>,
 }
 
 /// The longest cards' starts spread over, so many cards still come in
@@ -567,13 +597,49 @@ pub enum OverviewEasingPreset {
   Linear,
 }
 
-/// The curve motions ease along: a preset, or a CSS-style cubic Bézier's
-/// control points `[x1, y1, x2, y2]`.
+/// The curve motions ease along: a preset, a spring as the WM's
+/// animations take it (`"spring(0.7, 400)"`), or a CSS-style cubic
+/// Bézier's control points `[x1, y1, x2, y2]`.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(untagged)]
 pub enum OverviewEasing {
   Preset(OverviewEasingPreset),
+
+  /// Runs as long as the spring takes to settle, whatever the length the
+  /// motion is given.
+  #[serde(with = "spring_text")]
+  Spring(SpringParams),
+
   Custom([f32; 4]),
+}
+
+/// A spring as the text `SpringParams` reads and writes.
+mod spring_text {
+  use serde::{Deserialize, Deserializer, Serializer};
+
+  use crate::SpringParams;
+
+  pub fn serialize<S: Serializer>(
+    spring: &SpringParams,
+    serializer: S,
+  ) -> Result<S::Ok, S::Error> {
+    serializer.collect_str(spring)
+  }
+
+  pub fn deserialize<'de, D: Deserializer<'de>>(
+    deserializer: D,
+  ) -> Result<SpringParams, D::Error> {
+    String::deserialize(deserializer)?
+      .parse()
+      .map_err(serde::de::Error::custom)
+  }
+}
+
+/// The shape of an easing: a cubic Bézier's control points, or a spring.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum OverviewCurve {
+  Bezier([f32; 4]),
+  Spring(SpringParams),
 }
 
 impl Default for OverviewEasing {
@@ -583,10 +649,18 @@ impl Default for OverviewEasing {
 }
 
 impl OverviewEasing {
-  /// Its control points; a custom curve's `x`s kept within 0 and 1, as
+  /// Its shape: a custom curve's `x`s kept within 0 and 1, as
   /// composition needs them, and the default for points not numbers.
   #[must_use]
-  pub fn points(self) -> [f32; 4] {
+  pub fn curve(self) -> OverviewCurve {
+    match self {
+      Self::Spring(spring) => OverviewCurve::Spring(spring),
+      bezier => OverviewCurve::Bezier(bezier.points()),
+    }
+  }
+
+  /// Its control points as a cubic Bézier; the default's for a spring.
+  fn points(self) -> [f32; 4] {
     match self {
       Self::Preset(OverviewEasingPreset::Smooth) => [0.25, 0.1, 0.0, 1.0],
       Self::Preset(OverviewEasingPreset::Snappy) => [0.16, 1.0, 0.3, 1.0],
@@ -598,7 +672,7 @@ impl OverviewEasing {
         points[2].clamp(0.0, 1.0),
         points[3].clamp(-2.0, 3.0),
       ],
-      Self::Custom(_) => Self::default().points(),
+      Self::Custom(_) | Self::Spring(_) => Self::default().points(),
     }
   }
 }
@@ -667,12 +741,12 @@ pub struct OverviewCards {
   /// How dark the wallpaper behind the cards turns, from 0 to 1.
   pub dim: f32,
 
-  /// Length of the opening and of moves within the overview, in
-  /// milliseconds, from 0 (instant) to 1500.
+  /// Length of every motion that sets none of its own, in milliseconds,
+  /// from 0 (instant) to 1500.
   pub duration_ms: u32,
 
-  /// Length of the closing, as `duration_ms`; `None` for the same.
-  pub close_duration_ms: Option<u32>,
+  /// How cards move within the open overview.
+  pub moves: OverviewCardsMoves,
 
   /// How it comes in and goes.
   pub transition: OverviewTransition,
@@ -707,7 +781,7 @@ impl Default for OverviewCards {
       margin: 64.0,
       dim: 0.45,
       duration_ms: 380,
-      close_duration_ms: None,
+      moves: OverviewCardsMoves::default(),
       transition: OverviewTransition::default(),
       easing: OverviewEasing::default(),
       label_size: 15.0,
@@ -756,22 +830,43 @@ impl OverviewCards {
   }
 
   /// Length of moves within the overview.
+  /// Length and curve of the opening, or of the closing if
+  /// `is_closing`: none for no `transition`.
   #[must_use]
-  pub fn clamped_duration_ms(&self) -> u32 {
-    self.duration_ms.min(1500)
+  pub fn transition_timing(
+    &self,
+    is_closing: bool,
+  ) -> (u32, OverviewEasing) {
+    let (duration_ms, easing) = if is_closing {
+      (self.close.duration_ms, self.close.easing)
+    } else {
+      (self.open.duration_ms, self.open.easing)
+    };
+    let timing = self.timing(duration_ms, easing);
+    if self.transition == OverviewTransition::None {
+      (0, timing.1)
+    } else {
+      timing
+    }
   }
 
-  /// Length of the opening, or of the closing if `is_closing`.
+  /// Length and curve of a move within the open overview.
   #[must_use]
-  pub fn transition_ms(&self, is_closing: bool) -> u32 {
-    if self.transition == OverviewTransition::None {
-      return 0;
-    }
-    if is_closing {
-      self.close_duration_ms.unwrap_or(self.duration_ms).min(1500)
-    } else {
-      self.clamped_duration_ms()
-    }
+  pub fn move_timing(&self) -> (u32, OverviewEasing) {
+    self.timing(self.moves.duration_ms, self.moves.easing)
+  }
+
+  /// `duration_ms` and `easing`, or these cards' own for `None`s, the
+  /// length at most 1500.
+  fn timing(
+    &self,
+    duration_ms: Option<u32>,
+    easing: Option<OverviewEasing>,
+  ) -> (u32, OverviewEasing) {
+    (
+      duration_ms.unwrap_or(self.duration_ms).min(1500),
+      easing.unwrap_or(self.easing),
+    )
   }
 
   #[must_use]
@@ -806,9 +901,12 @@ fn clamped(value: f32, (min, max): (f32, f32), fallback: f32) -> f32 {
 #[cfg(test)]
 mod tests {
   use super::{
-    OverviewCards, OverviewCardsClose, OverviewCardsOpen, OverviewEasing,
-    OverviewLayout, OverviewLayoutRule, OverviewTransition,
+    OverviewCards, OverviewCardsClose, OverviewCardsMoves,
+    OverviewCardsOpen, OverviewCurve, OverviewEasing,
+    OverviewEasingPreset, OverviewLayout, OverviewLayoutRule,
+    OverviewTransition,
   };
+  use crate::SpringParams;
 
   #[test]
   fn settings_are_kept_within_their_ranges() {
@@ -823,7 +921,7 @@ mod tests {
       (style.clamped_dim() - OverviewCards::default().dim).abs()
         < f32::EPSILON
     );
-    assert_eq!(style.clamped_duration_ms(), 1500);
+    assert_eq!(style.move_timing().0, 1500);
   }
 
   #[test]
@@ -888,26 +986,33 @@ mod tests {
   }
 
   #[test]
-  fn closing_takes_its_own_length_or_the_opening_one() {
+  fn each_stage_takes_its_own_timing_or_the_cards_own() {
+    let snappy = OverviewEasing::Preset(OverviewEasingPreset::Snappy);
     let style = OverviewCards {
       duration_ms: 300,
-      close_duration_ms: Some(200),
+      easing: OverviewEasing::Preset(OverviewEasingPreset::Gentle),
+      close: OverviewCardsClose {
+        duration_ms: Some(200),
+        easing: Some(snappy),
+        ..OverviewCardsClose::default()
+      },
+      moves: OverviewCardsMoves {
+        duration_ms: Some(9000),
+        easing: None,
+      },
       ..OverviewCards::default()
     };
-    assert_eq!(style.transition_ms(false), 300);
-    assert_eq!(style.transition_ms(true), 200);
-    let same = OverviewCards {
-      close_duration_ms: None,
-      ..style.clone()
-    };
-    assert_eq!(same.transition_ms(true), 300);
+    assert_eq!(style.transition_timing(false), (300, style.easing));
+    assert_eq!(style.transition_timing(true), (200, snappy));
+    assert_eq!(style.move_timing(), (1500, style.easing));
     let none = OverviewCards {
       transition: OverviewTransition::None,
       ..style
     };
-    assert_eq!(none.transition_ms(false), 0);
+    assert_eq!(none.transition_timing(false).0, 0);
+    assert_eq!(none.transition_timing(true).0, 0);
     // Moves within the overview keep theirs.
-    assert_eq!(none.clamped_duration_ms(), 300);
+    assert_eq!(none.move_timing().0, 1500);
   }
 
   #[test]
@@ -919,6 +1024,30 @@ mod tests {
     assert_eq!(
       OverviewEasing::Custom([f32::NAN, 0.0, 0.0, 1.0]).points(),
       OverviewEasing::default().points()
+    );
+  }
+
+  #[test]
+  fn springs_read_and_write_as_text() {
+    let read = |text: &str| serde_yaml::from_str::<OverviewEasing>(text);
+    assert_eq!(
+      read("spring").ok(),
+      Some(OverviewEasing::Spring(SpringParams::default()))
+    );
+    let bouncy = read("spring(0.6, 300, 0.001)").ok();
+    let Some(bouncy @ OverviewEasing::Spring(spring)) = bouncy else {
+      panic!("a spring should read as one");
+    };
+    assert_eq!(bouncy.curve(), OverviewCurve::Spring(spring));
+    assert!(spring.can_overshoot());
+    assert_eq!(
+      serde_yaml::to_value(bouncy).ok(),
+      Some(serde_yaml::Value::from("spring(0.6, 300, 0.001)"))
+    );
+    assert!(read("spring(stiffness=0)").is_err());
+    assert_eq!(
+      read("snappy").ok(),
+      Some(OverviewEasing::Preset(OverviewEasingPreset::Snappy))
     );
   }
 }

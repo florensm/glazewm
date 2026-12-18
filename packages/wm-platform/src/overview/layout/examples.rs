@@ -196,3 +196,22 @@ fn layout_rules_put_a_column_on_the_second_monitor_and_a_row_for_few() {
   assert!(close(row[1].x, ROOM.center().0));
   assert_eq!(cards.for_screen(0, 5).layout, OverviewLayout::grid());
 }
+
+#[test]
+fn the_timing_examples_give_each_stage_its_own() {
+  use crate::overview::style::{OverviewEasing, OverviewEasingPreset};
+
+  let cards = under("### Duration\n");
+  assert_eq!(
+    cards.transition_timing(true),
+    (200, OverviewEasing::Preset(OverviewEasingPreset::Snappy))
+  );
+  assert_eq!(cards.transition_timing(false).0, 380);
+  assert!(matches!(cards.move_timing().1, OverviewEasing::Spring(_)));
+
+  let bouncy = under("### Easing\n").move_timing().1;
+  let OverviewEasing::Spring(spring) = bouncy else {
+    panic!("the easing example's moves should spring");
+  };
+  assert!(spring.can_overshoot());
+}
