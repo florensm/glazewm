@@ -24,6 +24,7 @@ overview:
       - { x: 0.54 }
       - { x: 0, y: 0.29 }
     before: null
+  layout_rules: []
   card_scale: 1
   states:
     selected: {}
@@ -269,6 +270,44 @@ overview:
 
 `layout` isn't in the `F2` panel; edit it here and the overview picks it up as the config
 reloads.
+
+### Layout rules
+
+Other layouts for some monitors, or for how many workspaces a monitor has, under
+`overview.layout_rules`. Each monitor takes the first rule that applies to it, and `layout`
+when none does.
+
+- `monitor`: the monitor it applies to, numbered from `0` left to right, as in
+  [`bind_to_monitor`](Workspaces.md#bind-to-monitor). Unset (default): any.
+- `min_workspaces`, `max_workspaces`: the fewest and most workspaces the monitor may have, not
+  counting the **+** card and the special workspace. Unset (default): any.
+- `layout`: a whole [layout](#layout), whose keys left out take the same defaults.
+
+A column of cards on the second monitor, and a row turned toward the middle on others with four
+workspaces or fewer:
+
+```yaml
+overview:
+  layout_rules:
+    - monitor: 1
+      layout:
+        follow_selection: false
+        center: true
+        card_size: [0.4, 0.2]
+        shown: 64
+        columns: 1
+        after:
+          - { y: 0.24 }
+    - max_workspaces: 4
+      layout:
+        follow_selection: false
+        center: true
+        card_size: [0.3, 0.4]
+        after:
+          - { x: 0.33, turn: -12 }
+```
+
+`layout_rules` isn't in the `F2` panel.
 
 ### States
 

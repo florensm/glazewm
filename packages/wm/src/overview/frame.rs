@@ -106,6 +106,7 @@ fn overview_screen(
     rect: properties.working_area,
     bounds: properties.bounds,
     scale_factor: properties.scale_factor,
+    number: monitor.index(),
     is_focused,
     workspaces,
   }

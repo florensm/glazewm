@@ -581,6 +581,40 @@ impl OverviewEasing {
   }
 }
 
+/// A layout used in place of `OverviewCards::layout` on the monitors and
+/// at the workspace counts it names.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[serde(default, rename_all(serialize = "camelCase"))]
+pub struct OverviewLayoutRule {
+  /// The monitor, numbered from 0 left to right; `None` for any.
+  pub monitor: Option<u32>,
+
+  /// Fewest workspaces on the monitor it applies with; `None` for any.
+  pub min_workspaces: Option<u32>,
+
+  /// Most workspaces on the monitor it applies with; `None` for any.
+  pub max_workspaces: Option<u32>,
+
+  pub layout: OverviewLayout,
+}
+
+impl OverviewLayoutRule {
+  /// Whether it applies to monitor `monitor` with `workspaces` workspaces.
+  #[must_use]
+  pub fn applies(&self, monitor: usize, workspaces: usize) -> bool {
+    let fits = |bound: Option<u32>, check: fn(usize, usize) -> bool| {
+      bound.is_none_or(|bound| {
+        usize::try_from(bound).is_ok_and(|bound| check(workspaces, bound))
+      })
+    };
+    self
+      .monitor
+      .is_none_or(|wanted| usize::try_from(wanted) == Ok(monitor))
+      && fits(self.min_workspaces, |count, min| count >= min)
+      && fits(self.max_workspaces, |count, max| count <= max)
+  }
+}
+
 /// How the overview's cards are laid out, sized and moved. Lengths are
 /// logical pixels.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -588,6 +622,10 @@ impl OverviewEasing {
 pub struct OverviewCards {
   /// Where each card goes.
   pub layout: OverviewLayout,
+
+  /// Layouts for some monitors or workspace counts; the first that
+  /// applies takes `layout`'s place.
+  pub layout_rules: Vec<OverviewLayoutRule>,
 
   /// Where cards go as they are selected, or found or missed by a search.
   pub states: OverviewCardStates,
@@ -639,6 +677,7 @@ impl Default for OverviewCards {
   fn default() -> Self {
     Self {
       layout: OverviewLayout::grid(),
+      layout_rules: Vec::new(),
       states: OverviewCardStates::default(),
       open: OverviewCardsOpen::default(),
       close: OverviewCardsClose::default(),
@@ -658,6 +697,21 @@ impl Default for OverviewCards {
 }
 
 impl OverviewCards {
+  /// These cards as monitor `monitor` with `workspaces` workspaces shows
+  /// them: with the layout of the first rule that applies.
+  #[must_use]
+  pub fn for_screen(&self, monitor: usize, workspaces: usize) -> Self {
+    let mut cards = self.clone();
+    if let Some(rule) = self
+      .layout_rules
+      .iter()
+      .find(|rule| rule.applies(monitor, workspaces))
+    {
+      cards.layout = rule.layout.clone();
+    }
+    cards
+  }
+
   /// Whether cards are bent, and so drawn as strips.
   #[must_use]
   pub fn bends(&self) -> bool {
@@ -731,7 +785,7 @@ fn clamped(value: f32, (min, max): (f32, f32), fallback: f32) -> f32 {
 mod tests {
   use super::{
     OverviewCards, OverviewCardsClose, OverviewCardsOpen, OverviewEasing,
-    OverviewTransition,
+    OverviewLayout, OverviewLayoutRule, OverviewTransition,
   };
 
   #[test]
@@ -748,6 +802,40 @@ mod tests {
         < f32::EPSILON
     );
     assert_eq!(style.clamped_duration_ms(), 1500);
+  }
+
+  #[test]
+  fn the_first_layout_rule_that_applies_takes_the_layouts_place() {
+    let layout = |columns| OverviewLayout {
+      columns,
+      ..OverviewLayout::default()
+    };
+    let cards = OverviewCards {
+      layout: layout(3),
+      layout_rules: vec![
+        OverviewLayoutRule {
+          monitor: Some(1),
+          layout: layout(1),
+          ..OverviewLayoutRule::default()
+        },
+        OverviewLayoutRule {
+          min_workspaces: Some(2),
+          max_workspaces: Some(4),
+          layout: layout(4),
+          ..OverviewLayoutRule::default()
+        },
+      ],
+      ..OverviewCards::default()
+    };
+    let columns = |monitor, workspaces| {
+      cards.for_screen(monitor, workspaces).layout.columns
+    };
+    assert_eq!(columns(1, 3), 1);
+    assert_eq!(columns(0, 3), 4);
+    assert_eq!(columns(0, 2), 4);
+    assert_eq!(columns(0, 4), 4);
+    assert_eq!(columns(0, 1), 3);
+    assert_eq!(columns(2, 5), 3);
   }
 
   #[test]

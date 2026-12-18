@@ -81,9 +81,9 @@ pub use overview::{
   style::{
     OverviewCardStates, OverviewCards, OverviewCardsClose,
     OverviewCardsOpen, OverviewEasing, OverviewEasingPreset,
-    OverviewLayout, OverviewPose, OverviewSearch, OverviewSearchField,
-    OverviewSearchMisses, OverviewSearchPosition, OverviewStaggerOrder,
-    OverviewTransition,
+    OverviewLayout, OverviewLayoutRule, OverviewPose, OverviewSearch,
+    OverviewSearchField, OverviewSearchMisses, OverviewSearchPosition,
+    OverviewStaggerOrder, OverviewTransition,
   },
   NativeOverview,
 };

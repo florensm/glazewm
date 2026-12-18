@@ -18,6 +18,16 @@ overview:
   #     - { z: 0.48 }
   #   # Each card strays from its place by up to this, the same each time.
   #   wobble: { roll: 3 }
+  # Other layouts for some monitors (numbered from 0, left to right) or
+  # workspace counts; the first rule that applies wins.
+  # layout_rules:
+  #   - monitor: 1
+  #     layout:
+  #       follow_selection: false
+  #       center: true
+  #       card_size: [0.4, 0.2]
+  #       columns: 1
+  #       after: [{ y: 0.24 }]
   # Times the layout's card_size, from 0.5 to 2.
   card_scale: 1
   margin: 64

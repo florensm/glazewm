@@ -49,6 +49,10 @@ pub struct OverviewScreen {
 
   pub scale_factor: f32,
 
+  /// The monitor's number, from 0 left to right, as `bind_to_monitor`
+  /// counts.
+  pub number: usize,
+
   /// The focused monitor, where the keyboard starts.
   pub is_focused: bool,
 

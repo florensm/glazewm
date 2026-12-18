@@ -217,8 +217,13 @@ impl Screen {
     self.dim = style.cards.clamped_dim();
     self.scale_factor = screen.scale_factor.max(0.5);
 
-    let look = card_look(screen, style);
-    self.arrangement = style.cards.clone();
+    let workspaces = screen
+      .workspaces
+      .iter()
+      .filter(|workspace| !workspace.is_new && !workspace.is_special)
+      .count();
+    self.arrangement = style.cards.for_screen(screen.number, workspaces);
+    let look = card_look(screen, style, &self.arrangement);
     self.displayed = screen
       .workspaces
       .iter()
@@ -1002,13 +1007,17 @@ impl Screen {
 
 /// How `screen`'s cards look in `style`.
 #[allow(clippy::cast_precision_loss)]
-fn card_look(screen: &OverviewScreen, style: &OverviewStyle) -> CardLook {
+fn card_look(
+  screen: &OverviewScreen,
+  style: &OverviewStyle,
+  cards: &OverviewCards,
+) -> CardLook {
   let (bounds, work) = (&screen.bounds, &screen.rect);
   let scale_factor = screen.scale_factor.max(0.5);
   let room = Room::new(
     (bounds.width() as f32, bounds.height() as f32),
     (work.width().max(1) as f32, work.height().max(1) as f32),
-    &style.cards,
+    cards,
     scale_factor,
     0.0,
   );
@@ -1017,7 +1026,7 @@ fn card_look(screen: &OverviewScreen, style: &OverviewStyle) -> CardLook {
     room,
     work: work.clone(),
     radius: style.corner_radius * scale_factor,
-    label_size: style.cards.clamped_label_size() * scale_factor,
+    label_size: cards.clamped_label_size() * scale_factor,
     text: style.text,
   }
 }

@@ -5,8 +5,9 @@ use wm_platform::{
   BackdropOverlayParams, BorderGlow, BorderOverlayParams, Color,
   CornerStyle, GrabModifier, Key, Keybinding, LengthUnit, LengthValue,
   OpacityValue, OverviewCardStates, OverviewCards, OverviewCardsClose,
-  OverviewCardsOpen, OverviewEasing, OverviewLayout, OverviewSearch,
-  OverviewTransition, ParticleEffects, ParticleLook, RectDelta,
+  OverviewCardsOpen, OverviewEasing, OverviewLayout, OverviewLayoutRule,
+  OverviewSearch, OverviewTransition, ParticleEffects, ParticleLook,
+  RectDelta,
 };
 
 use crate::{app_command::InvokeCommand, Layout};
@@ -648,6 +649,10 @@ pub struct OverviewConfig {
   /// Where each card goes.
   pub layout: OverviewLayout,
 
+  /// Layouts for some monitors or workspace counts; the first that
+  /// applies takes `layout`'s place.
+  pub layout_rules: Vec<OverviewLayoutRule>,
+
   /// Times the layout's `card_size`, from 0.5 to 2.
   pub card_scale: f32,
 
@@ -713,6 +718,7 @@ impl Default for OverviewConfig {
     let cards = OverviewCards::default();
     Self {
       layout: cards.layout,
+      layout_rules: cards.layout_rules,
       card_scale: cards.card_scale,
       margin: cards.margin,
       dim: cards.dim,
@@ -740,6 +746,7 @@ impl OverviewConfig {
   pub fn cards(&self) -> OverviewCards {
     OverviewCards {
       layout: self.layout.clone(),
+      layout_rules: self.layout_rules.clone(),
       card_scale: self.card_scale,
       margin: self.margin,
       dim: self.dim,

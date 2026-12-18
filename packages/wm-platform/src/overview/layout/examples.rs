@@ -17,12 +17,18 @@ struct Example {
   overview: OverviewCards,
 }
 
-/// The cards of the example under heading `name`: its first YAML block,
-/// every key in it one the config reads.
+/// The cards of the layout example `name`: its first YAML block, every
+/// key in it one the config reads.
 fn example(name: &str) -> OverviewCards {
-  let heading = format!("##### {name}\n");
+  under(&format!("##### {name}\n"))
+}
+
+/// The cards of the first YAML block under `heading`, every key in it one
+/// the config reads.
+fn under(heading: &str) -> OverviewCards {
+  let name = heading.trim();
   let after = DOCS
-    .split_once(heading.as_str())
+    .split_once(heading)
     .unwrap_or_else(|| panic!("no example {name}"))
     .1;
   let yaml = after
@@ -174,4 +180,19 @@ fn a_desk_is_the_grid_turned_and_moved_a_little() {
     assert!((card.y - at.y).abs() < 0.05 * ROOM.size.1);
   }
   assert!(shown_on_screen(&poses("Desk", 9, 0)));
+}
+
+#[test]
+fn layout_rules_put_a_column_on_the_second_monitor_and_a_row_for_few() {
+  let cards = under("### Layout rules\n");
+  let column = cards.for_screen(1, 9);
+  let poses = arrange(&column, &ROOM, 3, 0).poses;
+  assert!(close(poses[0].x, poses[2].x) && poses[2].y > poses[0].y);
+  assert!(shown_on_screen(&arrange(&column, &ROOM, 4, 0).poses));
+  assert_eq!(arrange(&column, &ROOM, 3, 0).columns, 1);
+
+  let row = arrange(&cards.for_screen(0, 3), &ROOM, 3, 0).poses;
+  assert!(close(row[0].y, row[2].y) && row[2].x > row[0].x);
+  assert!(close(row[1].x, ROOM.center().0));
+  assert_eq!(cards.for_screen(0, 5).layout, OverviewLayout::grid());
 }
