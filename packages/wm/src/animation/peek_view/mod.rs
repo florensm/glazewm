@@ -50,7 +50,7 @@ use surfaces::{
   Tenancy,
 };
 pub(super) use surfaces::{out_of_order, Host};
-use turn::Turned;
+use turn::{Leaning, Turned};
 use uuid::Uuid;
 use wm_common::{EasingFunction, EffectSet, WindowTransitionParams};
 use wm_platform::{
@@ -196,6 +196,8 @@ pub(super) struct Entry {
   over_neighbours: bool,
   /// What draws its window turned, for a transit by a turned style.
   turned: Option<Turned>,
+  /// What draws it leaning as it moves, with `animations.tilt`.
+  leaning: Option<Leaning>,
 }
 
 /// A second pinned peek of a tile moving onto another monitor, cut at the
@@ -367,6 +369,7 @@ impl Entry {
   /// stretches.
   fn draw(&mut self, rect: &Rect, now: Instant) {
     if self.draw_turned(rect, now)
+      || self.draw_leaning(rect, now)
       || (self.transit.is_none() && self.draw_stretched(rect, now))
     {
       self.rect = rect.clone();
@@ -428,6 +431,50 @@ impl Entry {
     true
   }
 
+  /// Draws a moving tile leaning on its `Leaning`, at `rect`, its peek
+  /// hidden under it. Returns whether the peek is left out, and
+  /// otherwise draws it as usual: while its capture has no frame yet, in
+  /// the tick its stand-in goes up over it, and once flat at the end of
+  /// its motion, under its stand-in for the hand-back. A transit, a trail
+  /// or a grab ends the lean: those draw it as they do.
+  fn draw_leaning(&mut self, rect: &Rect, now: Instant) -> bool {
+    if self.transit.is_some()
+      || self.trail.is_some()
+      || self.hold != Hold::Free
+    {
+      self.leaning = None;
+    }
+    let Some(leaning) = self.leaning.as_mut() else {
+      return false;
+    };
+    if !leaning.has_frame() {
+      if leaning.has_waited_out(now) {
+        tracing::debug!("No captured frame came; moving flat.");
+        self.leaning = None;
+      }
+      return false;
+    }
+
+    // As `may_land` reads it, which waits for it to lie flat.
+    let is_settled = has_landed(&self.motion, None);
+    let opacity = f32::from(self.opacity) / f32::from(u8::MAX);
+    let was_up = leaning.place(
+      &self.peek.frame_at(rect),
+      rect,
+      now,
+      is_settled,
+      opacity,
+    );
+    if is_settled || !was_up {
+      return false;
+    }
+
+    for (peek, _) in self.peeks_mut() {
+      peek.hide();
+    }
+    true
+  }
+
   /// Whether its transit's clock may start: at once, or for a turned one,
   /// once its capture's first frame is up, or once waited for too long,
   /// when it plays as a fade instead.
@@ -459,7 +506,11 @@ impl Entry {
     let stretch = self.stretch.as_ref();
     let is_done = stretch
       .is_none_or(|stretch| stretch.is_settled(now, &self.rect))
-      && has_landed(&self.motion, self.transit.as_ref());
+      && has_landed(&self.motion, self.transit.as_ref())
+      && self
+        .leaning
+        .as_ref()
+        .is_none_or(|leaning| !leaning.has_frame() || leaning.is_flat());
     let reached = stretch.is_some_and(|stretch| stretch.reached);
     let awaits_size = stretch.is_some_and(|stretch| {
       stretch.is_filled() && !stretch.deferred && !stretch.reached
@@ -1012,6 +1063,10 @@ impl PeekView {
     self.replaced_tiles.clear();
 
     for (id, entry) in &mut self.entries {
+      // Only a moving tile leans, over everything else on its monitor.
+      if !matches!(entry.role, Role::Moving { .. }) {
+        entry.leaning = None;
+      }
       match entry.role {
         Role::Moving { ends_shown } => {
           // Its real window was cloaked a tick ago at least, so needs its
@@ -1056,6 +1111,8 @@ impl PeekView {
             if entry.stretch.as_ref().is_some_and(Stretch::is_filled) {
               landed.filled.push(*id);
             }
+            // Flat over its peek for a composition already.
+            entry.leaning = None;
             entry.role = if ends_shown {
               // Raised while its real window is still cloaked, so the
               // uncloak never shows the window over the peek.
@@ -1933,6 +1990,15 @@ impl PeekView {
       entry.transit = None;
       entry.hold = Hold::Free;
       entry.over_neighbours = false;
+      if entry.leaning.is_none() {
+        entry.leaning = Leaning::start(
+          window,
+          &config.value.animations.tilt,
+          resizes.is_some(),
+          clip,
+          now,
+        );
+      }
       entry.stretch = restretched(
         entry.stretch.take(),
         resizes,
@@ -2018,6 +2084,13 @@ impl PeekView {
     entry.tenancy = tenancy.map(|(_, tenancy)| tenancy);
     entry.stretch =
       resizes.map(|resize| Stretch::at(actual(), resize, deferred));
+    entry.leaning = Leaning::start(
+      window,
+      &config.value.animations.tilt,
+      resizes.is_some(),
+      clip,
+      now,
+    );
     // Cut as `carry_ring` cuts it: in cells while the window's size
     // changes on its peek.
     if let Some((source, corner_reach)) = ring {
@@ -2581,6 +2654,7 @@ fn entry_on(
     ready_mark: None,
     over_neighbours: false,
     turned: None,
+    leaning: None,
   };
 
   (entry, covers_shown_window)

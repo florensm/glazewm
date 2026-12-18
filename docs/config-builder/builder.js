@@ -196,6 +196,10 @@ const Builder = (() => {
         { key: 'zoom_factor', kind: 'num', min: 0, max: 1, step: 0.05, def: 0, help: 'How far workspaces shrink while sliding.' },
       ]),
       animation('focus_change', 'Focus changing', { duration_ms: 150, easing: 'ease_out' }),
+      group('Tilt', [
+        { key: 'animations.tilt.lean_degrees', kind: 'num', min: 0, max: 45, step: 1, def: 0, np: true, help: 'How far a moving tile leans toward where it goes. Drawn from a window capture.' },
+        { key: 'animations.tilt.resize_depth', kind: 'num', min: 0, max: 0.5, step: 0.01, def: 0, np: true, help: 'How far a resizing tile sinks back.' },
+      ]),
     ]),
   ];
 

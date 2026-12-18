@@ -102,7 +102,7 @@ pub use spring::SpringParams;
 pub use system_accent_color::*;
 pub use tab_bar::{layout::TabAction, native::NativeStackTabBar};
 pub use thread_bound::*;
-pub use turned_stand_in::{Turn, TurnedStandIn};
+pub use turned_stand_in::{Lean, Turn, TurnedStandIn};
 pub use ui_thread::UiThread;
 pub use window_edges::{sample_edge_color_async, EdgeColorCache};
 pub use window_peek::WindowPeek;

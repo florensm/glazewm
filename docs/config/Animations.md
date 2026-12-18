@@ -113,6 +113,9 @@ A window changing size.
   - `zoom`: as `stretch`, but scaled evenly so it keeps its proportions; what reaches past the
     window's right and bottom edges is cut off.
 
+  Every style draws the whole window: nothing goes missing while it resizes. With
+  [tilt](#tilt), a tilted window is drawn as `stretch` draws it.
+
 ```yaml
 animations:
   window_resize:
@@ -286,6 +289,34 @@ animations:
     duration_ms: 200
     opacity_outgoing: 0.0
     opacity_incoming: 0.0
+```
+
+## Tilt
+
+Moving and resizing tiles drawn in 3D: a moving tile leans toward where it goes, its leading
+edges going away from you, and a resizing one sinks back a little. Both grow with its speed,
+reaching their full amount at 3000 pixels a second, and it lies flat again before it lands. Off by
+default.
+
+- `lean_degrees`: largest angle a moving tile leans, `0` to `45`. `8` to `15` reads well.
+  Default: `0`.
+- `resize_depth`: how far a resizing tile sinks back, as the fraction of its size it shrinks by,
+  `0.0` to `0.5`. `0.05` to `0.1` reads well. Default: `0.0`.
+
+A thumbnail can't be turned, so a tilted tile is drawn from a live capture of it, as the
+[turned styles](#turned-styles) are, and only then: with both at `0`, moves never start one. It
+shows a few frames into the move, once the capture's first frame is in; a window that can't be
+captured moves flat. While it leans, its content is scaled to its moving size, as `stretch`
+draws it, and is drawn without its border, over the windows around it. Tiles taken by a grab,
+moving between monitors, opening or closing, and a scrolling layout's columns don't tilt.
+
+```yaml
+animations:
+  window_move:
+    easing: "spring(0.6, 300, 0.001)"
+  tilt:
+    lean_degrees: 12
+    resize_depth: 0.06
 ```
 
 ## Focus change

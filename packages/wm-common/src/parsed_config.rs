@@ -1838,6 +1838,9 @@ pub struct AnimationsConfig {
   /// Particle bursts as windows are resized or closed, and how every
   /// burst looks, the overview's too.
   pub particles: ParticlesConfig,
+  /// Moving and resizing tiles drawn in 3D: leaning toward where they go,
+  /// sinking back as they resize.
+  pub tilt: TiltConfig,
 }
 
 impl Default for AnimationsConfig {
@@ -1857,7 +1860,41 @@ impl Default for AnimationsConfig {
       window_minimize: WindowMinimizeConfig::default(),
       focus_change: FocusChangeAnimationConfig::default(),
       particles: ParticlesConfig::default(),
+      tilt: TiltConfig::default(),
     }
+  }
+}
+
+/// Moving and resizing tiles drawn in 3D, from a live capture of the
+/// window, which nothing else on a move uses. Off at the default zeros.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default, rename_all(serialize = "camelCase"))]
+pub struct TiltConfig {
+  /// Largest angle a moving tile leans toward where it goes, reached at
+  /// full speed, in degrees (0–45).
+  pub lean_degrees: f32,
+  /// How far a resizing tile sinks back at full speed, as the fraction of
+  /// its size it shrinks by (0–0.5).
+  pub resize_depth: f32,
+}
+
+impl TiltConfig {
+  /// The lean, clamped to its range.
+  #[must_use]
+  pub fn lean_degrees(&self) -> f32 {
+    self.lean_degrees.clamp(0.0, 45.0)
+  }
+
+  /// The depth, clamped to its range.
+  #[must_use]
+  pub fn resize_depth(&self) -> f32 {
+    self.resize_depth.clamp(0.0, 0.5)
+  }
+
+  /// Whether tiles are drawn in 3D at all.
+  #[must_use]
+  pub fn is_enabled(&self) -> bool {
+    self.lean_degrees() > 0.0 || self.resize_depth() > 0.0
   }
 }
 
@@ -2720,7 +2757,7 @@ mod tests {
     BorderGlowConfig, Color, EasingFunction, GapsConfig, GeneralConfig,
     GrabAndMoveConfig, GrabDraw, GrabModifier, HotCorner, LengthValue,
     OverviewConfig, OverviewEasing, OverviewLayout, OverviewTransition,
-    ParticlesConfig, ScrollingLayoutConfig, SpringParams,
+    ParticlesConfig, ScrollingLayoutConfig, SpringParams, TiltConfig,
     WindowEffectConfig, WindowEffectsConfig,
     WorkspaceSwitchAnimationConfig, WorkspaceSwitchStyle,
   };
@@ -2782,6 +2819,20 @@ mod tests {
 
     let slide = WorkspaceSwitchAnimationConfig::default();
     assert_eq!(slide.effective_duration_ms(), slide.duration_ms);
+  }
+
+  #[test]
+  fn tilt_is_off_by_default_and_clamped() {
+    assert!(!TiltConfig::default().is_enabled());
+
+    let tilt: TiltConfig = serde_json::from_value(serde_json::json!({
+      "lean_degrees": 90.0,
+      "resize_depth": -1.0,
+    }))
+    .expect("tilt should parse");
+    assert!(tilt.is_enabled());
+    assert!((tilt.lean_degrees() - 45.0).abs() < f32::EPSILON);
+    assert!(tilt.resize_depth().abs() < f32::EPSILON);
   }
 
   /// A cube turns over a cut: its surrogates land at once, and it starts

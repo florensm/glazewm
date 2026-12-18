@@ -107,6 +107,16 @@ animations:
     opacity_to: 0.0
     zoom_to: 0.85
 
+  # Moving and resizing tiles drawn in 3D, from a live capture of the
+  # window (only used with these on). Both grow with the tile's speed.
+  tilt:
+    # How far a moving tile leans toward where it goes, in degrees (0-45).
+    # 8 to 15 reads well.
+    lean_degrees: 0
+    # How far a resizing tile sinks back, as a fraction of its size
+    # (0.0-0.5). 0.05 to 0.1 reads well.
+    resize_depth: 0.0
+
   # Borders and backdrops blending between their focused and unfocused
   # styles as focus moves. Transparency still switches at once.
   focus_change:
