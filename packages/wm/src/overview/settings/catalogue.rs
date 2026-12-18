@@ -348,6 +348,59 @@ pub(super) static SETTINGS: &[Setting<OverviewConfig>] = &[
     "Height of a workspace's name under its card.",
   ),
   setting(
+    "windows.gap",
+    Group::Cards,
+    number(0.0, 24.0, 2.0, Unit::Pixels),
+    field!(windows.gap),
+    never,
+    "Space each window on a card gives up all round, so windows that touch \
+     on the desktop stand apart.",
+  ),
+  setting(
+    "windows.corner_radius",
+    Group::Cards,
+    Kind::Choice {
+      options: &["null", "0", "4", "8", "12", "16", "24"],
+      unset: "as Windows",
+    },
+    field!(windows.corner_radius),
+    never,
+    "Radius of the windows' corners on a card; unset as Windows rounds \
+     them.",
+  ),
+  setting(
+    "windows.icons",
+    Group::Cards,
+    choice(&["false", "true"]),
+    field!(windows.icons),
+    never,
+    "Whether each window on a card shows its app's icon.",
+  ),
+  setting(
+    "windows.titles",
+    Group::Cards,
+    choice(&["false", "true"]),
+    field!(windows.titles),
+    never,
+    "Whether each window on a card shows its title.",
+  ),
+  setting(
+    "windows.badge_size",
+    Group::Cards,
+    number(16.0, 64.0, 2.0, Unit::Pixels),
+    field!(windows.badge_size),
+    no_badge,
+    "Height of a window's icon and title badge.",
+  ),
+  setting(
+    "windows.badge_position",
+    Group::Cards,
+    choice(&["\"bottom\"", "\"middle\"", "\"top\""]),
+    field!(windows.badge_position),
+    no_badge,
+    "Where on its window the badge goes.",
+  ),
+  setting(
     "card_scale",
     Group::Cards,
     number(0.5, 2.0, 0.05, Unit::None),
@@ -654,6 +707,11 @@ fn unstaggered_open(overview: &OverviewConfig) -> Option<&'static str> {
     (overview.open.stagger_ms == 0)
       .then_some("Only with open.stagger_ms above 0.")
   })
+}
+
+fn no_badge(overview: &OverviewConfig) -> Option<&'static str> {
+  (!overview.windows.has_badge())
+    .then_some("Only with windows.icons or windows.titles.")
 }
 
 fn unstaggered_close(overview: &OverviewConfig) -> Option<&'static str> {

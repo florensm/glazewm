@@ -215,3 +215,14 @@ fn the_timing_examples_give_each_stage_its_own() {
   };
   assert!(spring.can_overshoot());
 }
+
+#[test]
+fn the_windows_example_gives_them_a_badge() {
+  use crate::overview::style::OverviewBadgePosition;
+
+  let windows = under("### Windows\n").windows;
+  assert!((windows.clamped_gap() - 6.0).abs() < f32::EPSILON);
+  assert_eq!(windows.clamped_corner_radius(), Some(10.0));
+  assert!(windows.icons && windows.titles);
+  assert_eq!(windows.badge_position, OverviewBadgePosition::Middle);
+}

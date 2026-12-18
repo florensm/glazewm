@@ -80,12 +80,12 @@ pub use overview::{
     OverviewSettings, OverviewSettingsAction, OverviewSettingsNote,
   },
   style::{
-    OverviewCardStates, OverviewCards, OverviewCardsClose,
-    OverviewCardsMoves, OverviewCardsOpen, OverviewEasing,
-    OverviewEasingPreset, OverviewLayout, OverviewLayoutRule,
-    OverviewPose, OverviewSearch, OverviewSearchField,
-    OverviewSearchMisses, OverviewSearchPosition, OverviewStaggerOrder,
-    OverviewTransition,
+    OverviewBadgePosition, OverviewCardStates, OverviewCardWindows,
+    OverviewCards, OverviewCardsClose, OverviewCardsMoves,
+    OverviewCardsOpen, OverviewEasing, OverviewEasingPreset,
+    OverviewLayout, OverviewLayoutRule, OverviewPose, OverviewSearch,
+    OverviewSearchField, OverviewSearchMisses, OverviewSearchPosition,
+    OverviewStaggerOrder, OverviewTransition,
   },
   NativeOverview,
 };

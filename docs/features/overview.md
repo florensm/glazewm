@@ -36,6 +36,15 @@ name, displayed, empty, a search's hit or miss, hovered, selected, applied in th
 to a hovered or selected card's place without them (`Screen::settled_pose`), so a state that
 moves the card under the cursor away doesn't make it flicker.
 
+## Windows on cards
+
+`overview.windows` gives windows on cards a gap all round, their own corners, and a badge with
+their app's icon and title. Each window's scale and corners are expressions of its card's
+`Real`, the same property the zoom grows a card into the desktop by, so the look fades out as
+the card becomes the desktop and the zoom still ends on it exactly. Badges are drawn once per
+window into a composition surface every copy of it shows; icons come from the tab bars' icon
+cache (`window_icons`), which tells the screen's window as a slow app's icon arrives.
+
 ## Transitions
 
 `transition` sets how the overview comes in and goes. `zoom` takes the desktop into its card

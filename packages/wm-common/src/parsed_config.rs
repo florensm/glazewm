@@ -5,10 +5,10 @@ pub use wm_platform::SpringParams;
 use wm_platform::{
   BackdropOverlayParams, BorderGlow, BorderOverlayParams, Color,
   CornerStyle, GrabModifier, Key, Keybinding, LengthUnit, LengthValue,
-  OpacityValue, OverviewCardStates, OverviewCards, OverviewCardsClose,
-  OverviewCardsMoves, OverviewCardsOpen, OverviewEasing, OverviewLayout,
-  OverviewLayoutRule, OverviewSearch, OverviewTransition, ParticleEffects,
-  ParticleLook, RectDelta,
+  OpacityValue, OverviewCardStates, OverviewCardWindows, OverviewCards,
+  OverviewCardsClose, OverviewCardsMoves, OverviewCardsOpen,
+  OverviewEasing, OverviewLayout, OverviewLayoutRule, OverviewSearch,
+  OverviewTransition, ParticleEffects, ParticleLook, RectDelta,
 };
 
 use crate::{app_command::InvokeCommand, Layout};
@@ -704,6 +704,9 @@ pub struct OverviewConfig {
   /// How cards move within the open overview, as states change.
   pub moves: OverviewCardsMoves,
 
+  /// How windows look on a card: gaps, corners, icons and titles.
+  pub windows: OverviewCardWindows,
+
   /// How the search looks and matches.
   pub search: OverviewSearch,
 
@@ -734,6 +737,7 @@ impl Default for OverviewConfig {
       open: cards.open,
       close: cards.close,
       moves: cards.moves,
+      windows: cards.windows,
       search: OverviewSearch::default(),
       hot_corner: OverviewHotCornerConfig::default(),
       look: OverviewLookConfig::default(),
@@ -762,6 +766,7 @@ impl OverviewConfig {
       open: self.open.clone(),
       close: self.close.clone(),
       moves: self.moves,
+      windows: self.windows,
     }
   }
 }

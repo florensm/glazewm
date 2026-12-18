@@ -40,6 +40,15 @@ overview:
   # How far the card under the cursor leans toward it, in degrees.
   lean: 6
 
+  # How windows look on a card: space around each, their corners, and a
+  # badge with their app's icon and title ('top', 'middle' or 'bottom').
+  # windows:
+  #   gap: 6
+  #   corner_radius: 10
+  #   icons: true
+  #   titles: true
+  #   badge_position: "bottom"
+
   # How it comes in and goes: 'zoom', 'fade', 'rise' or 'none'.
   transition: "zoom"
   # 'smooth', 'snappy', 'gentle', 'linear', a curve's [x1, y1, x2, y2], or

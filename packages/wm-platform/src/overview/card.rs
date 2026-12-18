@@ -28,7 +28,7 @@ use super::{
   motion::{size, CardHandles, CardProps, Track},
   style::OverviewSearch,
   text::TextPicture,
-  window_visual::WindowVisual,
+  window_visual::{WindowLook, WindowVisual},
 };
 use crate::{
   platform_impl::composition::with_composition_thread, text::Fonts, Color,
@@ -56,6 +56,9 @@ pub(super) struct CardLook {
   pub label_size: f32,
 
   pub text: Color,
+
+  /// How its windows look on it.
+  pub windows: WindowLook,
 }
 
 impl CardLook {
@@ -173,7 +176,13 @@ impl Card {
     for face in &self.faces {
       face.size(look.room.card)?;
     }
-    self.show_windows(workspace, feeds, thumbnail_on)?;
+    self.show_windows(
+      workspace,
+      &look.windows,
+      feeds,
+      fonts,
+      thumbnail_on,
+    )?;
     self.show_plus(workspace.is_new, look, fonts)?;
 
     let (label_width, label_height) = self.label_text.draw(
@@ -299,7 +308,9 @@ impl Card {
   fn show_windows(
     &mut self,
     workspace: &OverviewWorkspace,
+    look: &WindowLook,
     feeds: &mut Feeds,
+    fonts: &mut Fonts,
     thumbnail_on: Option<HWND>,
   ) -> crate::Result<()> {
     let mut kept = std::mem::take(&mut self.windows)
@@ -326,7 +337,13 @@ impl Card {
         let Some(feed) = feeds.get(window.hwnd) else {
           continue;
         };
-        WindowVisual::create(window.hwnd, feed, &contents, thumbnail_on)?
+        WindowVisual::create(
+          window.hwnd,
+          feed,
+          &self.props,
+          &contents,
+          thumbnail_on,
+        )?
       };
       visual.place(
         &self.fit.local(&window.rect),
@@ -334,6 +351,7 @@ impl Card {
       )?;
       visual.set_borders(window.border, window.selected_border)?;
       visual.set_corner_radius(window.corner_radius)?;
+      visual.set_look(look, self.fit.scale, &window.title, fonts)?;
       visual.attach()?;
       self.windows.push(visual);
     }
@@ -393,6 +411,15 @@ impl Card {
       ),
       window.feed().clone(),
     ))
+  }
+
+  /// Draws window `hwnd`'s badge again, for its icon that just arrived.
+  pub fn redraw_badge(&mut self, hwnd: isize, fonts: &mut Fonts) {
+    self
+      .windows
+      .iter_mut()
+      .filter(|window| window.hwnd() == hwnd)
+      .for_each(|window| window.redraw_badge(fonts));
   }
 
   /// Shows window `hwnd` faint while dragged off it, or whole again.

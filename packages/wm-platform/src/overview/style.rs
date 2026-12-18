@@ -550,6 +550,84 @@ pub struct OverviewCardsMoves {
   pub easing: Option<OverviewEasing>,
 }
 
+/// How windows look on a card, besides as on the desktop. Each change
+/// fades out as a card grows into the desktop, so the zoom still ends on
+/// the desktop as it is. Lengths are logical pixels on the card.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(default, rename_all(serialize = "camelCase"))]
+pub struct OverviewCardWindows {
+  /// Space each window gives up all round, shrinking about its middle,
+  /// from 0 to 24: twice this between windows that touch.
+  pub gap: f32,
+
+  /// Radius of their corners, from 0 to 48; `None` as Windows rounds
+  /// them.
+  pub corner_radius: Option<f32>,
+
+  /// Whether each window shows its app's icon.
+  pub icons: bool,
+
+  /// Whether each window shows its title.
+  pub titles: bool,
+
+  /// Height of the icon and title's badge, from 16 to 64.
+  pub badge_size: f32,
+
+  /// Where on its window the badge goes.
+  pub badge_position: OverviewBadgePosition,
+}
+
+impl Default for OverviewCardWindows {
+  fn default() -> Self {
+    Self {
+      gap: 0.0,
+      corner_radius: None,
+      icons: false,
+      titles: false,
+      badge_size: 28.0,
+      badge_position: OverviewBadgePosition::default(),
+    }
+  }
+}
+
+impl OverviewCardWindows {
+  #[must_use]
+  pub fn clamped_gap(&self) -> f32 {
+    clamped(self.gap, (0.0, 24.0), 0.0)
+  }
+
+  #[must_use]
+  pub fn clamped_corner_radius(&self) -> Option<f32> {
+    self
+      .corner_radius
+      .filter(|radius| radius.is_finite())
+      .map(|radius| radius.clamp(0.0, 48.0))
+  }
+
+  #[must_use]
+  pub fn clamped_badge_size(&self) -> f32 {
+    clamped(self.badge_size, (16.0, 64.0), 28.0)
+  }
+
+  /// Whether windows show a badge at all.
+  #[must_use]
+  pub fn has_badge(&self) -> bool {
+    self.icons || self.titles
+  }
+}
+
+/// Where on its window a window's badge goes, centered across it.
+#[derive(
+  Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum OverviewBadgePosition {
+  Top,
+  Middle,
+  #[default]
+  Bottom,
+}
+
 /// The longest cards' starts spread over, so many cards still come in
 /// quickly.
 const STAGGER_SPREAD_MS: u32 = 1000;
@@ -767,6 +845,9 @@ pub struct OverviewCards {
 
   /// Whether each card has its workspace's name under it.
   pub show_labels: bool,
+
+  /// How windows look on a card.
+  pub windows: OverviewCardWindows,
 }
 
 impl Default for OverviewCards {
@@ -788,6 +869,7 @@ impl Default for OverviewCards {
       lean: 6.0,
       selection_dim: 0.28,
       show_labels: true,
+      windows: OverviewCardWindows::default(),
     }
   }
 }
@@ -901,10 +983,10 @@ fn clamped(value: f32, (min, max): (f32, f32), fallback: f32) -> f32 {
 #[cfg(test)]
 mod tests {
   use super::{
-    OverviewCards, OverviewCardsClose, OverviewCardsMoves,
-    OverviewCardsOpen, OverviewCurve, OverviewEasing,
-    OverviewEasingPreset, OverviewLayout, OverviewLayoutRule,
-    OverviewTransition,
+    OverviewBadgePosition, OverviewCardWindows, OverviewCards,
+    OverviewCardsClose, OverviewCardsMoves, OverviewCardsOpen,
+    OverviewCurve, OverviewEasing, OverviewEasingPreset, OverviewLayout,
+    OverviewLayoutRule, OverviewTransition,
   };
   use crate::SpringParams;
 
@@ -1049,5 +1131,28 @@ mod tests {
       read("snappy").ok(),
       Some(OverviewEasing::Preset(OverviewEasingPreset::Snappy))
     );
+  }
+
+  #[test]
+  fn window_looks_are_kept_within_their_ranges() {
+    let windows = OverviewCardWindows {
+      gap: 90.0,
+      corner_radius: Some(f32::NAN),
+      badge_size: 2.0,
+      ..OverviewCardWindows::default()
+    };
+    assert!((windows.clamped_gap() - 24.0).abs() < f32::EPSILON);
+    assert_eq!(windows.clamped_corner_radius(), None);
+    assert!((windows.clamped_badge_size() - 16.0).abs() < f32::EPSILON);
+    assert!(!windows.has_badge());
+    let read = serde_yaml::from_str::<OverviewCardWindows>(
+      "{ corner_radius: 60, titles: true, badge_position: top }",
+    );
+    let Ok(read) = read else {
+      panic!("window looks should read");
+    };
+    assert_eq!(read.clamped_corner_radius(), Some(48.0));
+    assert!(read.has_badge());
+    assert_eq!(read.badge_position, OverviewBadgePosition::Top);
   }
 }

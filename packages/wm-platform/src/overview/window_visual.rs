@@ -17,12 +17,14 @@ use windows::{
 };
 
 use super::{
+  badge::{badge_place, Badge, BadgeLook},
   captures::Feed,
-  motion::{size, Spring, SpringFeel},
+  motion::{size, CardProps, Spring, SpringFeel},
 };
 use crate::{
   dwm_thumbnail::{clip_rects, Look, Thumbnail},
   platform_impl::composition::{to_ui_color, with_composition_thread},
+  text::Fonts,
   window_class, Color, OverviewBorder, Rect,
 };
 
@@ -42,6 +44,36 @@ const MISS_SPRING: SpringFeel = SpringFeel {
   damping: 1.0,
   period: std::time::Duration::from_millis(30),
 };
+
+/// A window's scale: `Shrink` on its card, whole on the desktop.
+const ON_CARD_SCALE: &str = "Vector3(\
+  s.Shrink.X + (1 - s.Shrink.X) * p.Real, \
+  s.Shrink.Y + (1 - s.Shrink.Y) * p.Real, 1)";
+
+/// A window's corners: `CardRadius` on its card, `Radius` on the desktop.
+const ON_CARD_CORNER: &str =
+  "Vector2(1, 1) * (s.Radius + (s.CardRadius - s.Radius) * (1 - p.Real))";
+
+/// Its border's corners, the same way.
+const ON_CARD_BORDER_CORNER: &str = "Vector2(1, 1) * \
+  (s.BorderRadius + (s.CardBorderRadius - s.BorderRadius) * (1 - p.Real))";
+
+/// Its badge's opacity: as the window fades, and gone on the desktop.
+const BADGE_OPACITY: &str =
+  "s.Alpha * s.Lift * (1 - s.Miss * s.MissFade) * (1 - p.Real)";
+
+/// How windows look on a screen's cards besides as on the desktop, as
+/// `OverviewCardWindows` has it. Lengths are screen pixels on the card.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct WindowLook {
+  /// Space a window gives up all round.
+  pub gap: f32,
+
+  /// Radius of its corners; `None` as Windows rounds them.
+  pub corner_radius: Option<f32>,
+
+  pub badge: Option<BadgeLook>,
+}
 
 /// A window's visual on a card: a sprite and its border on each of its
 /// faces' content, all reading one set of properties.
@@ -67,6 +99,19 @@ pub(super) struct WindowVisual {
 
   /// Kept running while shown.
   feed: Rc<Feed>,
+
+  /// The card it is on, whose `Real` its look on the card fades with.
+  card: CardProps,
+
+  /// How it looks on its card, and the card's scale, from the content's
+  /// pixels to its own.
+  look: WindowLook,
+  fit_scale: f32,
+
+  title: String,
+
+  /// Its icon and title, made once it first shows them.
+  badge: Option<Badge>,
 
   /// Where it is, in its card's content's pixels, and how opaque.
   rect: Rect,
@@ -94,16 +139,29 @@ struct WindowCopy {
   border: ShapeVisual,
   shape: CompositionSpriteShape,
   geometry: CompositionRoundedRectangleGeometry,
+  badge: SpriteVisual,
   parent: ContainerVisual,
 }
 
+/// What every copy of a window draws with, shared between them.
+struct Brushes {
+  window: CompositionSurfaceBrush,
+  /// The capture's `Ready`.
+  ready: CompositionPropertySet,
+  /// The window's own properties.
+  props: CompositionPropertySet,
+  border: CompositionColorBrush,
+  card: CardProps,
+}
+
 impl WindowVisual {
-  /// A visual of `feed`, window `hwnd`'s capture, for each of `parents`,
-  /// not yet added to them. Until the capture's first frame, a DWM
-  /// thumbnail on `thumbnail_on`, if given, shows the window instead.
+  /// A visual of `feed`, window `hwnd`'s capture, for each of `parents`
+  /// on `card`, not yet added to them. Until the capture's first frame, a
+  /// DWM thumbnail on `thumbnail_on`, if given, shows the window instead.
   pub fn create(
     hwnd: isize,
     feed: Rc<Feed>,
+    card: &CardProps,
     parents: &[ContainerVisual],
     thumbnail_on: Option<HWND>,
   ) -> crate::Result<Self> {
@@ -115,6 +173,12 @@ impl WindowVisual {
         props.InsertScalar(h!("Stand"), 0.0)?;
         props.InsertScalar(h!("MissFade"), 0.0)?;
         props.InsertScalar(h!("MissVeil"), 0.0)?;
+        props.InsertVector2(h!("Shrink"), Vector2 { X: 1.0, Y: 1.0 })?;
+        for radius in
+          ["Radius", "CardRadius", "BorderRadius", "CardBorderRadius"]
+        {
+          props.InsertScalar(&HSTRING::from(radius), 0.0)?;
+        }
         let miss =
           Spring::bind(&compositor, &props, "Miss", MISS_SPRING, 0.01)?;
         Ok((props, miss, compositor.CreateColorBrush()?))
@@ -135,6 +199,11 @@ impl WindowVisual {
       is_selected: false,
       is_standing_in: false,
       feed,
+      card: card.clone(),
+      look: WindowLook::default(),
+      fit_scale: 1.0,
+      title: String::new(),
+      badge: None,
       rect: Rect::from_xy(0, 0, 0, 0),
       alpha: 1.0,
       corner_radius: 0.0,
@@ -153,25 +222,58 @@ impl WindowVisual {
     parents: &[ContainerVisual],
   ) -> crate::Result<()> {
     self.detach();
-    let (brush, ready, props, border_brush) = (
-      self.feed.brush().clone(),
-      self.feed.ready().clone(),
-      self.props.clone(),
-      self.border_brush.clone(),
-    );
+    let brushes = Brushes {
+      window: self.feed.brush().clone(),
+      ready: self.feed.ready().clone(),
+      props: self.props.clone(),
+      border: self.border_brush.clone(),
+      card: self.card.clone(),
+    };
     let parents = parents.to_vec();
     self.copies = with_composition_thread(move |compositor, _| {
       parents
         .into_iter()
-        .map(|parent| {
-          copy(&compositor, &brush, &ready, &props, &border_brush, parent)
-        })
+        .map(|parent| copy(&compositor, &brushes, parent))
         .collect::<windows::core::Result<Vec<_>>>()
     })?;
+    if let Some(badge) = &self.badge {
+      for copy in &self.copies {
+        copy.badge.SetBrush(badge.painting().brush())?;
+      }
+    }
     let rect = self.rect.clone();
     self.place(&rect, self.alpha)?;
-    self.round_corners()?;
-    self.draw_border()
+    self.redraw()
+  }
+
+  /// Looks on its card as `look` has it, the card `fit_scale` of the
+  /// content's size, with `title` in its badge.
+  pub fn set_look(
+    &mut self,
+    look: &WindowLook,
+    fit_scale: f32,
+    title: &str,
+    fonts: &mut Fonts,
+  ) -> crate::Result<()> {
+    let is_same = *look == self.look
+      && (fit_scale - self.fit_scale).abs() < f32::EPSILON
+      && title == self.title;
+    if !is_same {
+      self.look = look.clone();
+      self.fit_scale = fit_scale.max(0.01);
+      title.clone_into(&mut self.title);
+      self.redraw()?;
+    }
+    // Its badge also fits its size, which may have changed; redrawn only
+    // if it shows otherwise.
+    self.show_badge(fonts)
+  }
+
+  /// Draws its badge again, for its icon that just arrived.
+  pub fn redraw_badge(&mut self, fonts: &mut Fonts) {
+    if let Some(badge) = &mut self.badge {
+      badge.redraw(fonts);
+    }
   }
 
   /// Rounds its corners by `radius`, as Windows rounds the window's.
@@ -181,7 +283,7 @@ impl WindowVisual {
       return Ok(());
     }
     self.corner_radius = radius;
-    self.round_corners()
+    self.redraw()
   }
 
   /// Takes `border` as its border while not selected, and
@@ -196,7 +298,7 @@ impl WindowVisual {
       return Ok(());
     }
     self.borders = borders;
-    self.draw_border()
+    self.redraw()
   }
 
   /// Draws its border as the WM does for a focused window if
@@ -206,7 +308,7 @@ impl WindowVisual {
       return Ok(());
     }
     self.is_selected = is_selected;
-    self.draw_border()
+    self.redraw()
   }
 
   pub fn hwnd(&self) -> isize {
@@ -266,23 +368,121 @@ impl WindowVisual {
     }
     self.props.InsertScalar(h!("Alpha"), self.alpha)?;
     if is_moved {
-      self.round_corners()?;
-      self.draw_border()?;
+      self.redraw()?;
+      self.place_badge()?;
     }
     Ok(())
   }
 
-  /// Fits every copy's rounded clip to it.
-  #[allow(clippy::cast_precision_loss)]
-  fn round_corners(&self) -> crate::Result<()> {
+  /// Fits its clip, border and look on the card to where it is now.
+  fn redraw(&self) -> crate::Result<()> {
+    let border = self.borders[usize::from(self.is_selected)];
+    let shape = Shape::new(
+      &self.rect,
+      self.corner_radius,
+      border.as_ref(),
+      &self.look,
+      self.fit_scale,
+    );
+    self.props.InsertVector2(
+      h!("Shrink"),
+      Vector2 {
+        X: shape.shrink.0,
+        Y: shape.shrink.1,
+      },
+    )?;
+    for (name, value) in [
+      ("Radius", shape.radius),
+      ("CardRadius", shape.card_radius),
+      ("BorderRadius", shape.border_radius),
+      ("CardBorderRadius", shape.card_border_radius),
+    ] {
+      self.props.InsertScalar(&HSTRING::from(name), value)?;
+    }
+
+    #[allow(clippy::cast_precision_loss)]
     let (width, height) =
       (self.rect.width() as f32, self.rect.height() as f32);
-    let radius = self.corner_radius.min(width.min(height) / 2.0).max(0.0);
     for copy in &self.copies {
       copy.corners.SetSize(size(width, height))?;
-      copy.corners.SetCornerRadius(size(radius, radius))?;
+      copy.sprite.SetCenterPoint(Vector3 {
+        X: width / 2.0,
+        Y: height / 2.0,
+        Z: 0.0,
+      })?;
+    }
+    self.draw_border()
+  }
+
+  /// Draws its badge as its look has it, or hides it.
+  #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+  fn show_badge(&mut self, fonts: &mut Fonts) -> crate::Result<()> {
+    let Some(look) = self.look.badge.clone() else {
+      return self.hide_badge();
+    };
+    if self.badge.is_none() {
+      let badge = Badge::new()?;
+      for copy in &self.copies {
+        copy.badge.SetBrush(badge.painting().brush())?;
+      }
+      self.badge = Some(badge);
+    }
+
+    // Its window's width on the card, less a margin each side.
+    let width = (self.rect.width() as f32 - 2.0 * self.inset())
+      * self.fit_scale
+      - 2.0 * badge_margin(&look);
+    let drawn = self.badge.as_mut().and_then(|badge| {
+      badge.draw(fonts, self.hwnd, &self.title, &look, width as i32)
+    });
+    if drawn.is_none() {
+      return self.hide_badge();
+    }
+    self.place_badge()
+  }
+
+  /// Puts its badge where its look has it on the window.
+  #[allow(clippy::cast_precision_loss)]
+  fn place_badge(&self) -> crate::Result<()> {
+    let (Some(look), Some(badge)) = (&self.look.badge, &self.badge) else {
+      return Ok(());
+    };
+    let (width, height) = badge.painting().size();
+    let per = 1.0 / self.fit_scale;
+    let badge_size = (width as f32 * per, height as f32 * per);
+    let inset = self.inset();
+    let window = (
+      self.rect.width() as f32 - 2.0 * inset,
+      self.rect.height() as f32 - 2.0 * inset,
+    );
+    let (x, y) = badge_place(
+      look.position,
+      window,
+      badge_size,
+      badge_margin(look) * per,
+    );
+    for copy in &self.copies {
+      copy.badge.SetOffset(Vector3 {
+        X: self.rect.x() as f32 + inset + x,
+        Y: self.rect.y() as f32 + inset + y,
+        Z: 0.0,
+      })?;
+      copy.badge.SetSize(size(badge_size.0, badge_size.1))?;
+      copy.badge.SetIsVisible(true)?;
     }
     Ok(())
+  }
+
+  fn hide_badge(&self) -> crate::Result<()> {
+    for copy in &self.copies {
+      copy.badge.SetIsVisible(false)?;
+    }
+    Ok(())
+  }
+
+  /// How far its look's gap brings its edges in, in the content's pixels.
+  fn inset(&self) -> f32 {
+    self.look.gap / self.fit_scale
   }
 
   /// Draws every copy's border as its look has it now, or hides it.
@@ -313,9 +513,12 @@ impl WindowVisual {
       copy
         .geometry
         .SetSize(size(place.stroke.0, place.stroke.1))?;
-      copy
-        .geometry
-        .SetCornerRadius(size(place.radius, place.radius))?;
+      // Shrinks about its window's middle, as the window does.
+      copy.border.SetCenterPoint(Vector3 {
+        X: place.size.0 / 2.0,
+        Y: place.size.1 / 2.0,
+        Z: 0.0,
+      })?;
       copy.border.SetIsVisible(true)?;
     }
     Ok(())
@@ -404,6 +607,7 @@ impl WindowVisual {
       let children = copy.parent.Children()?;
       children.InsertAtTop(&copy.sprite)?;
       children.InsertAtTop(&copy.border)?;
+      children.InsertAtTop(&copy.badge)?;
     }
     Ok(())
   }
@@ -414,6 +618,7 @@ impl WindowVisual {
       if let Ok(children) = copy.parent.Children() {
         let _ = children.Remove(&copy.sprite);
         let _ = children.Remove(&copy.border);
+        let _ = children.Remove(&copy.badge);
       }
     }
   }
@@ -425,19 +630,24 @@ impl Drop for WindowVisual {
   }
 }
 
-/// A copy on `parent`, not yet added to it: a sprite of `brush` and its
-/// border, stroked with `border_brush`, hidden. The sprite fades in by
-/// `ready` and by `props`' `Alpha`, `Lift` and `Miss`, a grey veil over it
-/// as `Miss` rises; the border fades with it, or with `Stand` while a
-/// thumbnail shows the window. Must run on the composition thread.
+/// A copy on `parent`, not yet added to it: a sprite of the window's
+/// capture, its border and its badge, hidden. The sprite fades in by the
+/// capture's `Ready` and by the window's `Alpha`, `Lift` and `Miss`, a
+/// grey veil over it as `Miss` rises; the border fades with it, or with
+/// `Stand` while a thumbnail shows the window. Each takes its look on the
+/// card as the card's `Real` falls. Must run on the composition thread.
 fn copy(
   compositor: &Compositor,
-  brush: &CompositionSurfaceBrush,
-  ready: &CompositionPropertySet,
-  props: &CompositionPropertySet,
-  border_brush: &CompositionColorBrush,
+  brushes: &Brushes,
   parent: ContainerVisual,
 ) -> windows::core::Result<WindowCopy> {
+  let Brushes {
+    window: brush,
+    ready,
+    props,
+    border: border_brush,
+    card,
+  } = brushes;
   let fade = |visual: &windows::UI::Composition::Visual, shown: &str| {
     let animation = compositor.CreateExpressionAnimationWithExpression(
       &HSTRING::from(format!(
@@ -475,14 +685,101 @@ fn copy(
   border.SetIsVisible(false)?;
   fade(&border.cast()?, "Max(f.Ready, s.Stand)")?;
 
+  let on_card = |target: &windows::UI::Composition::CompositionObject,
+                 property: &str,
+                 expression: &str| {
+    card.bind_window(compositor, target, property, expression, props)
+  };
+  on_card(&sprite.cast()?, "Scale", ON_CARD_SCALE)?;
+  on_card(&border.cast()?, "Scale", ON_CARD_SCALE)?;
+  on_card(&corners.cast()?, "CornerRadius", ON_CARD_CORNER)?;
+  on_card(&geometry.cast()?, "CornerRadius", ON_CARD_BORDER_CORNER)?;
+
+  let badge = compositor.CreateSpriteVisual()?;
+  badge.SetIsVisible(false)?;
+  on_card(&badge.cast()?, "Opacity", BADGE_OPACITY)?;
+
   Ok(WindowCopy {
     sprite,
     corners,
     border,
     shape,
     geometry,
+    badge,
     parent,
   })
+}
+
+/// Space between a badge and its window's edge, in screen pixels.
+fn badge_margin(look: &BadgeLook) -> f32 {
+  look.size * 0.3
+}
+
+/// A window's shape on its card and on the desktop, in its card's
+/// content's pixels.
+#[derive(Debug, PartialEq)]
+struct Shape {
+  /// Its scale on the card, giving up its look's gap all round.
+  shrink: (f32, f32),
+
+  /// Its corners' radius on the desktop, and on the card before
+  /// `shrink`, so it shows as its look has it.
+  radius: f32,
+  card_radius: f32,
+
+  /// Its border's corners', the same way.
+  border_radius: f32,
+  card_border_radius: f32,
+}
+
+impl Shape {
+  #[allow(clippy::cast_precision_loss)]
+  fn new(
+    rect: &Rect,
+    corner_radius: f32,
+    border: Option<&OverviewBorder>,
+    look: &WindowLook,
+    fit_scale: f32,
+  ) -> Self {
+    let (width, height) = (rect.width() as f32, rect.height() as f32);
+    let per = 1.0 / fit_scale.max(0.01);
+    let inset = look.gap.max(0.0) * per;
+    let shrink = |side: f32| {
+      if side > 0.0 {
+        ((side - 2.0 * inset) / side).clamp(0.1, 1.0)
+      } else {
+        1.0
+      }
+    };
+    let shrink = (shrink(width), shrink(height));
+    let least = shrink.0.min(shrink.1);
+
+    let half = (width.min(height) / 2.0).max(0.0);
+    let radius = corner_radius.clamp(0.0, half);
+    let on_card = look
+      .corner_radius
+      .map_or(radius, |radius| (radius.max(0.0) * per).min(half * least));
+
+    let place =
+      border.map(|border| (border, BorderPlace::new(border, rect)));
+    let border_radius =
+      place.as_ref().map_or(0.0, |(_, place)| place.radius);
+    let card_border_radius = place.map_or(0.0, |(border, place)| {
+      if look.corner_radius.is_some() {
+        (on_card + border.width - place.inset).max(0.0)
+      } else {
+        border_radius
+      }
+    });
+
+    Self {
+      shrink,
+      radius,
+      card_radius: on_card / least,
+      border_radius,
+      card_border_radius: card_border_radius / least,
+    }
+  }
 }
 
 /// Where a window's border goes, in its card's content's pixels: a ring
@@ -549,7 +846,7 @@ fn visible_frame(hwnd: HWND) -> Option<RECT> {
 
 #[cfg(test)]
 mod tests {
-  use super::BorderPlace;
+  use super::{BorderPlace, Shape, WindowLook};
   use crate::{Color, OverviewBorder, Rect};
 
   fn border(
@@ -592,5 +889,49 @@ mod tests {
 
     assert!((place.thickness - 4.0).abs() < f32::EPSILON);
     assert_eq!(place.radius, 0.0);
+  }
+
+  #[test]
+  fn a_window_without_a_look_keeps_its_desktop_shape() {
+    let rect = Rect::from_xy(0, 0, 800, 600);
+    let shape = Shape::new(
+      &rect,
+      8.0,
+      Some(&border(2.0, 1.0, 10.0)),
+      &WindowLook::default(),
+      0.25,
+    );
+    assert_eq!(shape.shrink, (1.0, 1.0));
+    assert!((shape.card_radius - shape.radius).abs() < f32::EPSILON);
+    assert!((shape.card_border_radius - 8.5).abs() < f32::EPSILON);
+  }
+
+  /// At a quarter size, a gap of 10 on the card is 40 of the window's
+  /// own pixels each side, and a radius of 12 is 48, before the shrink.
+  #[test]
+  fn a_gap_and_a_radius_are_in_the_cards_pixels() {
+    let rect = Rect::from_xy(0, 0, 800, 400);
+    let look = WindowLook {
+      gap: 10.0,
+      corner_radius: Some(12.0),
+      badge: None,
+    };
+    let shape = Shape::new(&rect, 8.0, None, &look, 0.25);
+    assert!((shape.shrink.0 - 0.9).abs() < 1e-6);
+    assert!((shape.shrink.1 - 0.8).abs() < 1e-6);
+    // Shown as 48 once shrunk by the least of the two.
+    assert!((shape.card_radius * 0.8 - 48.0).abs() < 1e-4);
+    assert!((shape.radius - 8.0).abs() < f32::EPSILON);
+  }
+
+  #[test]
+  fn a_huge_gap_leaves_a_sliver_of_its_window() {
+    let rect = Rect::from_xy(0, 0, 100, 100);
+    let look = WindowLook {
+      gap: 100.0,
+      ..WindowLook::default()
+    };
+    let shape = Shape::new(&rect, 0.0, None, &look, 1.0);
+    assert_eq!(shape.shrink, (0.1, 0.1));
   }
 }

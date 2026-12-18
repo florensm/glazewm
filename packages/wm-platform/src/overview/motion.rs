@@ -383,6 +383,25 @@ impl CardProps {
     clip.StartAnimation(h!("CornerRadius"), &animation)
   }
 
+  /// Binds `target`'s `property` to `expression`, which reads the card's
+  /// properties as `p` and `window`'s, one of its windows', as `s`. Must
+  /// run on the composition thread.
+  pub fn bind_window(
+    &self,
+    compositor: &Compositor,
+    target: &CompositionObject,
+    property: &str,
+    expression: &str,
+    window: &CompositionPropertySet,
+  ) -> windows::core::Result<()> {
+    let animation = compositor.CreateExpressionAnimationWithExpression(
+      &HSTRING::from(expression),
+    )?;
+    animation.SetReferenceParameter(h!("p"), &self.props)?;
+    animation.SetReferenceParameter(h!("s"), window)?;
+    target.StartAnimation(&HSTRING::from(property), &animation)
+  }
+
   /// Maps a card's `content` onto it as `CONTENT_FIT` says. Must run on
   /// the composition thread.
   pub fn bind_content(

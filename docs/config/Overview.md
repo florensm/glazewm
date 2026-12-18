@@ -40,6 +40,13 @@ overview:
   show_labels: true
   label_size: 15
   lean: 6
+  windows:
+    gap: 0
+    corner_radius: null
+    icons: false
+    titles: false
+    badge_size: 28
+    badge_position: "bottom"
   transition: "zoom"
   easing: "smooth"
   duration_ms: 380
@@ -414,6 +421,33 @@ Space kept free along the screen's edges, `0` to `300`. Default: `64`.
 How far the card under the cursor leans toward it, in degrees, `0` (not at all) to `15`.
 Default: `6`.
 
+### Windows
+
+How windows look on a card, under `overview.windows`. Each fades away as a card grows into the
+desktop, so `transition: zoom` still ends on the desktop as it is.
+
+- `gap`: space each window gives up all round, shrinking about its middle, in logical pixels on
+  the card, `0` to `24`: twice this between windows that touch. Default: `0`.
+- `corner_radius`: radius of the windows' corners on the card, `0` to `48`; unset (default) as
+  Windows rounds them. Their borders follow.
+- `icons`: whether each window shows its app's icon. Default: `false`.
+- `titles`: whether each window shows its title, cut short to fit. Default: `false`.
+- `badge_size`: height of the icon and title's badge, `16` to `64`. Default: `28`.
+- `badge_position`: where on its window the badge goes, across its middle: `top`, `middle` or
+  `bottom` (default).
+
+The badge is drawn in the `surface` and `text` [colors](#colors).
+
+```yaml
+overview:
+  windows:
+    gap: 6
+    corner_radius: 10
+    icons: true
+    titles: true
+    badge_position: "middle"
+```
+
 ## Motion
 
 ### Transition
@@ -612,7 +646,7 @@ to Segoe UI where it isn't installed. Default: `"Segoe UI Variable Text"`.
 - `accent`: highlights of the settings panel and search. Default: the focused window's border
   color.
 - `card`: the settings panel. Default: `"#1c1c20e6"`.
-- `surface`: behind a window without a picture yet, and the search box. Default: `"#2a2a30ff"`.
+- `surface`: behind a window without a picture yet, the search box, and windows' badges. Default: `"#2a2a30ff"`.
 - `text`: Default: `"#f2f2f5ff"`.
 - `subtext`: secondary text, e.g. the search's hit count. Default: `"#b4b4bcff"`.
 

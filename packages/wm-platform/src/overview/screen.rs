@@ -27,6 +27,7 @@ use windows::{
 };
 
 use super::{
+  badge::BadgeLook,
   captures::{Feed, Feeds},
   card::{Card, CardLook},
   input,
@@ -36,9 +37,10 @@ use super::{
   search_box::{SearchBox, SearchLook},
   settings_panel::SettingsPanel,
   style::{
-    OverviewCards, OverviewPose, OverviewSearch, OverviewSearchPosition,
-    OverviewTransition,
+    OverviewCardWindows, OverviewCards, OverviewPose, OverviewSearch,
+    OverviewSearchPosition, OverviewTransition,
   },
+  window_visual::WindowLook,
 };
 use crate::{
   overview::settings::{SettingsFocus, SettingsPart},
@@ -232,7 +234,7 @@ impl Screen {
       .filter(|workspace| !workspace.is_new && !workspace.is_special)
       .count();
     self.arrangement = style.cards.for_screen(screen.number, workspaces);
-    let look = card_look(screen, style, &self.arrangement);
+    let look = card_look(screen, style, &self.arrangement, self.window.0);
     self.displayed = screen
       .workspaces
       .iter()
@@ -830,6 +832,14 @@ impl Screen {
       .collect()
   }
 
+  /// Draws window `hwnd`'s badge again on its cards, for its icon that
+  /// just arrived.
+  pub(super) fn redraw_badge(&mut self, hwnd: isize, fonts: &mut Fonts) {
+    for card in &mut self.cards {
+      card.redraw_badge(hwnd, fonts);
+    }
+  }
+
   /// Shows `search`, a query and how many windows it matches, where the
   /// style puts it, or hides it for `None`.
   pub(super) fn show_search(
@@ -1064,6 +1074,7 @@ fn card_look(
   screen: &OverviewScreen,
   style: &OverviewStyle,
   cards: &OverviewCards,
+  window: HWND,
 ) -> CardLook {
   let (bounds, work) = (&screen.bounds, &screen.rect);
   let scale_factor = screen.scale_factor.max(0.5);
@@ -1081,6 +1092,32 @@ fn card_look(
     radius: style.corner_radius * scale_factor,
     label_size: cards.clamped_label_size() * scale_factor,
     text: style.text,
+    windows: window_look(&cards.windows, style, scale_factor, window),
+  }
+}
+
+/// How windows look on cards of `scale_factor`, told on `window` as their
+/// icons arrive.
+fn window_look(
+  windows: &OverviewCardWindows,
+  style: &OverviewStyle,
+  scale_factor: f32,
+  window: HWND,
+) -> WindowLook {
+  WindowLook {
+    gap: windows.clamped_gap() * scale_factor,
+    corner_radius: windows
+      .clamped_corner_radius()
+      .map(|radius| radius * scale_factor),
+    badge: windows.has_badge().then(|| BadgeLook {
+      size: windows.clamped_badge_size() * scale_factor,
+      icons: windows.icons,
+      titles: windows.titles,
+      position: windows.badge_position,
+      fill: style.surface,
+      text: style.text,
+      notify: window.0,
+    }),
   }
 }
 

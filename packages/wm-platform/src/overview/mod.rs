@@ -6,6 +6,7 @@
 //! out what is picked (`OverviewAction`). Its thread only reacts to
 //! messages: input, and frames from the WM. Nothing is stepped per frame.
 
+mod badge;
 mod captures;
 mod card;
 mod drag;
@@ -827,6 +828,14 @@ impl Overview {
         }
         if self.frame.is_some() {
           self.settle();
+        }
+      }
+      badge::WM_WINDOW_ICON => {
+        let hwnd = wparam.0.cast_signed();
+        if let Some((_, fonts)) = &mut self.fonts {
+          for screen in &mut self.screens {
+            screen.redraw_badge(hwnd, fonts);
+          }
         }
       }
       WM_PLACE_THUMBNAILS => {
