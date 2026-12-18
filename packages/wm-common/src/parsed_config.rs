@@ -2230,6 +2230,11 @@ pub enum WorkspaceSwitchStyle {
   /// while fading in, and the outgoing one grows slightly past full
   /// size while fading out. Ignores the opacities.
   SoftZoom,
+  /// The workspaces turn as two faces of a cube, along `direction`, the
+  /// cube drawing back by `zoom_factor` of its side mid-turn. Drawn from
+  /// live captures of the windows, so it starts once they have their
+  /// first frames, a few compositions in. Ignores the opacities.
+  Cube,
 }
 
 impl WorkspaceSwitchStyle {
@@ -2238,6 +2243,12 @@ impl WorkspaceSwitchStyle {
   #[must_use]
   pub fn starts_on_screen(&self) -> bool {
     !matches!(self, Self::Slide)
+  }
+
+  /// Whether the switch beneath is a cut, covered by a motion of its own.
+  #[must_use]
+  pub fn is_covered_cut(&self) -> bool {
+    matches!(self, Self::Cut | Self::Cube)
   }
 }
 
@@ -2265,7 +2276,7 @@ pub struct WorkspaceSwitchAnimationConfig {
   pub duration_ms: u32,
   pub easing: EasingFunction,
   /// Motion type: `slide` (default), `fade`, `zoom`, `drift`,
-  /// `soft_zoom`, or `cut`.
+  /// `soft_zoom`, `cube`, or `cut`.
   pub style: WorkspaceSwitchStyle,
   /// Slide axis when `style` is `slide`: `horizontal` (default) or
   /// `vertical`.
@@ -2289,9 +2300,9 @@ pub struct WorkspaceSwitchAnimationConfig {
   /// it exits; the incoming grows from `1.0 - zoom_factor` to `1.0` as
   /// it enters. Scaling is from the monitor center so all windows move
   /// inward together, preserving the workspace-as-a-panel illusion. Only
-  /// used by the `slide` style. Valid range: `0.0` (no zoom)
-  /// to `1.0` (collapses to a point). Recommended range: `0.05`–`0.15`
-  /// for a subtle depth effect.
+  /// used by the `slide` style, and by `cube`, which draws back by it.
+  /// Valid range: `0.0` (no zoom) to `1.0` (collapses to a point).
+  /// Recommended range: `0.05`–`0.15` for a subtle depth effect.
   pub zoom_factor: f32,
 }
 
@@ -2311,13 +2322,14 @@ impl Default for WorkspaceSwitchAnimationConfig {
 }
 
 impl WorkspaceSwitchAnimationConfig {
-  /// How long the switch plays: not at all for a cut, which lands on its
-  /// first frame.
+  /// How long the switch's surrogates play: not at all for a cut, which
+  /// lands on its first frame, nor for a cube, which turns over a cut.
   #[must_use]
   pub fn effective_duration_ms(&self) -> u32 {
-    match self.style {
-      WorkspaceSwitchStyle::Cut => 0,
-      _ => self.easing.duration_ms(self.duration_ms),
+    if self.style.is_covered_cut() {
+      0
+    } else {
+      self.easing.duration_ms(self.duration_ms)
     }
   }
 
@@ -2770,6 +2782,24 @@ mod tests {
 
     let slide = WorkspaceSwitchAnimationConfig::default();
     assert_eq!(slide.effective_duration_ms(), slide.duration_ms);
+  }
+
+  /// A cube turns over a cut: its surrogates land at once, and it starts
+  /// on screen.
+  #[test]
+  fn a_cube_turns_over_a_cut() {
+    let config: WorkspaceSwitchAnimationConfig =
+      serde_json::from_value(serde_json::json!({
+        "style": "cube",
+        "duration_ms": 400,
+      }))
+      .expect("style should parse");
+
+    assert_eq!(config.style, WorkspaceSwitchStyle::Cube);
+    assert_eq!(config.effective_duration_ms(), 0);
+    assert!(config.style.is_covered_cut());
+    assert!(config.style.starts_on_screen());
+    assert!(!WorkspaceSwitchStyle::Fade.is_covered_cut());
   }
 
   /// `drift` and `soft_zoom` always fade both workspaces fully, whatever

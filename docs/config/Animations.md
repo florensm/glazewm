@@ -240,13 +240,30 @@ Going from one workspace to another.
   - `zoom`: outgoing windows shrink into their centers, incoming ones grow out of theirs.
   - `drift`: a short slide while fading. Ignores the opacities. Suits about `150` ms.
   - `soft_zoom`: a slight scale while fading. Ignores the opacities. Suits about `150` ms.
+  - `cube`: the workspaces turn as two faces of a cube, the new one coming in from the side of
+    the workspace you go to. Drawn from live captures of the windows, which only this style
+    uses; it waits for their first frames, a few compositions, before turning (at most 150 ms).
+    Windows don't redraw while it turns. Ignores the opacities. Suits `400` to `600` ms.
   - `cut`: swaps them in one frame. Ignores duration, easing and opacities.
-- `direction`: for `slide`, `horizontal` (default) or `vertical`. The special workspace always
-  slides vertically.
+- `direction`: for `slide` and `cube`, `horizontal` (default) or `vertical`. The special
+  workspace always slides vertically.
 - `opacity_outgoing`: opacity the old workspace ends at, `0.0` to `1.0`. Default: `1.0`.
 - `opacity_incoming`: opacity the new workspace starts at. Default: `1.0`.
 - `zoom_factor`: for `slide`, how far the workspaces shrink while sliding, `0.0` to `1.0`.
-  `0.05` to `0.15` gives a subtle depth. Default: `0.0`.
+  `0.05` to `0.15` gives a subtle depth. For `cube`, how much further the cube draws back
+  mid-turn, in its side's lengths: `0.0` keeps its near edge just on screen, `0.3` shows it
+  whole. Default: `0.0`.
+
+A cube that draws back to show itself whole, with a spring that rocks it past the end:
+
+```yaml
+animations:
+  workspace_switch:
+    style: "cube"
+    duration_ms: 500
+    easing: "spring(0.7, 220, 0.001)"
+    zoom_factor: 0.3
+```
 
 ```yaml
 animations:

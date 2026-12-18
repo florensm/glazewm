@@ -262,7 +262,8 @@ fn switch_motion(
     }
     WorkspaceSwitchStyle::Fade
     | WorkspaceSwitchStyle::Zoom
-    | WorkspaceSwitchStyle::Cut => (0, 0.0, 0.0),
+    | WorkspaceSwitchStyle::Cut
+    | WorkspaceSwitchStyle::Cube => (0, 0.0, 0.0),
   };
 
   SwitchMotion {
@@ -711,6 +712,11 @@ impl AnimationManager {
     let corner_scale_of =
       |id: Uuid| corner_scales.get(&id).copied().unwrap_or(1.0);
 
+    // A cube's cut changes nothing on screen until the cube covers it.
+    if state.animation_manager.awaits_cube() {
+      return None;
+    }
+
     if let Some(ws) = &mut state.animation_manager.workspace_switch {
       let raw_progress = ws.progress_at(times);
       let eased = apply_easing(raw_progress, &ws.easing);
@@ -879,7 +885,9 @@ impl AnimationManager {
             }
             // A cut only ever runs this on its one tick, where it shows
             // the incoming surrogates at full.
-            WorkspaceSwitchStyle::Fade | WorkspaceSwitchStyle::Cut => {
+            WorkspaceSwitchStyle::Fade
+            | WorkspaceSwitchStyle::Cut
+            | WorkspaceSwitchStyle::Cube => {
               s.update_fade(eased_final, entry.is_incoming);
             }
             WorkspaceSwitchStyle::Zoom => {
@@ -1285,6 +1293,52 @@ impl AnimationManager {
         slide_distance_v,
         zoom_factor: ws_config.zoom_factor.clamp(0.0, 1.0),
       });
+    }
+
+    // A newer switch's cube replaces one still turning, whose cut has
+    // landed beneath it.
+    self.cube = None;
+    if ws_config.style == WorkspaceSwitchStyle::Cube {
+      self.start_cube(monitor_work_area, ws_config);
+    }
+  }
+
+  /// Covers the switch just started with a cube, or leaves it a plain cut
+  /// if the cube can't be made.
+  fn start_cube(
+    &mut self,
+    area: &Rect,
+    ws_config: &wm_common::WorkspaceSwitchAnimationConfig,
+  ) {
+    let Some(ws) = &self.workspace_switch else {
+      return;
+    };
+    let (mut outgoing, mut incoming) = (Vec::new(), Vec::new());
+    for entry in ws.windows.values() {
+      if let Some(surrogate) = &entry.surrogate {
+        let side = if entry.is_incoming {
+          &mut incoming
+        } else {
+          &mut outgoing
+        };
+        side.push((surrogate.source(), surrogate.rest_frame()));
+      }
+    }
+
+    match super::cube::CubeRun::create(
+      area,
+      outgoing,
+      incoming,
+      ws.order_direction,
+      &ws.slide_direction,
+      ws_config,
+    ) {
+      Ok(cube) => self.cube = Some(cube),
+      Err(err) => {
+        tracing::warn!(
+          "Workspace cube unavailable, cutting instead: {err}"
+        );
+      }
     }
   }
 

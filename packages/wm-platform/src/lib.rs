@@ -8,6 +8,7 @@ mod backdrop_source;
 mod click_guard;
 mod companion;
 mod corner_bands;
+mod cube_math;
 mod dispatcher;
 mod display;
 mod dwm_thumbnail;
@@ -46,6 +47,7 @@ mod window_edges;
 mod window_icons;
 mod window_peek;
 mod window_placer;
+mod workspace_cube;
 mod workspace_surrogate;
 
 pub use click_guard::{ClickGuard, GuardedClick};
@@ -105,6 +107,7 @@ pub use ui_thread::UiThread;
 pub use window_edges::{sample_edge_color_async, EdgeColorCache};
 pub use window_peek::WindowPeek;
 pub use window_placer::WindowPlacer;
+pub use workspace_cube::{CubeAxis, CubeTurn, CubeWindow, WorkspaceCube};
 pub use workspace_surrogate::{stacking_ranks, WorkspaceSurrogate};
 
 /// Stops Windows from creating "ghost" windows for this process.

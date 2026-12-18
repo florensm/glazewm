@@ -64,18 +64,21 @@ animations:
     # A fast start that settles early: an ease-out with a long tail spends
     # its last third crawling the final few pixels, most visible at 60 Hz.
     easing: "cubic_bezier(0.16, 1.0, 0.3, 1.0)"
-    # 'slide', 'fade', 'zoom', 'drift', 'soft_zoom' or 'cut'. 'drift'
-    # slides a short way while fading, 'soft_zoom' scales a little while
-    # fading; both ignore the opacities and suit ~150 ms. 'cut' swaps the
-    # workspaces in a single frame, ignoring the duration, easing and
-    # opacities.
+    # 'slide', 'fade', 'zoom', 'drift', 'soft_zoom', 'cube' or 'cut'.
+    # 'drift' slides a short way while fading, 'soft_zoom' scales a little
+    # while fading; both ignore the opacities and suit ~150 ms. 'cube'
+    # turns the workspaces as faces of a cube, drawn from window captures
+    # (only it uses them); suits 400-600 ms. 'cut' swaps the workspaces
+    # in a single frame, ignoring the duration, easing and opacities.
     style: "slide"
-    # For 'slide': 'horizontal' or 'vertical'.
+    # For 'slide' and 'cube': 'horizontal' or 'vertical'.
     direction: "horizontal"
     # 0.0 to 1.0. Both at 0.0 is a crossfade.
     opacity_outgoing: 1.0
     opacity_incoming: 1.0
     # For 'slide': how far workspaces shrink while sliding, 0.0 to 1.0.
+    # For 'cube': how much further it draws back mid-turn (0.3 shows it
+    # whole).
     zoom_factor: 0.0
 
   window_close:

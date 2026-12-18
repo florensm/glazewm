@@ -464,6 +464,13 @@
         drift: (e) => [outgoing.map((it) => shift(it, -span * 0.08 * e, 1 - e, 1)), incoming.map((it) => shift(it, span * 0.08 * (1 - e), e, 1))],
         soft_zoom: (e) => [outgoing.map((it) => ({ ...it, opacity: 1 - e, scale: 1 - 0.03 * e })), incoming.map((it) => ({ ...it, opacity: e, scale: 1.03 - 0.03 * e }))],
         cut: () => [[], incoming],
+        // Seen square on: each face squeezed to how wide it shows.
+        cube: (e) => {
+          const [c, sn] = [Math.cos(e * Math.PI / 2), Math.sin(e * Math.PI / 2)];
+          const [pos, size] = vertical ? ['y', 'h'] : ['x', 'w'];
+          const face = (it, at, by) => ({ ...it, [pos]: at + it[pos] * by, [size]: it[size] * by });
+          return [outgoing.map((it) => face(it, 0, c)), incoming.map((it) => face(it, span * c, sn))];
+        },
       };
       const on = state[`${p}.enabled`] && style !== 'cut';
       const easing = B.parseEasing(state[`${p}.easing`], state[`${p}.duration_ms`]) || B.parseEasing('linear', 0);

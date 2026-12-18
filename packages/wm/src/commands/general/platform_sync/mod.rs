@@ -1423,7 +1423,7 @@ fn redraw_containers(
                 {
                   s.cover_ring();
                 }
-              } else if ws_config.style == WorkspaceSwitchStyle::Cut {
+              } else if ws_config.style.is_covered_cut() {
                 s.show_initial();
               } else if ws_config.style != WorkspaceSwitchStyle::Slide {
                 s.show_incoming();

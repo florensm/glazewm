@@ -4,6 +4,7 @@
 //! vblank, `workspace_switch` plays switches and tears them down, and
 //! `edge_colors` samples the colors filled windows are drawn with.
 
+mod cube;
 mod edge_colors;
 mod frame_timer;
 mod workspace_switch;
@@ -183,6 +184,8 @@ pub struct AnimationManager {
   pending_edge_samples: HashSet<isize>,
   /// Active workspace-switch slide animation, or `None` when idle.
   workspace_switch: Option<WorkspaceSwitchState>,
+  /// Cube covering a `cube` style workspace switch, until it has turned.
+  cube: Option<cube::CubeRun>,
   /// Peeks drawing scrolling layouts' columns.
   pub peeks: super::peek_view::PeekView,
   /// Workspace-switch state that just completed; kept alive until the
@@ -254,6 +257,7 @@ impl AnimationManager {
       edge_color_cache: Arc::new(Mutex::new(HashMap::new())),
       pending_edge_samples: HashSet::new(),
       workspace_switch: None,
+      cube: None,
       peeks: super::peek_view::PeekView::default(),
       pending_ws_cleanup: None,
       ws_cleanup_step: WsCleanupStep::default(),
@@ -388,7 +392,7 @@ impl AnimationManager {
   /// Whether there are any active animations or a workspace-switch in
   /// flight.
   pub fn has_active_animations(&self) -> bool {
-    if self.workspace_switch.is_some() {
+    if self.workspace_switch.is_some() || self.cube.is_some() {
       return true;
     }
     if self.peeks.is_active() {
@@ -540,6 +544,7 @@ impl AnimationManager {
   /// their final positions by the time this is called).
   pub fn drop_all_stand_ins(&mut self) {
     self.workspace_switch = None;
+    self.cube = None;
     self.pending_ws_cleanup = None;
     self.companion_covers.clear();
     self.clear_waiter();
@@ -688,6 +693,7 @@ impl AnimationManager {
     // Before `platform_sync`, so that when the switch completes, the
     // incoming windows are queued for redraw and uncloaked in the same
     // tick.
+    state.animation_manager.tick_cube(times);
     let ws_complete_ids =
       Self::tick_workspace_switch(state, config, times);
 
