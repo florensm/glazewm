@@ -119,9 +119,6 @@ To bend cards round a ring as `carousel` does, set `bend` to minus the card's wi
 `orbit_radius`, in degrees: `-(card width / orbit_radius) × 57.3`, both as parts of the screen's
 width. Neighbours stop overlapping once `orbit` steps by about that angle as well.
 
-For ready-made layouts (fans, helixes, grids, walls, tunnels and more), see the
-[style gallery](../overview-styles.md).
-
 `custom_layout` isn't in the `F2` panel; edit it here and the overview picks it up as the config
 reloads.
 
