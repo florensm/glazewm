@@ -21,7 +21,7 @@ Its layout and look are set in [`overview.yaml`](config/Overview.md).
 | `coverflow` | A row, the selected card flat in the middle and the rest turned toward it. |
 | `fan` | A hand of cards fanned out from below, the selected one upright and raised. |
 | `stack` | A deck going back into the distance, the selected card in front. |
-| `custom` | Each card where you put it, in [`custom_layout`](config/Overview.md#custom-layout). |
+| `custom` | Each card where you put it, in [`custom_layout`](config/Overview.md#custom-layout). See the [style gallery](overview-styles.md). |
 
 [`transition`](config/Overview.md#transition) picks how it comes in and goes (`zoom`, `fade`,
 `rise` or `none`), and [`easing`](config/Overview.md#easing) the curve every motion follows.
