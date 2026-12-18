@@ -25,6 +25,13 @@ show.
 [`transition`](config/Overview.md#transition) picks how it comes in and goes (`zoom`, `fade`,
 `rise` or `none`), and [`easing`](config/Overview.md#easing) the curve every motion follows.
 
+[`look`](config/Overview.md#look) frames the cards: an [outline](config/Overview.md#outline)
+round the selected one, [shadows](config/Overview.md#shadow), the wallpaper blurred or a color
+behind them ([backdrop](config/Overview.md#backdrop)), and a [panel](config/Overview.md#panel)
+round them all, its header naming the selection. Names can sit
+[on the cards](config/Overview.md#labels), and windows show as
+[plain tiles](config/Overview.md#windows) with their icons and titles.
+
 After the last workspace, a **+** card stands for a new one: the workspace
 `move --next-empty-workspace` would use. Drop a window on it, or pick it.
 

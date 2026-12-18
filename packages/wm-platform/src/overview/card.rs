@@ -17,7 +17,8 @@ use windows::{
   Foundation::Numerics::Vector3,
   Win32::Foundation::{HWND, RECT},
   UI::Composition::{
-    CompositionSurfaceBrush, ContainerVisual, SpriteVisual, Visual,
+    CompositionColorBrush, CompositionSurfaceBrush, ContainerVisual,
+    SpriteVisual, Visual,
   },
 };
 
@@ -26,13 +27,15 @@ use super::{
   face::Face,
   layout::{strip_width, Area, Pose, Room, STRIPS},
   motion::{size, CardHandles, CardProps, Track},
-  style::OverviewSearch,
+  shadow::{CardShadow, ShadowLook},
+  style::{OverviewLabelPosition, OverviewSearch},
   text::TextPicture,
   window_visual::{WindowLook, WindowVisual},
 };
 use crate::{
-  platform_impl::composition::with_composition_thread, text::Fonts, Color,
-  OverviewWorkspace, Rect,
+  platform_impl::composition::{to_ui_color, with_composition_thread},
+  text::Fonts,
+  Color, OverviewWorkspace, Rect,
 };
 
 /// How far each strip of a bent card reaches under its neighbours, in
@@ -55,16 +58,31 @@ pub(super) struct CardLook {
   /// Height of a name, in pixels.
   pub label_size: f32,
 
+  /// Where a name goes.
+  pub label_position: OverviewLabelPosition,
+
+  /// Color of a name.
   pub text: Color,
+
+  /// The selected card's outline: its width in pixels and its color.
+  pub outline: Option<(f32, Color)>,
+
+  /// The shadow each card casts.
+  pub shadow: Option<ShadowLook>,
 
   /// How its windows look on it.
   pub windows: WindowLook,
 }
 
 impl CardLook {
-  /// Space between a card's bottom edge and its name, in pixels.
+  /// Space between a card's edge and its name, in pixels: half the room
+  /// the name leaves beside the card, or a little on it.
   pub fn label_gap(&self) -> f32 {
-    (self.room.label - self.label_size * 1.5).max(0.0) / 2.0
+    if self.label_position.is_inside() {
+      self.label_size * 0.4
+    } else {
+      (self.room.label - self.label_size * 1.5).max(0.0) / 2.0
+    }
   }
 }
 
@@ -84,6 +102,12 @@ pub(super) struct Card {
 
   /// The wallpaper every face shows.
   wallpaper: CompositionSurfaceBrush,
+
+  /// Every face's outline's color.
+  outline_brush: CompositionColorBrush,
+
+  /// Under its faces while flat.
+  shadow: CardShadow,
 
   windows: Vec<WindowVisual>,
 
@@ -114,15 +138,24 @@ impl Card {
     wallpaper: &CompositionSurfaceBrush,
   ) -> crate::Result<Self> {
     let brush = wallpaper.clone();
-    let (group, label, props, face) =
+    let (group, label, props, face, outline_brush) =
       with_composition_thread(move |compositor, _| {
         let group = compositor.CreateContainerVisual()?;
         let label = compositor.CreateSpriteVisual()?;
         let props =
           CardProps::bind(&compositor, &group.cast()?, &label.cast()?)?;
-        let face = Face::create(&compositor, &group, &brush, &props)?;
-        Ok((group, label, props, face))
+        let outline_brush = compositor.CreateColorBrush()?;
+        let face = Face::create(
+          &compositor,
+          &group,
+          &brush,
+          &outline_brush,
+          &props,
+        )?;
+        Ok((group, label, props, face, outline_brush))
       })?;
+    let shadow = CardShadow::create(&props)?;
+    shadow.attach(&group)?;
 
     cards.Children()?.InsertAtTop(&group)?;
     labels.Children()?.InsertAtTop(&label)?;
@@ -133,6 +166,8 @@ impl Card {
       faces: vec![face],
       strips: Vec::new(),
       wallpaper: wallpaper.clone(),
+      outline_brush,
+      shadow,
       windows: Vec::new(),
       fit: ContentFit::default(),
       plus_text: TextPicture::new()?,
@@ -163,9 +198,18 @@ impl Card {
     self.name.clone_from(&workspace.name);
     let (width, height) = look.room.card;
     self.props.set_room(&look.room)?;
+    self.props.set_label_position(look.label_position)?;
     self.group.SetSize(size(width, height))?;
     self.set_bent(is_bent)?;
     self.place_strips(&look.room)?;
+
+    let (outline_width, outline_color) =
+      look.outline.unwrap_or((0.0, look.text));
+    self.props.set_outline_width(outline_width)?;
+    self.outline_brush.SetColor(to_ui_color(outline_color))?;
+    // A bent card's strips would cast a flat card's shadow.
+    let shadow = look.shadow.as_ref().filter(|_| !is_bent);
+    self.shadow.show(shadow, &self.props, look.room.card)?;
 
     self.fit = ContentFit::new(&look.work, &workspace.content_rect);
     self.props.set_fit(
@@ -222,9 +266,10 @@ impl Card {
     }
     self.faces.clear();
     self.group.Children()?.RemoveAll()?;
-    let (group, wallpaper, props) = (
+    let (group, wallpaper, outline, props) = (
       self.group.clone(),
       self.wallpaper.clone(),
+      self.outline_brush.clone(),
       self.props.clone(),
     );
     // Made in one go: one wait on the composition thread, not one per
@@ -232,8 +277,13 @@ impl Card {
     (self.strips, self.faces) =
       with_composition_thread(move |compositor, _| {
         if !is_bent {
-          let face =
-            Face::create(&compositor, &group, &wallpaper, &props)?;
+          let face = Face::create(
+            &compositor,
+            &group,
+            &wallpaper,
+            &outline,
+            &props,
+          )?;
           return Ok((Vec::new(), vec![face]));
         }
         let children = group.Children()?;
@@ -252,12 +302,18 @@ impl Card {
             let k = (index as f32 + 0.5) / STRIPS as f32 - 0.5;
             props.bind_strip(&compositor, &strip.cast()?, k)?;
             children.InsertAtTop(&strip)?;
-            let face =
-              Face::create(&compositor, &strip, &wallpaper, &props)?;
+            let face = Face::create(
+              &compositor,
+              &strip,
+              &wallpaper,
+              &outline,
+              &props,
+            )?;
             Ok((strip, face))
           })
           .collect::<windows::core::Result<(Vec<_>, Vec<_>)>>()
       })?;
+    self.shadow.attach(&self.group)?;
 
     let contents = self
       .faces
@@ -331,10 +387,15 @@ impl Card {
       .iter()
       .filter(|window| !window.is_minimized && !window.is_hidden_tab)
     {
-      let mut visual = if let Some(visual) = kept.remove(&window.hwnd) {
+      // A window shown live while windows show as tiles, or the other
+      // way round, is shown anew.
+      let reused = kept
+        .remove(&window.hwnd)
+        .filter(|visual| visual.feed().tile_color() == look.tile);
+      let mut visual = if let Some(visual) = reused {
         visual
       } else {
-        let Some(feed) = feeds.get(window.hwnd) else {
+        let Some(feed) = feeds.get(window.hwnd, look.tile) else {
           continue;
         };
         WindowVisual::create(
@@ -359,14 +420,16 @@ impl Card {
   }
 
   /// Dims it by `shade`, from 0 to 1, as while another card is selected,
-  /// and draws window `selected`'s border as the WM does a focused
-  /// window's.
+  /// outlines it if `is_outlined`, and draws window `selected`'s border as
+  /// the WM does a focused window's.
   pub fn mark(
     &mut self,
     shade: f32,
+    is_outlined: bool,
     selected: Option<isize>,
   ) -> crate::Result<()> {
     self.props.set_shade(shade)?;
+    self.props.set_outlined(is_outlined)?;
     self.windows.iter_mut().try_for_each(|window| {
       let is_selected = selected == Some(window.hwnd());
       window.set_selected(is_selected)

@@ -1,6 +1,6 @@
 //! Live captures of the windows the overview shows, one per window
 //! however many cards show it (e.g. the special workspace, on every
-//! screen).
+//! screen), or plain tiles in their place when `windows.previews` is off.
 
 use std::{
   collections::{HashMap, HashSet},
@@ -8,24 +8,38 @@ use std::{
 };
 
 use windows::{
+  core::{h, ComInterface},
   Win32::{
     Foundation::{HWND, LPARAM, WPARAM},
     UI::WindowsAndMessaging::PostMessageW,
   },
   UI::Composition::{
-    CompositionPropertySet, CompositionStretch, CompositionSurfaceBrush,
+    CompositionBrush, CompositionPropertySet, CompositionStretch,
   },
 };
 
-use crate::platform_impl::{
-  composition::with_composition_thread,
-  window_capture::{CaptureAlpha, WindowCapture},
+use crate::{
+  platform_impl::{
+    composition::{to_ui_color, with_composition_thread},
+    window_capture::{CaptureAlpha, WindowCapture},
+  },
+  Color,
 };
 
-/// A window's capture, and a brush showing it.
+/// A window's capture, or a tile of a color, and a brush showing it.
 pub(super) struct Feed {
-  capture: WindowCapture,
-  brush: CompositionSurfaceBrush,
+  source: Source,
+  brush: CompositionBrush,
+}
+
+enum Source {
+  Capture(WindowCapture),
+
+  /// A tile of `color`, ready from the start.
+  Tile {
+    color: Color,
+    ready: CompositionPropertySet,
+  },
 }
 
 impl Feed {
@@ -48,28 +62,76 @@ impl Feed {
     let brush = with_composition_thread(move |compositor, _| {
       let brush = compositor.CreateSurfaceBrushWithSurface(&surface)?;
       brush.SetStretch(CompositionStretch::Fill)?;
-      Ok(brush)
+      brush.cast()
     })?;
 
-    Ok(Self { capture, brush })
+    Ok(Self {
+      source: Source::Capture(capture),
+      brush,
+    })
   }
 
-  pub fn brush(&self) -> &CompositionSurfaceBrush {
+  /// A tile of `color`, standing in for a window without capturing it.
+  fn tile(color: Color) -> crate::Result<Self> {
+    let (brush, ready) = with_composition_thread(move |compositor, _| {
+      let brush =
+        compositor.CreateColorBrushWithColor(to_ui_color(color))?;
+      let ready = compositor.CreatePropertySet()?;
+      ready.InsertScalar(h!("Ready"), 1.0)?;
+      Ok((brush.cast()?, ready))
+    })?;
+
+    Ok(Self {
+      source: Source::Tile { color, ready },
+      brush,
+    })
+  }
+
+  pub fn brush(&self) -> &CompositionBrush {
     &self.brush
   }
 
   /// Holds a `Ready` scalar rising from 0 to 1 once its first frame shows.
   pub fn ready(&self) -> &CompositionPropertySet {
-    self.capture.ready()
+    match &self.source {
+      Source::Capture(capture) => capture.ready(),
+      Source::Tile { ready, .. } => ready,
+    }
   }
 
   pub fn has_frame(&self) -> bool {
-    self.capture.has_frame()
+    match &self.source {
+      Source::Capture(capture) => capture.has_frame(),
+      Source::Tile { .. } => true,
+    }
+  }
+
+  /// Whether it is a tile, not a capture.
+  pub fn is_tile(&self) -> bool {
+    matches!(self.source, Source::Tile { .. })
+  }
+
+  /// The tile's color, for a tile.
+  pub fn tile_color(&self) -> Option<Color> {
+    match &self.source {
+      Source::Capture(_) => None,
+      Source::Tile { color, .. } => Some(*color),
+    }
+  }
+
+  fn has_failed(&self) -> bool {
+    match &self.source {
+      Source::Capture(capture) => capture.has_failed(),
+      Source::Tile { .. } => false,
+    }
   }
 
   /// Shows it at once, without fading in, once its first frame came.
   pub fn show_ready(&self) {
-    if let Err(err) = self.capture.show_ready() {
+    let Source::Capture(capture) = &self.source else {
+      return;
+    };
+    if let Err(err) = capture.show_ready() {
       tracing::debug!("Failed to show a capture as ready: {err}");
     }
   }
@@ -100,15 +162,42 @@ impl Feeds {
     }
   }
 
-  /// The capture of window `hwnd`, started on first use. `None` for a
-  /// window that can't be captured.
-  pub fn get(&mut self, hwnd: isize) -> Option<Rc<Feed>> {
-    if let Some(feed) = self.live.get(&hwnd) {
-      if !feed.capture.has_failed() {
-        return Some(feed.clone());
+  /// The capture of window `hwnd`, started on first use, or a tile of
+  /// `tile`'s color in its place. `None` for a window that can't be
+  /// captured.
+  pub fn get(
+    &mut self,
+    hwnd: isize,
+    tile: Option<Color>,
+  ) -> Option<Rc<Feed>> {
+    if let Some(tile) = tile {
+      if let Some(feed) = self.live.get(&hwnd) {
+        if feed.tile_color() == Some(tile) {
+          return Some(feed.clone());
+        }
       }
-      self.live.remove(&hwnd);
-      self.failed.insert(hwnd);
+      return match Feed::tile(tile) {
+        Ok(feed) => {
+          let feed = Rc::new(feed);
+          self.live.insert(hwnd, feed.clone());
+          Some(feed)
+        }
+        Err(err) => {
+          tracing::debug!("The overview can't tile {hwnd:#x}: {err}");
+          None
+        }
+      };
+    }
+
+    if let Some(feed) = self.live.get(&hwnd) {
+      if feed.is_tile() {
+        self.live.remove(&hwnd);
+      } else if !feed.has_failed() {
+        return Some(feed.clone());
+      } else {
+        self.live.remove(&hwnd);
+        self.failed.insert(hwnd);
+      }
     }
     if self.failed.contains(&hwnd) {
       return None;
@@ -131,7 +220,7 @@ impl Feeds {
   /// Whether a capture in use failed since it started, so the windows
   /// showing it must go.
   pub fn has_failed(&self) -> bool {
-    self.live.values().any(|feed| feed.capture.has_failed())
+    self.live.values().any(|feed| feed.has_failed())
   }
 
   /// Stops the captures no card shows any more.

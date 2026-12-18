@@ -575,6 +575,11 @@ pub struct OverviewCardWindows {
 
   /// Where on its window the badge goes.
   pub badge_position: OverviewBadgePosition,
+
+  /// Whether each window shows live, as a capture; otherwise as a tile of
+  /// the surface color, which its badge shows the app of, and nothing is
+  /// captured.
+  pub previews: bool,
 }
 
 impl Default for OverviewCardWindows {
@@ -586,6 +591,7 @@ impl Default for OverviewCardWindows {
       titles: false,
       badge_size: 28.0,
       badge_position: OverviewBadgePosition::default(),
+      previews: true,
     }
   }
 }
@@ -846,8 +852,45 @@ pub struct OverviewCards {
   /// Whether each card has its workspace's name under it.
   pub show_labels: bool,
 
+  /// Where a card's name goes.
+  pub label_position: OverviewLabelPosition,
+
   /// How windows look on a card.
   pub windows: OverviewCardWindows,
+}
+
+/// Where a card's name goes, centered across it.
+#[derive(
+  Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum OverviewLabelPosition {
+  /// Under the card, in room the layout keeps for it.
+  #[default]
+  Below,
+
+  /// Over the card, in room the layout keeps for it.
+  Above,
+
+  /// On the card, along its top edge.
+  InsideTop,
+
+  /// On the card, along its bottom edge.
+  InsideBottom,
+}
+
+impl OverviewLabelPosition {
+  /// Whether the name goes on the card, taking no room of the layout's.
+  #[must_use]
+  pub fn is_inside(self) -> bool {
+    matches!(self, Self::InsideTop | Self::InsideBottom)
+  }
+
+  /// Whether the name goes along the card's top edge.
+  #[must_use]
+  pub fn is_at_top(self) -> bool {
+    matches!(self, Self::Above | Self::InsideTop)
+  }
 }
 
 impl Default for OverviewCards {
@@ -869,6 +912,7 @@ impl Default for OverviewCards {
       lean: 6.0,
       selection_dim: 0.28,
       show_labels: true,
+      label_position: OverviewLabelPosition::default(),
       windows: OverviewCardWindows::default(),
     }
   }

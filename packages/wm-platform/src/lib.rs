@@ -75,6 +75,9 @@ pub use overlays::{
 };
 pub use overview::{
   dock::{OverviewArea, OverviewDock, OverviewDockEdge},
+  look::{
+    OverviewBackdrop, OverviewOutline, OverviewPanel, OverviewShadow,
+  },
   model::*,
   settings::{
     OverviewSettingGroup, OverviewSettingId, OverviewSettingRow,
@@ -84,9 +87,10 @@ pub use overview::{
     OverviewBadgePosition, OverviewCardStates, OverviewCardWindows,
     OverviewCards, OverviewCardsClose, OverviewCardsMoves,
     OverviewCardsOpen, OverviewEasing, OverviewEasingPreset,
-    OverviewLayout, OverviewLayoutRule, OverviewPose, OverviewSearch,
-    OverviewSearchField, OverviewSearchMisses, OverviewSearchPosition,
-    OverviewStaggerOrder, OverviewTransition,
+    OverviewLabelPosition, OverviewLayout, OverviewLayoutRule,
+    OverviewPose, OverviewSearch, OverviewSearchField,
+    OverviewSearchMisses, OverviewSearchPosition, OverviewStaggerOrder,
+    OverviewTransition,
   },
   NativeOverview,
 };

@@ -27,7 +27,7 @@ use windows::{
 
 use super::{
   layout::{view_matrix, Pose, Room, STRIPS},
-  style::{OverviewCurve, OverviewEasing},
+  style::{OverviewCurve, OverviewEasing, OverviewLabelPosition},
 };
 use crate::{
   platform_impl::{
@@ -66,11 +66,18 @@ const STRIP_SEAM: &str = "-Seam / Max(p.Scale, 0.01)";
 const CARD_CORNER: &str = "Vector2(p.Radius / Max(p.Scale, 0.01), \
   p.Radius / Max(p.Scale, 0.01))";
 
-/// A card's name, centered under the middle of its bottom edge, at its
-/// own size `p.LabelGap` below it, turning with the card.
-const LABEL_PLACE: &str = "Matrix4x4.CreateTranslation(Vector3(this.Target.Size.X * -0.5, p.LabelGap, 0)) \
+/// A card's name, centered across the card at its own size, `p.LabelGap`
+/// from the bottom edge (`p.LabelEdge` 1) or the top one (-1), hanging
+/// down from it (`p.LabelDown` 1) or standing up (0), turning with the
+/// card.
+const LABEL_PLACE: &str = "Matrix4x4.CreateTranslation(Vector3(this.Target.Size.X * -0.5, \
+      p.LabelDown * p.LabelGap - (1 - p.LabelDown) * (p.LabelGap + this.Target.Size.Y), 0)) \
   * Matrix4x4.CreateScale(Vector3(1 / Max(p.Scale, 0.01), 1 / Max(p.Scale, 0.01), 1)) \
-  * Matrix4x4.CreateTranslation(Vector3(0, -p.Origin.Y, 0))";
+  * Matrix4x4.CreateTranslation(Vector3(0, -p.Origin.Y * p.LabelEdge, 0))";
+
+/// The outline's and shadow's lengths, in the card's own pixels: screen
+/// pixels whatever its scale.
+const PER_SCALE: &str = "1 / Max(p.Scale, 0.01)";
 
 /// Strip `k` of a bent card's `n`, in the card's own pixels: shrunk to
 /// the chord between its ends on the arc, turned about the vertical alone
@@ -235,6 +242,9 @@ pub(super) struct CardProps {
 
   /// How far it dims while a search finds nothing on it.
   empty: Arc<Spring>,
+
+  /// How far its outline shows, as it is selected.
+  outline: Arc<Spring>,
 }
 
 impl CardProps {
@@ -257,6 +267,11 @@ impl CardProps {
     props.InsertVector3(h!("Pivot"), Vector3::default())?;
     props.InsertScalar(h!("Radius"), 0.0)?;
     props.InsertScalar(h!("LabelGap"), 0.0)?;
+    props.InsertScalar(h!("LabelEdge"), 1.0)?;
+    props.InsertScalar(h!("LabelDown"), 1.0)?;
+    props.InsertScalar(h!("OutlineWidth"), 0.0)?;
+    props.InsertScalar(h!("ShadowBlur"), 0.0)?;
+    props.InsertVector2(h!("ShadowOffset"), Vector2::default())?;
     props.InsertScalar(h!("Real"), 0.0)?;
     props.InsertScalar(h!("FitScale"), 1.0)?;
     props.InsertVector2(h!("FitOffset"), Vector2::default())?;
@@ -274,6 +289,8 @@ impl CardProps {
       Spring::bind(compositor, &props, "Shade", SHADE_SPRING, 0.01)?;
     let empty =
       Spring::bind(compositor, &props, "Empty", SHADE_SPRING, 0.01)?;
+    let outline =
+      Spring::bind(compositor, &props, "Outline", SHADE_SPRING, 0.01)?;
 
     let bind = |target: &CompositionObject,
                 property: &HSTRING,
@@ -299,6 +316,7 @@ impl CardProps {
       lean: Arc::new(lean),
       shade: Arc::new(shade),
       empty: Arc::new(empty),
+      outline: Arc::new(outline),
     })
   }
 
@@ -314,6 +332,120 @@ impl CardProps {
     )?;
     animation.SetReferenceParameter(h!("p"), &self.props)?;
     shade.StartAnimation(h!("Opacity"), &animation)
+  }
+
+  /// Draws an outline `OutlineWidth` screen pixels wide just inside the
+  /// card's rounded edge: `visual` holding `shape`, a stroke of
+  /// `geometry`, showing by the card's `Outline`. Must run on the
+  /// composition thread.
+  pub fn bind_outline(
+    &self,
+    compositor: &Compositor,
+    visual: &CompositionObject,
+    shape: &CompositionObject,
+    geometry: &CompositionObject,
+  ) -> windows::core::Result<()> {
+    let width = format!("(p.OutlineWidth * {PER_SCALE})");
+    let bind = |target: &CompositionObject,
+                property: &HSTRING,
+                expression: &str| {
+      let animation = compositor.CreateExpressionAnimationWithExpression(
+        &HSTRING::from(expression),
+      )?;
+      animation.SetReferenceParameter(h!("p"), &self.props)?;
+      target.StartAnimation(property, &animation)
+    };
+    bind(visual, h!("Opacity"), "p.Outline")?;
+    bind(shape, h!("StrokeThickness"), &width)?;
+    bind(
+      geometry,
+      h!("Offset"),
+      &format!("Vector2({width} / 2, {width} / 2)"),
+    )?;
+    bind(
+      geometry,
+      h!("Size"),
+      &format!(
+        "Vector2(Max(-2 * p.Origin.X - {width}, 0), \
+         Max(-2 * p.Origin.Y - {width}, 0))"
+      ),
+    )?;
+    bind(
+      geometry,
+      h!("CornerRadius"),
+      &format!(
+        "Vector2(1, 1) * Max(p.Radius * {PER_SCALE} - {width} / 2, 0)"
+      ),
+    )
+  }
+
+  /// Casts `shadow`, `blur` and `offset` screen pixels whatever the
+  /// card's scale, its mask's corners, of `mask_radius` pixels, rounded
+  /// as the card's. Must run on the composition thread.
+  pub fn bind_shadow(
+    &self,
+    compositor: &Compositor,
+    shadow: &CompositionObject,
+    mask: &CompositionObject,
+    mask_radius: f32,
+  ) -> windows::core::Result<()> {
+    let bind = |target: &CompositionObject,
+                property: &HSTRING,
+                expression: &str|
+     -> windows::core::Result<()> {
+      let animation = compositor.CreateExpressionAnimationWithExpression(
+        &HSTRING::from(expression),
+      )?;
+      animation.SetReferenceParameter(h!("p"), &self.props)?;
+      target.StartAnimation(property, &animation)
+    };
+    bind(
+      shadow,
+      h!("BlurRadius"),
+      &format!("p.ShadowBlur * {PER_SCALE}"),
+    )?;
+    bind(
+      shadow,
+      h!("Offset"),
+      &format!(
+        "Vector3(p.ShadowOffset.X, p.ShadowOffset.Y, 0) * {PER_SCALE}"
+      ),
+    )?;
+    let corner =
+      format!("p.Radius * {PER_SCALE} / {}", mask_radius.max(1.0));
+    for side in ["Left", "Top", "Right", "Bottom"] {
+      bind(mask, &HSTRING::from(format!("{side}InsetScale")), &corner)?;
+    }
+    Ok(())
+  }
+
+  /// Sets its shadow's spread and fall, in screen pixels.
+  pub fn set_shadow(
+    &self,
+    blur: f32,
+    offset: (f32, f32),
+  ) -> windows::core::Result<()> {
+    self.props.InsertScalar(h!("ShadowBlur"), blur)?;
+    self.props.InsertVector2(
+      h!("ShadowOffset"),
+      Vector2 {
+        X: offset.0,
+        Y: offset.1,
+      },
+    )
+  }
+
+  /// Sets its outline's width, in screen pixels.
+  pub fn set_outline_width(
+    &self,
+    width: f32,
+  ) -> windows::core::Result<()> {
+    self.props.InsertScalar(h!("OutlineWidth"), width)
+  }
+
+  /// Shows its outline, as while selected, or takes it away.
+  pub fn set_outlined(&self, is_outlined: bool) -> crate::Result<()> {
+    self.outline.aim(if is_outlined { 1.0 } else { 0.0 })
   }
 
   /// Dims the card, as while another is selected, or brings it back.
@@ -449,6 +581,21 @@ impl CardProps {
     self
       .props
       .InsertMatrix4x4(h!("View"), to_matrix4x4(&view_matrix(room)))
+  }
+
+  /// Puts the card's name where `position` has it.
+  pub fn set_label_position(
+    &self,
+    position: OverviewLabelPosition,
+  ) -> windows::core::Result<()> {
+    let (edge, down) = match position {
+      OverviewLabelPosition::Below => (1.0, 1.0),
+      OverviewLabelPosition::Above => (-1.0, 0.0),
+      OverviewLabelPosition::InsideTop => (-1.0, 1.0),
+      OverviewLabelPosition::InsideBottom => (1.0, 0.0),
+    };
+    self.props.InsertScalar(h!("LabelEdge"), edge)?;
+    self.props.InsertScalar(h!("LabelDown"), down)
   }
 
   /// Leans the card `about_x` and `about_y` degrees, springing there from

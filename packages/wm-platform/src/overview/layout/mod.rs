@@ -12,7 +12,8 @@ mod places;
 use super::{
   math::{self, Matrix},
   style::{
-    OverviewCardStates, OverviewCards, OverviewPose, OverviewStaggerOrder,
+    OverviewCardStates, OverviewCards, OverviewLabelPosition,
+    OverviewPose, OverviewStaggerOrder,
   },
 };
 
@@ -99,8 +100,11 @@ pub(super) struct Room {
   /// clear above them.
   pub area: [f32; 4],
 
-  /// Under each card, for its name.
+  /// Under each card, or over it, for its name.
   pub label: f32,
+
+  /// Whether the name's room is over each card.
+  pub label_above: bool,
 
   /// Times the size of every card.
   pub card_scale: f32,
@@ -134,6 +138,7 @@ impl Room {
       card,
       area,
       label: px(label_height(style)),
+      label_above: style.label_position == OverviewLabelPosition::Above,
       card_scale: style.clamped_card_scale(),
       ring_radius: style.layout.clamped_orbit_radius() * size.0,
     }
@@ -162,10 +167,10 @@ impl Room {
   }
 }
 
-/// Room a card's name takes under it, in logical pixels: its line and the
-/// space above it.
+/// Room a card's name takes beside it, in logical pixels: its line and
+/// the space between; none on the card.
 pub(super) fn label_height(style: &OverviewCards) -> f32 {
-  if style.show_labels {
+  if style.show_labels && !style.label_position.is_inside() {
     style.clamped_label_size() * 2.0
   } else {
     0.0
@@ -409,6 +414,46 @@ pub(super) fn strip_corners(
   ))
 }
 
+/// The box round the cards seen in `poses` as drawn on `room`, their
+/// names' room included, grown by `padding` all round and `header` more
+/// on top, within the screen; `None` if no card is seen.
+pub(super) fn panel_area(
+  poses: &[Pose],
+  room: &Room,
+  padding: f32,
+  header: f32,
+) -> Option<Area> {
+  let mut bounds: Option<[f32; 4]> = None;
+  for pose in poses.iter().filter(|pose| pose.opacity > 0.01) {
+    let Some(corners) = corners(pose, room) else {
+      continue;
+    };
+    for (x, y) in corners {
+      let [left, top, right, bottom] = bounds.get_or_insert([x, y, x, y]);
+      *left = left.min(x);
+      *top = top.min(y);
+      *right = right.max(x);
+      *bottom = bottom.max(y);
+    }
+  }
+  let [left, top, right, bottom] = bounds?;
+  let (top, bottom) = if room.label_above {
+    (top - room.label, bottom)
+  } else {
+    (top, bottom + room.label)
+  };
+  let left = (left - padding).max(0.0);
+  let top = (top - padding - header).max(0.0);
+  let right = (right + padding).min(room.size.0);
+  let bottom = (bottom + padding).min(room.size.1);
+  (right > left && bottom > top).then_some((
+    left,
+    top,
+    right - left,
+    bottom - top,
+  ))
+}
+
 /// Width of each of a bent card's strips, in its own pixels.
 #[allow(clippy::cast_precision_loss)]
 pub(super) fn strip_width(room: &Room) -> f32 {
@@ -479,8 +524,8 @@ pub(super) fn view_matrix(room: &Room) -> Matrix {
 #[cfg(test)]
 pub(super) mod tests {
   use super::{
-    corners, shifted, stacking, stagger_ranks, stated, strip_on_arc,
-    strip_place, strip_width, CardState, Pose, Room, STRIPS,
+    corners, panel_area, shifted, stacking, stagger_ranks, stated,
+    strip_on_arc, strip_place, strip_width, CardState, Pose, Room, STRIPS,
   };
   use crate::overview::style::{
     OverviewCardStates, OverviewPose, OverviewStaggerOrder,
@@ -491,6 +536,7 @@ pub(super) mod tests {
     card: (2560.0, 1392.0),
     area: [64.0, 64.0, 2432.0, 1312.0],
     label: 30.0,
+    label_above: false,
     card_scale: 1.0,
     ring_radius: 0.42 * 2560.0,
   };
@@ -721,5 +767,33 @@ pub(super) mod tests {
     // Flat, they lie in the card's plane, side by side.
     let flat = strip_place(&Pose::flat(ROOM.center(), 0.4), &ROOM, 3);
     assert!((flat[3][0] - 3.0 * strip).abs() < 1e-3);
+  }
+
+  #[test]
+  fn the_panel_wraps_seen_cards_and_their_names_within_the_screen() {
+    let scale = 0.25;
+    let (width, height) = (ROOM.card.0 * scale, ROOM.card.1 * scale);
+    let left = Pose::flat((800.0, 700.0), scale);
+    let right = Pose::flat((1600.0, 700.0), scale);
+    let hidden = Pose {
+      opacity: 0.0,
+      ..Pose::flat((100.0, 100.0), scale)
+    };
+    let area = panel_area(&[left, right, hidden], &ROOM, 20.0, 32.0);
+    let Some((x, y, w, h)) = area else {
+      panic!("no panel");
+    };
+    let near = |a: f32, b: f32| (a - b).abs() < 0.5;
+    assert!(near(x, 800.0 - width / 2.0 - 20.0), "{x}");
+    assert!(near(y, 700.0 - height / 2.0 - 52.0), "{y}");
+    assert!(near(w, 800.0 + width + 40.0), "{w}");
+    assert!(near(h, height + ROOM.label + 72.0), "{h}");
+
+    let edge = Pose::flat((60.0, 60.0), scale);
+    let Some((x, y, ..)) = panel_area(&[edge], &ROOM, 20.0, 0.0) else {
+      panic!("no panel");
+    };
+    assert!(x.abs() < f32::EPSILON && y.abs() < f32::EPSILON);
+    assert_eq!(panel_area(&[hidden], &ROOM, 20.0, 0.0), None);
   }
 }

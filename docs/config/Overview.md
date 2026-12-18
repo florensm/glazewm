@@ -41,8 +41,10 @@ overview:
   selection_dim: 0.28
   show_labels: true
   label_size: 15
+  label_position: "below"
   lean: 6
   windows:
+    previews: true
     gap: 0
     corner_radius: null
     icons: false
@@ -85,6 +87,26 @@ overview:
     font_family: "Segoe UI Variable Text"
     colors:
       accent: "accent"
+      label: null
+    outline:
+      width: 0
+      color: null
+    shadow:
+      opacity: 0
+      blur: 24
+      offset: [0, 8]
+      color: "#000000ff"
+    backdrop:
+      blur: 0
+      color: null
+    panel:
+      color: null
+      padding: 24
+      corner_radius: 20
+      header: false
+      header_size: 16
+  preset: null
+  presets: {}
 ```
 
 Lengths here are plain numbers of logical pixels, e.g. `margin: 24`, not `"24px"`.
@@ -519,8 +541,12 @@ Space kept free along the screen's edges, `0` to `300`. Default: `64`.
 
 ### Labels
 
-- `show_labels`: whether each card has its workspace's name under it. Default: `true`.
+- `show_labels`: whether each card has its workspace's name. Default: `true`.
 - `label_size`: height of the name, `8` to `40`. Default: `15`.
+- `label_position`: where the name goes: `below` (default) or `above` the card, taking room
+  beside it, or on it, `inside_top` or `inside_bottom`.
+
+Names are drawn in the `label` [color](#colors).
 
 ### Lean
 
@@ -532,6 +558,10 @@ Default: `6`.
 How windows look on a card, under `overview.windows`. Each fades away as a card grows into the
 desktop, so `transition: zoom` still ends on the desktop as it is.
 
+- `previews`: whether each window shows what it shows (default), or a plain tile in the
+  `surface` [color](#colors). Tiles take no captures and, with `icons` and `titles`, give a
+  tidy map of the workspaces. As a card zooms into the desktop its tiles fade away, so
+  `transition: fade` or `rise` suits them better.
 - `gap`: space each window gives up all round, shrinking about its middle, in logical pixels on
   the card, `0` to `24`: twice this between windows that touch. Default: `0`.
 - `corner_radius`: radius of the windows' corners on the card, `0` to `48`; unset (default) as
@@ -755,6 +785,7 @@ to Segoe UI where it isn't installed. Default: `"Segoe UI Variable Text"`.
 - `surface`: behind a window without a picture yet, the search box, and windows' badges. Default: `"#2a2a30ff"`.
 - `text`: Default: `"#f2f2f5ff"`.
 - `subtext`: secondary text, e.g. the search's hit count. Default: `"#b4b4bcff"`.
+- `label`: the cards' names. Default: unset, as `text`.
 
 ```yaml
 overview:
@@ -762,8 +793,70 @@ overview:
     colors:
       accent: "accent"
       surface: "#2a2a30ff"
-  preset: null
-  presets: {}
+```
+
+### Outline
+
+A line round the selected card, inside its edge, under `look.outline`.
+
+- `width`: `0` (none, default) to `12`.
+- `color`: hex; unset (default) for `accent`.
+
+### Shadow
+
+A soft shadow under each card, under `look.shadow`. A card bent by `layout.swing_center` casts
+none.
+
+- `opacity`: how dark, `0` (none, default) to `1`.
+- `blur`: how far it spreads, `0` to `80`. Default: `24`.
+- `offset`: how far it falls `[right, down]`, each `-80` to `80`. Default: `[0, 8]`.
+- `color`: hex. Default: `"#000000ff"`.
+
+### Backdrop
+
+What shows behind the cards, under `look.backdrop`, under `dim`'s shade. The cards keep the
+sharp wallpaper.
+
+- `blur`: how much the wallpaper blurs, `0` (sharp, default) to `100`.
+- `color`: hex, in place of the wallpaper; unset (default) for the wallpaper.
+
+### Panel
+
+A rounded panel under the cards, round where they rest, under `look.panel`. It fades in and out
+with the backdrop and glides along as a layout that follows the selection turns.
+
+- `color`: its fill, hex; unset (default) for no panel.
+- `padding`: space between its edges and the cards, `0` to `120`. Default: `24`.
+- `corner_radius`: `0` to `64`. Default: `20`.
+- `header`: whether its top shows the selected window's title, or the selected workspace's
+  name, in `text`. Room for it is kept above the cards. Shown even without a `color`.
+  Default: `false`.
+- `header_size`: height of the header's text, `8` to `40`. Default: `16`.
+
+```yaml
+overview:
+  label_position: "inside_bottom"
+  windows:
+    previews: false
+    icons: true
+    titles: true
+  transition: "rise"
+  look:
+    colors:
+      label: "#ffffffcc"
+    outline:
+      width: 3
+    shadow:
+      opacity: 0.45
+      blur: 30
+      offset: [0, 10]
+    backdrop:
+      blur: 40
+    panel:
+      color: "#1c1c20b3"
+      padding: 28
+      corner_radius: 24
+      header: true
 ```
 
 ## Moving from the old overview

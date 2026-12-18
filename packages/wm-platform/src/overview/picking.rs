@@ -140,6 +140,7 @@ impl Overview {
       })
       .collect::<Vec<_>>();
     let mut moved = Vec::new();
+    let mut fonts = self.fonts.as_mut().map(|(_, fonts)| fonts);
     for (index, (screen, (card, window))) in
       self.screens.iter_mut().zip(cards).enumerate()
     {
@@ -147,6 +148,11 @@ impl Overview {
         Ok(true) => moved.push(index),
         Ok(false) => {}
         Err(err) => tracing::debug!("Failed to mark the selection: {err}"),
+      }
+      if let Some(fonts) = &mut fonts {
+        if let Err(err) = screen.show_header(fonts) {
+          tracing::debug!("Failed to show the panel's header: {err}");
+        }
       }
     }
     self.restate(&moved);

@@ -71,6 +71,11 @@ pub(super) fn overview_frame(
       font_family: look.font_family.clone(),
       cards: overview.cards(),
       search: overview.search.clone(),
+      label: colors.label.unwrap_or(colors.text),
+      outline: look.outline,
+      shadow: look.shadow,
+      backdrop: look.backdrop,
+      panel: look.panel,
     },
     // A dock takes no keyboard, so never shows the panel.
     settings: overview

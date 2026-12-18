@@ -9,10 +9,9 @@ use windows::{
   Foundation::Numerics::{Vector2, Vector3},
   Win32::Foundation::{HWND, RECT},
   UI::Composition::{
-    CompositionColorBrush, CompositionPropertySet,
+    CompositionBrush, CompositionColorBrush, CompositionPropertySet,
     CompositionRoundedRectangleGeometry, CompositionSpriteShape,
-    CompositionSurfaceBrush, Compositor, ContainerVisual, ShapeVisual,
-    SpriteVisual,
+    Compositor, ContainerVisual, ShapeVisual, SpriteVisual,
   },
 };
 
@@ -58,6 +57,11 @@ const ON_CARD_CORNER: &str =
 const ON_CARD_BORDER_CORNER: &str = "Vector2(1, 1) * \
   (s.BorderRadius + (s.CardBorderRadius - s.BorderRadius) * (1 - p.Real))";
 
+/// A tile's opacity: as the window fades, and gone on the desktop, where
+/// the window shows as it is.
+const TILE_OPACITY: &str =
+  "s.Alpha * s.Lift * (1 - s.Miss * s.MissFade) * (1 - p.Real)";
+
 /// Its badge's opacity: as the window fades, and gone on the desktop.
 const BADGE_OPACITY: &str =
   "s.Alpha * s.Lift * (1 - s.Miss * s.MissFade) * (1 - p.Real)";
@@ -73,6 +77,9 @@ pub(super) struct WindowLook {
   pub corner_radius: Option<f32>,
 
   pub badge: Option<BadgeLook>,
+
+  /// A tile of this color in place of its capture, if set.
+  pub tile: Option<Color>,
 }
 
 /// A window's visual on a card: a sprite and its border on each of its
@@ -145,7 +152,11 @@ struct WindowCopy {
 
 /// What every copy of a window draws with, shared between them.
 struct Brushes {
-  window: CompositionSurfaceBrush,
+  window: CompositionBrush,
+
+  /// Whether `window` is a tile, which shows on the card only: on the
+  /// desktop, the window itself shows.
+  is_tile: bool,
   /// The capture's `Ready`.
   ready: CompositionPropertySet,
   /// The window's own properties.
@@ -224,6 +235,7 @@ impl WindowVisual {
     self.detach();
     let brushes = Brushes {
       window: self.feed.brush().clone(),
+      is_tile: self.feed.is_tile(),
       ready: self.feed.ready().clone(),
       props: self.props.clone(),
       border: self.border_brush.clone(),
@@ -643,6 +655,7 @@ fn copy(
 ) -> windows::core::Result<WindowCopy> {
   let Brushes {
     window: brush,
+    is_tile,
     ready,
     props,
     border: border_brush,
@@ -661,7 +674,9 @@ fn copy(
 
   let sprite = compositor.CreateSpriteVisual()?;
   sprite.SetBrush(brush)?;
-  fade(&sprite.cast()?, "f.Ready")?;
+  if !*is_tile {
+    fade(&sprite.cast()?, "f.Ready")?;
+  }
   let corners = compositor.CreateRoundedRectangleGeometry()?;
   sprite
     .SetClip(&compositor.CreateGeometricClipWithGeometry(&corners)?)?;
@@ -691,6 +706,9 @@ fn copy(
     card.bind_window(compositor, target, property, expression, props)
   };
   on_card(&sprite.cast()?, "Scale", ON_CARD_SCALE)?;
+  if *is_tile {
+    on_card(&sprite.cast()?, "Opacity", TILE_OPACITY)?;
+  }
   on_card(&border.cast()?, "Scale", ON_CARD_SCALE)?;
   on_card(&corners.cast()?, "CornerRadius", ON_CARD_CORNER)?;
   on_card(&geometry.cast()?, "CornerRadius", ON_CARD_BORDER_CORNER)?;
@@ -915,6 +933,7 @@ mod tests {
       gap: 10.0,
       corner_radius: Some(12.0),
       badge: None,
+      tile: None,
     };
     let shape = Shape::new(&rect, 8.0, None, &look, 0.25);
     assert!((shape.shrink.0 - 0.9).abs() < 1e-6);

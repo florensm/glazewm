@@ -27,7 +27,9 @@ fn example(name: &str) -> OverviewCards {
 /// the config reads.
 fn under(heading: &str) -> OverviewCards {
   let name = heading.trim();
-  let after = DOCS
+  // `.gitattributes` checks the docs out with CRLF line ends.
+  let docs = DOCS.replace("\r\n", "\n");
+  let after = docs
     .split_once(heading)
     .unwrap_or_else(|| panic!("no example {name}"))
     .1;
