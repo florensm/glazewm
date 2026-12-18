@@ -41,10 +41,11 @@ use super::{
   settings_panel::SettingsPanel,
   shadow::ShadowLook,
   style::{
-    OverviewCardWindows, OverviewCards, OverviewPose, OverviewSearch,
-    OverviewSearchPosition, OverviewTransition,
+    OverviewCardWindows, OverviewCards, OverviewMinimizedWindows,
+    OverviewPose, OverviewSearch, OverviewSearchPosition,
+    OverviewTransition,
   },
-  window_visual::WindowLook,
+  window_visual::{MinimizedLook, WindowLook},
 };
 use crate::{
   overview::settings::{SettingsFocus, SettingsPart},
@@ -1239,21 +1240,34 @@ fn window_look(
   scale_factor: f32,
   window: HWND,
 ) -> WindowLook {
+  let badge = |icons, titles| BadgeLook {
+    size: windows.clamped_badge_size() * scale_factor,
+    icons,
+    titles,
+    position: windows.badge_position,
+    fill: style.surface,
+    text: style.text,
+    notify: window.0,
+  };
   WindowLook {
     gap: windows.clamped_gap() * scale_factor,
     corner_radius: windows
       .clamped_corner_radius()
       .map(|radius| radius * scale_factor),
-    badge: windows.has_badge().then(|| BadgeLook {
-      size: windows.clamped_badge_size() * scale_factor,
-      icons: windows.icons,
-      titles: windows.titles,
-      position: windows.badge_position,
-      fill: style.surface,
-      text: style.text,
-      notify: window.0,
-    }),
+    badge: windows
+      .has_badge()
+      .then(|| badge(windows.icons, windows.titles)),
     tile: (!windows.previews).then_some(style.surface),
+    // A minimized window can't be captured, so its tile always tells
+    // what it is.
+    minimized: match windows.minimized {
+      OverviewMinimizedWindows::Hidden => None,
+      shown => Some(MinimizedLook {
+        is_found_only: shown == OverviewMinimizedWindows::Search,
+        tile: style.surface,
+        badge: badge(true, true),
+      }),
+    },
   }
 }
 

@@ -43,11 +43,13 @@ overview:
   # How far the card under the cursor leans toward it, in degrees.
   lean: 6
 
-  # How windows look on a card: plain tiles in place of previews, space
-  # around each, their corners, and a badge with their app's icon and title
-  # ('top', 'middle' or 'bottom').
+  # How windows look on a card: plain tiles in place of previews, when
+  # minimized ones show ('search' while a search finds them, 'always' or
+  # 'hidden'), space around each, their corners, and a badge with their
+  # app's icon and title ('top', 'middle' or 'bottom').
   # windows:
   #   previews: false
+  #   minimized: "search"
   #   gap: 6
   #   corner_radius: 10
   #   icons: true

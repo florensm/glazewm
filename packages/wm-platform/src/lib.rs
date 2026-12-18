@@ -88,9 +88,9 @@ pub use overview::{
     OverviewCards, OverviewCardsClose, OverviewCardsMoves,
     OverviewCardsOpen, OverviewEasing, OverviewEasingPreset,
     OverviewLabelPosition, OverviewLayout, OverviewLayoutRule,
-    OverviewPose, OverviewSearch, OverviewSearchField,
-    OverviewSearchMisses, OverviewSearchPosition, OverviewStaggerOrder,
-    OverviewTransition,
+    OverviewMinimizedWindows, OverviewPose, OverviewSearch,
+    OverviewSearchField, OverviewSearchMisses, OverviewSearchPosition,
+    OverviewStaggerOrder, OverviewTransition,
   },
   NativeOverview,
 };

@@ -285,8 +285,13 @@ impl Overview {
     };
     let first =
       self.selection.as_ref().map_or(self.keyboard, |s| s.screen);
-    let matches =
-      search(&self.query, &frame.screens, first, &frame.style.search);
+    let matches = search(
+      &self.query,
+      &frame.screens,
+      first,
+      &frame.style.search,
+      frame.style.cards.windows.minimized,
+    );
     let is_searching = !self.query.trim().is_empty();
 
     let style = frame.style.clone();

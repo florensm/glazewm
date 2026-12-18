@@ -45,6 +45,7 @@ overview:
   lean: 6
   windows:
     previews: true
+    minimized: "search"
     gap: 0
     corner_radius: null
     icons: false
@@ -562,6 +563,10 @@ desktop, so `transition: zoom` still ends on the desktop as it is.
   `surface` [color](#colors). Tiles take no captures and, with `icons` and `titles`, give a
   tidy map of the workspaces. As a card zooms into the desktop its tiles fade away, so
   `transition: fade` or `rise` suits them better.
+- `minimized`: when minimized windows show on their cards, which can't show what they show: as a
+  tile in the `surface` [color](#colors) with their app's icon and title, where they are
+  restored to, over the other windows. `search` (default) shows those a search finds, `always`
+  every one, and `hidden` none, nor does a search find them. Picking one restores it.
 - `gap`: space each window gives up all round, shrinking about its middle, in logical pixels on
   the card, `0` to `24`: twice this between windows that touch. Default: `0`.
 - `corner_radius`: radius of the windows' corners on the card, `0` to `48`; unset (default) as

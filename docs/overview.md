@@ -86,6 +86,10 @@ match is selected, so `enter` goes to it. A box at the top of the screen shows t
 many windows match. Where the box sits, what it matches and how misses and empty cards look are
 set under [`search`](config/Overview.md#search).
 
+Minimized windows are found too: each shows on its card as a tile with its app's icon and title,
+where it is restored to, and picking it restores it. `windows.minimized` shows them always, or
+never (then a search doesn't find them either).
+
 - `backspace` deletes a character, `ctrl+backspace` a word.
 - The first `escape` clears the search.
 
@@ -129,7 +133,8 @@ the other workspaces. Picking it, or one of its windows, summons it to that moni
 
 - Closing without a pick gives focus back to the window that had it.
 - Clicking another window closes the overview.
-- Minimized windows and a stack's hidden tabs don't show on the cards.
+- A stack's hidden tabs don't show on the cards, and minimized windows only while a search
+  finds them.
 - Windows opening, closing or moving show up right away.
 - Every window's live picture keeps running a few seconds after a close, so a quick reopen shows
   them at once.
