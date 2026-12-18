@@ -249,7 +249,12 @@ pub enum InvokeCommand {
   ToggleMinimized,
   /// Opens the overview of every monitor's workspaces, or closes it if
   /// open.
-  ToggleOverview,
+  ToggleOverview {
+    /// The preset of `overview.presets` to show, in place of
+    /// `overview.preset`.
+    #[clap(long)]
+    preset: Option<String>,
+  },
   ToggleTiling,
   /// Toggle the focused tiling window into or out of a stack container.
   ToggleStack,
@@ -650,7 +655,13 @@ mod tests {
 
     assert_eq!(
       parse(&["toggle-overview"]).unwrap(),
-      InvokeCommand::ToggleOverview
+      InvokeCommand::ToggleOverview { preset: None }
+    );
+    assert_eq!(
+      parse(&["toggle-overview", "--preset", "shelf"]).unwrap(),
+      InvokeCommand::ToggleOverview {
+        preset: Some("shelf".to_string())
+      }
     );
     assert!(parse(&["toggle-overview", "--layout", "activities"]).is_err());
   }

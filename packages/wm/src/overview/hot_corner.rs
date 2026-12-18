@@ -78,7 +78,7 @@ pub fn process_hot_corner(
     return Ok(());
   }
 
-  toggle_overview(state, config)
+  toggle_overview(state, config, None)
 }
 
 /// Whether `position` is in `corner` of `bounds`.

@@ -16,6 +16,9 @@ each card's after it, the last steps repeating. Without one, the cards sit in ro
 [examples](config/Overview.md#layout-examples) build a grid, a curved wall, a carousel, a
 coverflow, a stack and a fan; copy one and change what you like.
 
+[`presets`](config/Overview.md#presets) keep whole overviews by name, each changing only what
+differs; `toggle-overview --preset <name>` opens one, and `F2` switches between them.
+
 [`transition`](config/Overview.md#transition) picks how it comes in and goes (`zoom`, `fade`,
 `rise` or `none`), and [`easing`](config/Overview.md#easing) the curve every motion follows.
 

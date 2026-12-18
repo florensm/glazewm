@@ -87,6 +87,49 @@ overview:
 
 Lengths here are plain numbers of logical pixels, e.g. `margin: 24`, not `"24px"`.
 
+## Presets
+
+Overviews to switch between, by name, under `overview.presets`: each is the overview's own
+settings with the ones it sets changed, so a preset only lists what differs. Mappings merge key
+by key (`look: { font_family: "Arial" }` keeps the other `look` settings); anything else
+replaces what it had, lists whole.
+
+- `presets`: names, each with the settings it changes. A preset sets no `preset` or `presets`
+  of its own.
+- `preset`: the one the overview opens with; unset (default) for the overview's own settings.
+  It must name a preset.
+
+`toggle-overview --preset <name>` opens that preset instead; run while the overview shows
+another, it switches to it. In the `F2` panel, `preset` switches between them, and every
+change, and save, then goes to the preset shown, under `overview.presets.<name>`. Save or put
+back changes before switching. `hot_corner` is always the overview's own.
+
+```yaml
+overview:
+  preset: "grid"
+  presets:
+    grid: {}
+    shelf:
+      layout:
+        center: true
+        card_size: [0.3, 0.3]
+        front: { turn: 84 }
+        after: [{ x: 0.1, turn: 80 }]
+      windows: { gap: 4, corner_radius: 8 }
+    fast:
+      duration_ms: 160
+      easing: "snappy"
+      transition: "fade"
+```
+
+```yaml
+keybindings:
+  - commands: ["toggle-overview"]
+    bindings: ["alt+w"]
+  - commands: ["toggle-overview --preset shelf"]
+    bindings: ["alt+shift+w"]
+```
+
 ## Cards
 
 ### Layout
@@ -656,6 +699,8 @@ overview:
     colors:
       accent: "accent"
       surface: "#2a2a30ff"
+  preset: null
+  presets: {}
 ```
 
 ## Moving from the old overview

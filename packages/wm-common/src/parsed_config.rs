@@ -1,4 +1,4 @@
-use std::str::FromStr;
+use std::{collections::BTreeMap, str::FromStr};
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 pub use wm_platform::SpringParams;
@@ -647,6 +647,21 @@ pub struct KeybindingConfig {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default, rename_all(serialize = "camelCase"))]
 pub struct OverviewConfig {
+  /// Name of the preset the overview shows unless `toggle-overview`
+  /// names another; `None` for this config itself.
+  pub preset: Option<String>,
+
+  /// Overviews to show in its place, by name: each this one with the
+  /// settings it sets changed. Read as written by loading, which fills in
+  /// `resolved_presets`; only their names are kept here.
+  #[serde(skip_serializing)]
+  pub presets: BTreeMap<String, serde_json::Value>,
+
+  /// `presets`, each resolved over this one as the config files have
+  /// it, which loading fills in.
+  #[serde(skip)]
+  pub resolved_presets: BTreeMap<String, OverviewConfig>,
+
   /// Where each card goes.
   pub layout: OverviewLayout,
 
@@ -721,6 +736,9 @@ impl Default for OverviewConfig {
   fn default() -> Self {
     let cards = OverviewCards::default();
     Self {
+      preset: None,
+      presets: BTreeMap::new(),
+      resolved_presets: BTreeMap::new(),
       layout: cards.layout,
       layout_rules: cards.layout_rules,
       card_scale: cards.card_scale,
@@ -746,6 +764,25 @@ impl Default for OverviewConfig {
 }
 
 impl OverviewConfig {
+  /// Preset `name` as resolved, or this config itself for `None` or a
+  /// name no preset has.
+  #[must_use]
+  pub fn preset(&self, name: Option<&str>) -> &OverviewConfig {
+    name
+      .and_then(|name| self.resolved_presets.get(name))
+      .unwrap_or(self)
+  }
+
+  /// As `preset`, to change it.
+  pub fn preset_mut(&mut self, name: Option<&str>) -> &mut OverviewConfig {
+    match name.filter(|name| self.resolved_presets.contains_key(*name)) {
+      Some(name) => {
+        self.resolved_presets.entry(name.to_string()).or_default()
+      }
+      None => self,
+    }
+  }
+
   /// How the cards are laid out, sized and moved.
   #[must_use]
   pub fn cards(&self) -> OverviewCards {
@@ -2888,6 +2925,26 @@ mod tests {
     assert_eq!(config.struts.left.to_px(1000, None), 0);
     assert_eq!(config.struts.right.to_px(1000, None), 50);
     assert_eq!(ScrollingLayoutConfig::default().struts.right.amount, 0.);
+  }
+
+  #[test]
+  fn an_overview_shows_its_preset_or_itself() {
+    let mut overview = OverviewConfig::default();
+    let fast = OverviewConfig {
+      duration_ms: 120,
+      ..OverviewConfig::default()
+    };
+    overview.resolved_presets.insert("fast".to_string(), fast);
+
+    assert_eq!(overview.preset(Some("fast")).duration_ms, 120);
+    assert_eq!(overview.preset(None).duration_ms, overview.duration_ms);
+    assert_eq!(overview.preset(Some("slow")).duration_ms, 380);
+
+    overview.preset_mut(Some("fast")).duration_ms = 90;
+    overview.preset_mut(Some("slow")).duration_ms = 400;
+    assert_eq!(overview.preset(Some("fast")).duration_ms, 90);
+    assert_eq!(overview.duration_ms, 400);
+    assert_eq!(overview.resolved_presets.len(), 1);
   }
 
   #[test]

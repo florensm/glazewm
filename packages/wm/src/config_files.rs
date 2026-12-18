@@ -6,10 +6,16 @@ use std::{
 
 use anyhow::{bail, Context};
 use serde_yaml::{Mapping, Value};
-use wm_common::ParsedConfig;
+use wm_common::{OverviewConfig, ParsedConfig};
 
 /// Key of the main config file that lists the files read along with it.
 const INCLUDE_KEY: &str = "include";
+
+const OVERVIEW_KEY: &str = "overview";
+
+/// Keys of the overview's presets, and of the one it shows by default.
+const PRESETS_KEY: &str = "presets";
+const PRESET_KEY: &str = "preset";
 
 /// A config file's path and contents.
 #[derive(Clone, Debug)]
@@ -127,7 +133,7 @@ fn merge(
   };
 
   // A lone file is parsed from its text, so that errors point at a line.
-  if let [file] = files {
+  let (mut value, value_str): (ParsedConfig, _) = if let [file] = files {
     let value = serde_ignored::deserialize(
       serde_yaml::Deserializer::from_str(&file.contents),
       &mut note_unknown,
@@ -138,25 +144,110 @@ fn merge(
         display_name(&file.path, &main_dir)
       )
     })?;
+    (value, file.contents.clone())
+  } else {
+    let value = serde_ignored::deserialize(
+      Value::Mapping(merged.clone()),
+      &mut note_unknown,
+    )
+    .map_err(|err| locate_error(files, &main_dir, &err))?;
+    (value, serde_yaml::to_string(&merged)?)
+  };
 
-    return Ok(LoadedConfig {
-      value,
-      value_str: file.contents.clone(),
-      unknown_keys,
-    });
-  }
-
-  let value = serde_ignored::deserialize(
-    Value::Mapping(merged.clone()),
-    &mut note_unknown,
-  )
-  .map_err(|err| locate_error(files, &main_dir, &err))?;
+  resolve_presets(
+    &mut value.overview,
+    merged.get(OVERVIEW_KEY),
+    &mut unknown_keys,
+  )?;
 
   Ok(LoadedConfig {
     value,
-    value_str: serde_yaml::to_string(&merged)?,
+    value_str,
     unknown_keys,
   })
+}
+
+/// Resolves each of `overview`'s presets over `raw`, the overview as the
+/// config files have it: its settings, those the preset sets changed.
+/// Notes the keys a preset sets that no setting reads in `unknown_keys`.
+fn resolve_presets(
+  overview: &mut OverviewConfig,
+  raw: Option<&Value>,
+  unknown_keys: &mut Vec<String>,
+) -> anyhow::Result<()> {
+  let mut base =
+    raw.and_then(Value::as_mapping).cloned().unwrap_or_default();
+  let presets = base.remove(PRESETS_KEY);
+  base.remove(PRESET_KEY);
+
+  let presets = match presets {
+    None | Some(Value::Null) => Mapping::new(),
+    Some(Value::Mapping(presets)) => presets,
+    Some(_) => {
+      bail!("`overview.{PRESETS_KEY}` must map names to settings.")
+    }
+  };
+
+  for (name, changes) in presets {
+    let Value::String(name) = name else {
+      bail!("`overview.{PRESETS_KEY}` has a name that isn't text.");
+    };
+    let changes = match changes {
+      Value::Null => Mapping::new(),
+      Value::Mapping(changes) => changes,
+      _ => {
+        bail!("`overview.{PRESETS_KEY}.{name}` must be a map of settings.")
+      }
+    };
+    for key in [PRESET_KEY, PRESETS_KEY] {
+      if changes.contains_key(key) {
+        unknown_keys.push(format!("overview.{PRESETS_KEY}.{name}.{key}"));
+      }
+    }
+
+    let mut settings = base.clone();
+    overlay(&mut settings, changes);
+    settings.remove(PRESET_KEY);
+    settings.remove(PRESETS_KEY);
+
+    let mut unknown = Vec::new();
+    let resolved: OverviewConfig =
+      serde_ignored::deserialize(Value::Mapping(settings), |path| {
+        unknown.push(path.to_string());
+      })
+      .map_err(|err| {
+        anyhow::anyhow!("Invalid overview preset `{name}`: {err}")
+      })?;
+    // Keys of the overview's own are noted already.
+    for path in unknown {
+      if !unknown_keys.contains(&format!("overview.{path}")) {
+        unknown_keys.push(format!("overview.{PRESETS_KEY}.{name}.{path}"));
+      }
+    }
+    overview.resolved_presets.insert(name, resolved);
+  }
+
+  if let Some(name) = &overview.preset {
+    if !overview.resolved_presets.contains_key(name) {
+      bail!("`overview.{PRESET_KEY}` names no preset: `{name}`.");
+    }
+  }
+  Ok(())
+}
+
+/// `changes` laid over `target`: mappings key by key, anything else in
+/// place of what it had.
+fn overlay(target: &mut Mapping, changes: Mapping) {
+  for (key, value) in changes {
+    match (target.get_mut(&key), value) {
+      (Some(Value::Mapping(existing)), Value::Mapping(incoming)) => {
+        overlay(existing, incoming);
+      }
+      (_, value) => {
+        target.insert(key, value);
+      }
+    }
+  }
 }
 
 /// Paths listed under the main config's `include`, resolved against its
@@ -534,5 +625,50 @@ mod tests {
       .to_string();
 
     assert!(err.contains("must contain config sections"), "{err}");
+  }
+
+  #[test]
+  fn presets_change_the_overview_they_are_in() {
+    let loaded = combine(&[file(
+      "config.yaml",
+      "overview:
+  duration_ms: 500
+  margin: 10
+  look:
+    corner_radius: 4
+  preset: fast
+  presets:
+    fast:
+      duration_ms: 120
+      look: { font_family: Arial }
+      misspelled: 1
+    plain:
+",
+    )])
+    .expect("presets should load");
+
+    let overview = &loaded.value.overview;
+    let fast = overview.preset(Some("fast"));
+    assert_eq!(fast.duration_ms, 120);
+    assert!((fast.margin - 10.0).abs() < f32::EPSILON);
+    assert!((fast.look.corner_radius - 4.0).abs() < f32::EPSILON);
+    assert_eq!(fast.look.font_family, "Arial");
+    assert_eq!(overview.preset(Some("plain")).duration_ms, 500);
+    assert_eq!(overview.preset.as_deref(), Some("fast"));
+    assert_eq!(
+      loaded.unknown_keys,
+      vec!["overview.presets.fast.misspelled".to_string()]
+    );
+  }
+
+  #[test]
+  fn a_preset_must_exist_and_parse() {
+    let load = |contents: &str| combine(&[file("config.yaml", contents)]);
+    assert!(load("overview:\n  preset: nope\n").is_err());
+    assert!(load(
+      "overview:\n  presets:\n    bad:\n      duration_ms: soon\n"
+    )
+    .is_err());
+    assert!(load("overview:\n  presets: [a]\n").is_err());
   }
 }

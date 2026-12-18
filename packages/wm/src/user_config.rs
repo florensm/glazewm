@@ -684,10 +684,9 @@ mod tests {
       wm_platform::OverviewLayout::grid()
     );
     assert!(config.keybindings.iter().any(|keybinding| {
-      keybinding
-        .commands
-        .iter()
-        .any(|command| matches!(command, InvokeCommand::ToggleOverview))
+      keybinding.commands.iter().any(|command| {
+        matches!(command, InvokeCommand::ToggleOverview { .. })
+      })
     }));
     assert_eq!(config.special_workspace.name, "special");
     assert!(config.keybindings.iter().any(|keybinding| {

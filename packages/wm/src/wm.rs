@@ -1128,8 +1128,12 @@ impl WindowManager {
 
         Ok(())
       }
-      InvokeCommand::ToggleOverview => {
-        crate::overview::toggle_overview(state, config)?;
+      InvokeCommand::ToggleOverview { preset } => {
+        crate::overview::toggle_overview(
+          state,
+          config,
+          preset.as_deref(),
+        )?;
 
         Ok(())
       }

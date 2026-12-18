@@ -75,6 +75,20 @@ overview:
   #   stagger_ms: 20
   #   duration_ms: 250
 
+  # Whole overviews by name, each changing only what differs from the
+  # settings here. `toggle-overview --preset shelf` opens one, F2 switches
+  # between them, and `preset` sets the one it opens with.
+  # preset: "shelf"
+  # presets:
+  #   shelf:
+  #     layout:
+  #       center: true
+  #       front: { turn: 84 }
+  #       after: [{ x: 0.1, turn: 80 }]
+  #   fast:
+  #     duration_ms: 160
+  #     easing: "snappy"
+
   # Typing searches window titles and app names.
   # search:
   #   # 'top', 'middle' or 'bottom'.

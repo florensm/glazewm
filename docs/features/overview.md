@@ -121,6 +121,13 @@ has them. `↑` `↓` select, `←` `→` change, `Enter` saves, `Backspace` put
 `Escape` closes it. Every change goes into the config the overview is drawn from, so it shows at
 once. A setting doing nothing with the others as they are is dimmed with why.
 
+With `overview.presets`, a `preset` row on top switches the preset shown (refused with unsaved
+changes), and the panel then changes and saves into it, under `overview.presets.<name>`.
+Presets are resolved when the config loads (`config_files::resolve_presets`): each is the
+overview's own YAML with the preset's laid over it, read as an `OverviewConfig`, its unknown
+keys noted with the rest. After a save, the presets are read again, so they follow the
+overview's own settings as saved.
+
 Saving rewrites only the changed settings' lines, in the file that sets them
 (`config_edit.rs`), and only once sure that the files still read as when loaded and that they
 then load as shown; otherwise it writes nothing and says why.

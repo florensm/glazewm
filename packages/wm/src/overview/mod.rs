@@ -61,16 +61,21 @@ pub struct Overview {
   settings: SettingsSession,
 }
 
-/// Colors of an open overview, resolved once per open, since they can be
-/// read from a file.
+/// What an open overview shows: its preset, and its colors, resolved
+/// once per open since they can be read from a file.
 struct OpenOverview {
+  /// Name of the preset of `overview.presets` it shows; `None` for the
+  /// overview's own settings.
+  preset: Option<String>,
+
   accent: Color,
 }
 
 impl OpenOverview {
-  fn resolve(config: &UserConfig) -> Self {
-    let overview = &config.value.overview;
+  fn resolve(config: &UserConfig, preset: Option<String>) -> Self {
+    let overview = config.value.overview.preset(preset.as_deref());
     Self {
+      preset,
       accent: overview
         .look
         .colors
@@ -184,12 +189,31 @@ impl Overview {
     action: OverviewSettingsAction,
     config: &mut UserConfig,
   ) {
-    let is_changed = self.settings.act(action, config);
+    let Some(open) = &self.open else {
+      return;
+    };
+    let mut preset = open.preset.clone();
+    let is_changed = self.settings.act(action, config, &mut preset);
 
     // Its colors can be set as ones it resolves, e.g. `"accent"`.
-    if is_changed && self.open.is_some() {
-      self.open = Some(OpenOverview::resolve(config));
+    if is_changed {
+      self.open = Some(OpenOverview::resolve(config, preset));
     }
+  }
+
+  /// Shows preset `name` in the open overview, unless the settings panel
+  /// has changes to it not saved.
+  fn show_preset(&mut self, name: Option<String>, config: &UserConfig) {
+    let preset =
+      self.open.as_ref().and_then(|open| open.preset.as_deref());
+    if self.settings.has_changes(&config.value.overview, preset) {
+      tracing::warn!(
+        "Not switching the overview's preset: save or revert the settings \
+         panel's changes first."
+      );
+      return;
+    }
+    self.open = Some(OpenOverview::resolve(config, name));
   }
 
   /// Takes in that the config was loaded again, which drops changes made
@@ -247,7 +271,7 @@ pub fn route_keybinding(commands: &[InvokeCommand]) -> KeyRoute {
   let is_the_wms = |command: &InvokeCommand| {
     matches!(
       command,
-      InvokeCommand::ToggleOverview
+      InvokeCommand::ToggleOverview { .. }
         | InvokeCommand::ShellExec { .. }
         | InvokeCommand::WmDisableBindingMode { .. }
         | InvokeCommand::WmExit
@@ -318,15 +342,32 @@ fn overview_input(command: &InvokeCommand) -> Option<OverviewInput> {
 pub fn toggle_overview(
   state: &mut WmState,
   config: &UserConfig,
+  preset: Option<&str>,
 ) -> anyhow::Result<()> {
-  if state.overview.is_open() {
-    if let Some(native) = &state.overview.native {
+  let overview = &config.value.overview;
+  if let Some(name) = preset {
+    if !overview.resolved_presets.contains_key(name) {
+      anyhow::bail!("No overview preset `{name}` in `overview.presets`.");
+    }
+  }
+
+  if let Some(open) = &state.overview.open {
+    // Named another preset than it shows: shows that one instead.
+    if preset.is_some_and(|name| open.preset.as_deref() != Some(name)) {
+      state
+        .overview
+        .show_preset(preset.map(str::to_string), config);
+      sync_overview(state, config);
+    } else if let Some(native) = &state.overview.native {
       native.toggle();
     }
     return Ok(());
   }
 
-  let open = OpenOverview::resolve(config);
+  let preset = preset
+    .map(str::to_string)
+    .or_else(|| overview.preset.clone());
+  let open = OpenOverview::resolve(config, preset);
   let frame = overview_frame(state, &open, config);
   if frame.screens.is_empty() {
     anyhow::bail!("No monitors to show the overview on.");

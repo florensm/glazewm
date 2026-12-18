@@ -48,7 +48,7 @@ pub(super) fn overview_frame(
     })
     .collect();
 
-  let overview = &config.value.overview;
+  let overview = config.value.overview.preset(open.preset.as_deref());
   let look = &overview.look;
   let colors = &look.colors;
 
@@ -449,6 +449,7 @@ mod tests {
     config: &crate::user_config::UserConfig,
   ) -> wm_platform::OverviewFrame {
     let open = crate::overview::OpenOverview {
+      preset: None,
       accent: wm_platform::Color::from_abgr(0),
     };
     super::overview_frame(state, &open, config)

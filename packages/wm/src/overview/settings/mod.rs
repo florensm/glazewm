@@ -34,6 +34,10 @@ pub struct SettingsSession {
   note: Option<OverviewSettingsNote>,
 }
 
+/// The row choosing which of `overview.presets` the panel shows and
+/// changes, past every setting's id.
+const PRESET_ROW: OverviewSettingId = OverviewSettingId(u32::MAX);
+
 /// The setting of `id`, its index in `SETTINGS`.
 fn setting_of(
   id: OverviewSettingId,
@@ -51,41 +55,65 @@ impl SettingsSession {
     if !self.is_open {
       return None;
     }
-    let overview = &config.value.overview;
+    let preset = open.preset.as_deref();
+    let overview = config.value.overview.preset(preset);
     let saved = self.saved.as_ref();
-    let groups = Group::ALL
+    let presets = preset_row(&config.value.overview, preset).map(|row| {
+      OverviewSettingGroup {
+        title: "Preset".to_string(),
+        rows: vec![row],
+      }
+    });
+    let groups = presets
       .into_iter()
-      .map(|group| OverviewSettingGroup {
-        title: group.title().to_string(),
-        rows: SETTINGS
-          .iter()
-          .zip(0..)
-          .filter(|(setting, _)| setting.group == group)
-          .map(|(setting, id)| {
-            row(setting, OverviewSettingId(id), overview, saved, open)
-          })
-          .collect(),
-      })
+      .chain(Group::ALL.into_iter().map(|group| {
+        OverviewSettingGroup {
+          title: group.title().to_string(),
+          rows: SETTINGS
+            .iter()
+            .zip(0..)
+            .filter(|(setting, _)| setting.group == group)
+            .map(|(setting, id)| {
+              row(setting, OverviewSettingId(id), overview, saved, open)
+            })
+            .collect(),
+        }
+      }))
       .filter(|group| !group.rows.is_empty())
       .collect();
 
     Some(Arc::new(OverviewSettings {
       groups,
-      unsaved: self.changes(overview).len(),
+      unsaved: self.changes(overview, preset).len(),
       note: self.note.clone(),
     }))
   }
 
-  /// Carries out `action`. Returns whether the overview's settings
-  /// changed.
+  /// Whether `overview`'s preset `preset`, the one it changes, has
+  /// changes not saved.
+  pub fn has_changes(
+    &self,
+    overview: &OverviewConfig,
+    preset: Option<&str>,
+  ) -> bool {
+    !self.changes(overview.preset(preset), preset).is_empty()
+  }
+
+  /// Carries out `action` on `preset`, the preset of `overview.presets`
+  /// the overview shows, which the panel can switch. Returns whether the
+  /// overview's settings, or its preset, changed.
   pub fn act(
     &mut self,
     action: OverviewSettingsAction,
     config: &mut UserConfig,
+    preset: &mut Option<String>,
   ) -> bool {
     self.note = None;
 
     match action {
+      OverviewSettingsAction::Step { id, steps } if id == PRESET_ROW => {
+        self.step_preset(&config.value.overview, preset, steps)
+      }
       OverviewSettingsAction::Show => {
         self.is_open = true;
         false
@@ -95,20 +123,22 @@ impl SettingsSession {
         false
       }
       OverviewSettingsAction::Step { id, steps } => {
-        self.step(id, steps, &mut config.value.overview)
+        let preset = preset.as_deref();
+        self.step(id, steps, config.value.overview.preset_mut(preset))
       }
       OverviewSettingsAction::Revert(id) => {
-        self.revert(id, &mut config.value.overview)
+        let preset = preset.as_deref();
+        self.revert(id, config.value.overview.preset_mut(preset))
       }
       OverviewSettingsAction::RevertAll => match self.saved.take() {
         Some(saved) => {
-          config.value.overview = saved;
+          *config.value.overview.preset_mut(preset.as_deref()) = saved;
           true
         }
         None => false,
       },
       OverviewSettingsAction::Save => {
-        self.note = Some(match self.save(config) {
+        self.note = Some(match self.save(config, preset.as_deref()) {
           Ok(note) => note,
           Err(err) => {
             tracing::warn!("Failed to save overview settings: {err:#}");
@@ -135,6 +165,40 @@ impl SettingsSession {
   pub fn forget_changes(&mut self) {
     self.saved = None;
     self.note = None;
+  }
+
+  /// Switches `preset` by `steps` through the overview's own settings and
+  /// its presets, unless that would leave changes not saved behind.
+  fn step_preset(
+    &mut self,
+    overview: &OverviewConfig,
+    preset: &mut Option<String>,
+    steps: i32,
+  ) -> bool {
+    if !self.is_open {
+      return false;
+    }
+    if self.has_changes(overview, preset.as_deref()) {
+      self.note = Some(OverviewSettingsNote {
+        text: "Save or revert the changes before switching presets."
+          .to_string(),
+        is_error: true,
+      });
+      return false;
+    }
+
+    let choices = std::iter::once(None)
+      .chain(overview.resolved_presets.keys().cloned().map(Some))
+      .collect::<Vec<_>>();
+    let at = choices.iter().position(|choice| choice == preset);
+    let Some(next) = stepped_choice(&choices, at, steps) else {
+      return false;
+    };
+    let is_changed = next != preset;
+    preset.clone_from(next);
+    // Any changes were undone again; the next preset's start afresh.
+    self.saved = None;
+    is_changed
   }
 
   /// Steps setting `id` on to the first value that leaves the overview's
@@ -207,17 +271,26 @@ impl SettingsSession {
     self.saved.get_or_insert(previous);
   }
 
-  /// The settings that differ from what the config files have, as edits
-  /// writing them in.
-  fn changes(&self, overview: &OverviewConfig) -> Vec<SettingEdit> {
+  /// The settings of `overview`, preset `preset`'s if given, that differ
+  /// from what the config files have, as edits writing them in.
+  fn changes(
+    &self,
+    overview: &OverviewConfig,
+    preset: Option<&str>,
+  ) -> Vec<SettingEdit> {
     let Some(saved) = &self.saved else {
       return Vec::new();
     };
     SETTINGS
       .iter()
       .filter_map(|setting| {
-        changed_text(setting, overview, saved)
-          .map(|value| edit(["overview"], setting.key, value))
+        let value = changed_text(setting, overview, saved)?;
+        Some(match preset {
+          Some(name) => {
+            edit(["overview", "presets", name], setting.key, value)
+          }
+          None => edit(["overview"], setting.key, value),
+        })
       })
       .collect()
   }
@@ -227,8 +300,10 @@ impl SettingsSession {
   fn save(
     &mut self,
     config: &mut UserConfig,
+    preset: Option<&str>,
   ) -> anyhow::Result<OverviewSettingsNote> {
-    let edits = self.changes(&config.value.overview);
+    let shown = config.value.overview.preset(preset);
+    let edits = self.changes(shown, preset);
     let Some(saved) = self.saved.as_ref().filter(|_| !edits.is_empty())
     else {
       self.saved = None;
@@ -239,7 +314,8 @@ impl SettingsSession {
     };
 
     let files = config_files::read_files(&config.path)?;
-    if !is_same(&config_files::combine(&files)?.value.overview, saved)? {
+    let loaded = config_files::combine(&files)?.value.overview;
+    if !is_same(loaded.preset(preset), saved)? {
       anyhow::bail!(
         "The config files changed since they were loaded; reload the \
          config first."
@@ -248,7 +324,8 @@ impl SettingsSession {
 
     let edited = config_edit::edited_files(&files, &edits)?;
     let loaded = config_files::combine(&with_edited(&files, &edited))?;
-    if !is_same(&loaded.value.overview, &config.value.overview)? {
+    let overview = &loaded.value.overview;
+    if !is_same(overview.preset(preset), shown)? {
       anyhow::bail!(
         "The edited config files wouldn't load as shown; nothing was \
          written."
@@ -268,6 +345,8 @@ impl SettingsSession {
     tracing::info!("Saved {} overview settings.", edits.len());
     self.saved = None;
     config.value_str = loaded.value_str;
+    // Its presets follow the overview's own settings as saved.
+    config.value.overview = loaded.value.overview;
 
     let names = edited
       .iter()
@@ -279,6 +358,44 @@ impl SettingsSession {
       is_error: false,
     })
   }
+}
+
+/// The row switching between the overview's own settings and its
+/// presets, if it has any.
+fn preset_row(
+  overview: &OverviewConfig,
+  preset: Option<&str>,
+) -> Option<OverviewSettingRow> {
+  if overview.resolved_presets.is_empty() {
+    return None;
+  }
+  Some(OverviewSettingRow {
+    id: PRESET_ROW,
+    label: "preset".to_string(),
+    value: preset.unwrap_or("none").to_string(),
+    swatch: None,
+    is_changed: false,
+    help: "Which of overview.presets the overview shows, and this panel \
+           changes and saves into; none for the overview's own settings. \
+           overview.preset sets the one it opens with."
+      .to_string(),
+    inert: None,
+  })
+}
+
+/// The choice `steps` from `at` in `choices`, going round; the first
+/// for none yet.
+fn stepped_choice<T>(
+  choices: &[T],
+  at: Option<usize>,
+  steps: i32,
+) -> Option<&T> {
+  let count = i64::try_from(choices.len())
+    .ok()
+    .filter(|count| *count > 0)?;
+  let at =
+    at.map_or(0, |at| i64::try_from(at).unwrap_or(0) + i64::from(steps));
+  choices.get(usize::try_from(at.rem_euclid(count)).ok()?)
 }
 
 /// `files`, those of `edited` in place of their own.
@@ -615,6 +732,7 @@ mod tests {
 
   fn open() -> OpenOverview {
     OpenOverview {
+      preset: None,
       accent: Color {
         r: 1,
         g: 2,
@@ -647,7 +765,7 @@ mod tests {
   fn shown_session() -> SettingsSession {
     let mut session = SettingsSession::default();
     let mut config = UserConfig::from_parsed(ParsedConfig::default());
-    session.act(OverviewSettingsAction::Show, &mut config);
+    session.act(OverviewSettingsAction::Show, &mut config, &mut None);
     session
   }
 
@@ -711,10 +829,13 @@ mod tests {
       for steps in [1, -1, 5] {
         let mut config = config_of(&files);
         let mut session = shown_session();
-        session
-          .act(OverviewSettingsAction::Step { id, steps }, &mut config);
+        session.act(
+          OverviewSettingsAction::Step { id, steps },
+          &mut config,
+          &mut None,
+        );
 
-        let edits = session.changes(&config.value.overview);
+        let edits = session.changes(&config.value.overview, None);
         let edited =
           config_edit::edited_files(&files, &edits).expect("edits");
         let saved = config_of(&with_edited(&files, &edited));
@@ -766,6 +887,7 @@ mod tests {
         steps: 1,
       },
       &mut config,
+      &mut None,
     );
     assert_eq!(config.value.overview.transition, OverviewTransition::None);
     session.act(
@@ -774,6 +896,7 @@ mod tests {
         steps: 1,
       },
       &mut config,
+      &mut None,
     );
     assert_eq!(config.value.overview.transition, OverviewTransition::Zoom);
     session.act(
@@ -782,6 +905,7 @@ mod tests {
         steps: -1,
       },
       &mut config,
+      &mut None,
     );
     assert_eq!(config.value.overview.transition, OverviewTransition::None);
   }
@@ -817,6 +941,7 @@ mod tests {
         steps: 1,
       },
       &mut config,
+      &mut None,
     );
     session.act(
       OverviewSettingsAction::Step {
@@ -824,6 +949,7 @@ mod tests {
         steps: -5,
       },
       &mut config,
+      &mut None,
     );
     let shown = panel(&session, &config);
     assert_eq!(row_value(&shown, "margin"), ("40 px".to_string(), true));
@@ -833,18 +959,22 @@ mod tests {
     );
     assert_eq!(shown.unsaved, 2);
 
-    session.act(OverviewSettingsAction::Revert(margin), &mut config);
+    session.act(
+      OverviewSettingsAction::Revert(margin),
+      &mut config,
+      &mut None,
+    );
     let shown = panel(&session, &config);
     assert_eq!(row_value(&shown, "margin"), ("32 px".to_string(), false));
     assert_eq!(shown.unsaved, 1);
 
-    session.act(OverviewSettingsAction::RevertAll, &mut config);
+    session.act(OverviewSettingsAction::RevertAll, &mut config, &mut None);
     assert_eq!(panel(&session, &config).unsaved, 0);
     assert!(
       (config.value.overview.look.corner_radius - 10.0).abs() < 1e-6
     );
 
-    session.act(OverviewSettingsAction::Close, &mut config);
+    session.act(OverviewSettingsAction::Close, &mut config, &mut None);
     assert!(session.panel(&config, &open()).is_none());
   }
 
@@ -881,9 +1011,10 @@ mod tests {
           steps,
         },
         &mut config,
+        &mut None,
       );
     }
-    session.act(OverviewSettingsAction::Save, &mut config);
+    session.act(OverviewSettingsAction::Save, &mut config, &mut None);
     let shown = panel(&session, &config);
     assert_eq!(
       shown.note.as_ref().map(|note| note.text.as_str()),
@@ -919,10 +1050,11 @@ mod tests {
         steps: 1,
       },
       &mut config,
+      &mut None,
     );
     std::fs::write(&overview_file, after.replace("gap: 40", "gap: 44"))
       .expect("a write");
-    session.act(OverviewSettingsAction::Save, &mut config);
+    session.act(OverviewSettingsAction::Save, &mut config, &mut None);
     let note = panel(&session, &config).note.expect("a note");
     assert!(
       note.is_error && note.text.contains("reload"),
@@ -930,6 +1062,63 @@ mod tests {
       note.text
     );
     assert!(read(&overview_file).contains("margin: 72"));
+
+    let _ = std::fs::remove_dir_all(&folder);
+  }
+
+  #[test]
+  fn the_panel_switches_presets_and_saves_into_the_one_shown() {
+    let (folder, _) = sample_folder("presets");
+    let overview_file = folder.join("overview.yaml");
+    let mut contents = read(&overview_file);
+    contents.push_str("  presets:\n    fast:\n      duration_ms: 200\n");
+    std::fs::write(&overview_file, contents).expect("a write");
+    let mut config =
+      UserConfig::new(Some(folder.join("config.yaml"))).expect("a config");
+    let margin = config.value.overview.margin;
+    let mut session = shown_session();
+
+    let mut preset = None;
+    let switched = session.act(
+      OverviewSettingsAction::Step {
+        id: super::PRESET_ROW,
+        steps: 1,
+      },
+      &mut config,
+      &mut preset,
+    );
+    assert!(switched);
+    assert_eq!(preset.as_deref(), Some("fast"));
+
+    session.act(
+      OverviewSettingsAction::Step {
+        id: id_of("margin"),
+        steps: 1,
+      },
+      &mut config,
+      &mut preset,
+    );
+    // Not switched away from with changes unsaved.
+    let mut other = preset.clone();
+    session.act(
+      OverviewSettingsAction::Step {
+        id: super::PRESET_ROW,
+        steps: 1,
+      },
+      &mut config,
+      &mut other,
+    );
+    assert_eq!(other, preset);
+
+    session.act(OverviewSettingsAction::Save, &mut config, &mut preset);
+    let after = read(&overview_file);
+    assert!(after.contains("      margin: 72"), "{after}");
+    let reloaded =
+      UserConfig::new(Some(folder.join("config.yaml"))).expect("a config");
+    let overview = &reloaded.value.overview;
+    assert!((overview.margin - margin).abs() < f32::EPSILON);
+    assert!((overview.preset(Some("fast")).margin - 72.0).abs() < 1e-3);
+    assert_eq!(overview.preset(Some("fast")).duration_ms, 200);
 
     let _ = std::fs::remove_dir_all(&folder);
   }
