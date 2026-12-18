@@ -54,6 +54,10 @@ const CONTENT_FIT: &str = "Matrix4x4.CreateScale(Vector3(\
 
 /// The clip's corners, in the card's own pixels: `Radius` on screen
 /// whatever its scale.
+/// How far a bent card's strip reaches under a neighbour, `Seam` screen
+/// pixels whatever the card's scale.
+const STRIP_SEAM: &str = "-Seam / Max(p.Scale, 0.01)";
+
 const CARD_CORNER: &str =
   "Vector2(p.Radius / Max(p.Scale, 0.01), p.Radius / Max(p.Scale, 0.01))";
 
@@ -269,6 +273,31 @@ impl CardProps {
     #[allow(clippy::cast_precision_loss)]
     animation.SetScalarParameter(h!("n"), STRIPS as f32)?;
     strip.StartAnimation(h!("TransformMatrix"), &animation)
+  }
+
+  /// Has a strip's `clip` reach under its neighbours, `seam` screen pixels
+  /// on each side with one. Must run on the composition thread.
+  pub fn bind_seams(
+    &self,
+    compositor: &Compositor,
+    clip: &CompositionObject,
+    seam: f32,
+    sides: [bool; 2],
+  ) -> windows::core::Result<()> {
+    for (side, has_neighbour) in
+      ["LeftInset", "RightInset"].into_iter().zip(sides)
+    {
+      if !has_neighbour {
+        continue;
+      }
+      let animation = compositor.CreateExpressionAnimationWithExpression(
+        &HSTRING::from(STRIP_SEAM),
+      )?;
+      animation.SetReferenceParameter(h!("p"), &self.props)?;
+      animation.SetScalarParameter(h!("Seam"), seam)?;
+      clip.StartAnimation(&HSTRING::from(side), &animation)?;
+    }
+    Ok(())
   }
 
   /// Rounds `clip`'s corners by the card's `Radius` on screen. Must run on

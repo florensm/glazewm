@@ -17,8 +17,7 @@ use windows::{
   Foundation::Numerics::Vector3,
   Win32::Foundation::{HWND, RECT},
   UI::Composition::{
-    CompositionSurfaceBrush, ContainerVisual, InsetClip, SpriteVisual,
-    Visual,
+    CompositionSurfaceBrush, ContainerVisual, SpriteVisual, Visual,
   },
 };
 
@@ -35,9 +34,11 @@ use crate::{
   OverviewWorkspace, Rect,
 };
 
-/// How far each strip of a bent card reaches under its neighbours, in the
-/// card's pixels, so no hairline shows between them.
-const SEAM: f32 = 0.75;
+/// How far each strip of a bent card reaches under its neighbours, in
+/// screen pixels, so no hairline shows between them. Composition softens
+/// a transformed visual's edges, so meeting edges would each be half
+/// see-through; reaching under covers them with drawn card instead.
+const SEAM: f32 = 1.5;
 
 /// How a screen's cards look, alike for each.
 pub(super) struct CardLook {
@@ -229,7 +230,14 @@ impl Card {
         (0..STRIPS)
           .map(|index| {
             let strip = compositor.CreateContainerVisual()?;
-            strip.SetClip(&compositor.CreateInsetClip()?)?;
+            let clip = compositor.CreateInsetClip()?;
+            props.bind_seams(
+              &compositor,
+              &clip.cast()?,
+              SEAM,
+              [index > 0, index + 1 < STRIPS],
+            )?;
+            strip.SetClip(&clip)?;
             #[allow(clippy::cast_precision_loss)]
             let k = (index as f32 + 0.5) / STRIPS as f32 - 0.5;
             props.bind_strip(&compositor, &strip.cast()?, k)?;
@@ -263,12 +271,6 @@ impl Card {
       #[allow(clippy::cast_precision_loss)]
       let left = index as f32 * strip_width;
       strip.SetSize(size(strip_width.min(width - left), height))?;
-      // Antialiased, neighbouring strips' shared edges would each be half
-      // see-through, letting a hairline of what is behind show. Each
-      // reaches under its neighbours instead; the card's own edges stay.
-      let clip = strip.Clip()?.cast::<InsetClip>()?;
-      clip.SetLeftInset(if index == 0 { 0.0 } else { -SEAM })?;
-      clip.SetRightInset(if index + 1 == STRIPS { 0.0 } else { -SEAM })?;
       face.shift(left)?;
     }
     Ok(())
