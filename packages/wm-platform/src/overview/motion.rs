@@ -77,7 +77,7 @@ const LABEL_PLACE: &str = "Matrix4x4.CreateTranslation(Vector3(this.Target.Size.
 
 /// The outline's and shadow's lengths, in the card's own pixels: screen
 /// pixels whatever its scale.
-const PER_SCALE: &str = "1 / Max(p.Scale, 0.01)";
+const PER_SCALE: &str = "(1 / Max(p.Scale, 0.01))";
 
 /// Strip `k` of a bent card's `n`, in the card's own pixels: shrunk to
 /// the chord between its ends on the arc, turned about the vertical alone
