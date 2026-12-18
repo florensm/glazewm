@@ -55,6 +55,7 @@ overview:
     misses: "dim"
     miss_opacity: 0.35
     empty_card_dim: 0
+    gather: false
   hot_corner:
     corner: "none"
     delay_ms: 300
@@ -331,8 +332,33 @@ How the search looks and what it matches, under `overview.search`. See
   are.
 - `miss_opacity`: how opaque a dimmed miss stays, `0` to `1`. Default: `0.35`.
 - `empty_card_dim`: how dark a card with no matching window turns, `0` to `0.9`. Default: `0`.
+- `gather`: whether the cards with hits gather in the middle, laid out as if they were the only
+  ones, while the rest go out of sight. The arrow keys then step through the hits alone.
+  Default: `false`.
 
-To move, shrink or turn cards by whether they hold a hit, see [States](#states).
+To move, shrink or turn cards by whether they hold a hit, see [States](#states). States apply
+to gathered cards too, from where they gather.
+
+A bookshelf whose search pulls the hits together, half out of the shelf:
+
+```yaml
+overview:
+  layout: "custom"
+  custom_layout:
+    follow_selection: false
+    hide_backs: false
+    card_size: [0.36, 0.56]
+    shown: 12
+    front: { x: -0.4, turn: 84 }
+    after:
+      - { x: -0.3, turn: 80 }
+  states:
+    selected: { turn: -64, y: -0.26, z: 0.04, scale: 0.85 }
+    hit: { turn: -30, z: 0.05 }
+  search:
+    gather: true
+    misses: "none"
+```
 
 ```yaml
 overview:

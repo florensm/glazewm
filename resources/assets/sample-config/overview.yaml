@@ -62,6 +62,8 @@ overview:
   #   misses: "dim"
   #   # How dark cards with no hits turn.
   #   empty_card_dim: 0
+  #   # Gather the cards with hits in the middle, hiding the rest.
+  #   gather: false
 
   # How cards move from where the layout puts them: the selected one, and
   # while searching, those with hits and those without. Each takes x, y, z,

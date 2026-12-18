@@ -572,6 +572,22 @@ impl Overview {
     });
   }
 
+  /// The cards of `screen` the keys step through, in order: a search's
+  /// gathered hits, else every one.
+  fn steppable(&self, screen: usize) -> Vec<usize> {
+    if let Some(cards) =
+      self.screens.get(screen).and_then(Screen::gathered_cards)
+    {
+      return cards.to_vec();
+    }
+    let count = self
+      .frame
+      .as_ref()
+      .and_then(|frame| frame.screens.get(screen))
+      .map_or(0, |screen| screen.workspaces.len());
+    (0..count).collect()
+  }
+
   /// Selects the card beside the selected one in `direction`, or past a
   /// screen's left or right edge, the nearest of the screen beside it.
   fn move_selection(&mut self, direction: Direction) {
@@ -581,42 +597,38 @@ impl Overview {
     let from = selection.screen;
     let columns_of =
       |screen: usize| self.screens.get(screen).map_or(1, Screen::columns);
-    let count_of = |screen: usize| {
-      self
-        .frame
-        .as_ref()
-        .and_then(|frame| frame.screens.get(screen))
-        .map_or(0, |screen| screen.workspaces.len())
-    };
+    let cards = self.steppable(from);
     let index = self.card_index(from, &selection.workspace).unwrap_or(0);
+    let at = cards.iter().position(|&card| card == index).unwrap_or(0);
     let columns = columns_of(from);
-    let stepped = step_in_grid(index, count_of(from), columns, direction);
+    let stepped = step_in_grid(at, cards.len(), columns, direction);
 
     let beside = match direction {
-      Direction::Left if stepped == index => from.checked_sub(1),
-      Direction::Right if stepped == index => {
+      Direction::Left if stepped == at => from.checked_sub(1),
+      Direction::Right if stepped == at => {
         Some(from + 1).filter(|screen| *screen < self.screens.len())
       }
       _ => None,
     };
     let (screen, card) = match beside {
       Some(screen) => {
-        let (count, columns) =
-          (count_of(screen), columns_of(screen).max(1));
-        let row =
-          (index / columns.max(1)).min(count.saturating_sub(1) / columns);
-        let card = match direction {
+        let cards = self.steppable(screen);
+        let (count, columns) = (cards.len(), columns_of(screen).max(1));
+        let row = (at / columns).min(count.saturating_sub(1) / columns);
+        let at = match direction {
           Direction::Left => {
             (row * columns + columns - 1).min(count.saturating_sub(1))
           }
           _ => row * columns,
         };
-        (screen, card)
+        (screen, cards.get(at).copied())
       }
-      None => (from, stepped),
+      None => (from, cards.get(stepped).copied()),
     };
 
-    if let Some(workspace) = self.workspace_name(screen, card) {
+    if let Some(workspace) =
+      card.and_then(|card| self.workspace_name(screen, card))
+    {
       self.select(
         Selection {
           screen,
@@ -628,23 +640,22 @@ impl Overview {
     }
   }
 
-  /// Selects the card `to` gives for the selected one's index and the
-  /// count of cards on its screen.
+  /// Selects the card `to` gives for the selected one's place among the
+  /// cards the keys step through on its screen, and their count.
   fn step_card(&mut self, to: impl Fn(usize, usize) -> usize) {
     let Some(selection) = &self.selection else {
       return;
     };
     let screen = selection.screen;
-    let Some(count) = self
-      .frame
-      .as_ref()
-      .and_then(|frame| frame.screens.get(screen))
-      .map(|screen| screen.workspaces.len())
-    else {
+    let cards = self.steppable(screen);
+    if cards.is_empty() {
       return;
-    };
+    }
     let index = self.card_index(screen, &selection.workspace).unwrap_or(0);
-    if let Some(workspace) = self.workspace_name(screen, to(index, count))
+    let at = cards.iter().position(|&card| card == index).unwrap_or(0);
+    let card = cards.get(to(at, cards.len())).copied();
+    if let Some(workspace) =
+      card.and_then(|card| self.workspace_name(screen, card))
     {
       self.select(
         Selection {

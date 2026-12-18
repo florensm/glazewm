@@ -428,6 +428,15 @@ pub(super) static SETTINGS: &[Setting<OverviewConfig>] = &[
      names.",
   ),
   setting(
+    "search.gather",
+    Group::Search,
+    choice(&["false", "true"]),
+    field!(search.gather),
+    never,
+    "Whether the cards with hits gather in the middle, laid out as if \
+     alone, and the rest go.",
+  ),
+  setting(
     "search.fuzzy",
     Group::Search,
     choice(&["false", "true"]),

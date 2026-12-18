@@ -339,6 +339,10 @@ pub struct OverviewSearch {
   /// How dark a card with no matching window turns, from 0 (not at all)
   /// to 0.9.
   pub empty_card_dim: f32,
+
+  /// Whether the cards with hits gather, laid out as if alone, and the
+  /// rest go.
+  pub gather: bool,
 }
 
 impl Default for OverviewSearch {
@@ -356,6 +360,7 @@ impl Default for OverviewSearch {
       ],
       fuzzy: false,
       empty_card_dim: 0.0,
+      gather: false,
     }
   }
 }

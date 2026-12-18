@@ -282,6 +282,44 @@ pub(super) struct Arranged {
   pub columns: usize,
 }
 
+/// `count` cards gathered from the rest, e.g. a search's hits: laid out
+/// as `arrange` lays out that many, and in layouts that neither follow
+/// the selection nor fill the room, moved so they sit about the middle.
+pub(super) fn gather(
+  style: &OverviewCards,
+  room: &Room,
+  count: usize,
+  front: usize,
+) -> Arranged {
+  let mut arranged = arrange(style, room, count, front);
+  if style.follows_selection() || style.layout.has_rows() {
+    return arranged;
+  }
+  let spread = |value: fn(&Pose) -> f32| {
+    let values = arranged.poses.iter().map(value);
+    let low = values.clone().fold(f32::INFINITY, f32::min);
+    let high = values.fold(f32::NEG_INFINITY, f32::max);
+    (low.is_finite() && high.is_finite()).then_some((low, high))
+  };
+  let (Some(xs), Some(ys)) =
+    (spread(|pose| pose.x), spread(|pose| pose.y))
+  else {
+    return arranged;
+  };
+  // Along the way they spread, the way a row or a column runs.
+  let (center_x, center_y) = room.center();
+  let (by_x, by_y) = if xs.1 - xs.0 >= ys.1 - ys.0 {
+    (center_x - f32::midpoint(xs.0, xs.1), 0.0)
+  } else {
+    (0.0, center_y - f32::midpoint(ys.0, ys.1))
+  };
+  for pose in &mut arranged.poses {
+    pose.x += by_x;
+    pose.y += by_y;
+  }
+  arranged
+}
+
 /// Each of `count` cards' pose in `style`'s layout on `room`, card
 /// `front` in front in layouts that have one.
 pub(super) fn arrange(
@@ -482,8 +520,8 @@ pub(super) fn view_matrix(room: &Room) -> Matrix {
 #[cfg(test)]
 pub(super) mod tests {
   use super::{
-    corners, shifted, stacking, stagger_ranks, strip_on_arc, strip_place,
-    strip_width, Pose, Room, STRIPS,
+    arrange, corners, gather, shifted, stacking, stagger_ranks,
+    strip_on_arc, strip_place, strip_width, Pose, Room, STRIPS,
   };
   use crate::overview::style::{
     OverviewCards, OverviewCustomLayout, OverviewCustomPose,
@@ -499,6 +537,41 @@ pub(super) mod tests {
     card_scale: 1.0,
     ring_radius: 0.42 * 2560.0,
   };
+
+  #[test]
+  fn gathered_cards_sit_about_the_middle() {
+    let style = OverviewCards {
+      layout: OverviewLayout::Custom,
+      custom_layout: OverviewCustomLayout {
+        follow_selection: false,
+        front: OverviewCustomPose {
+          x: Some(-0.4),
+          ..OverviewCustomPose::default()
+        },
+        after: vec![OverviewCustomPose {
+          x: Some(-0.3),
+          ..OverviewCustomPose::default()
+        }],
+        ..OverviewCustomLayout::default()
+      },
+      ..OverviewCards::default()
+    };
+    let gathered = gather(&style, &ROOM, 3, 0);
+    let xs = gathered.poses.iter().map(|pose| pose.x).collect::<Vec<_>>();
+    let middle = ROOM.size.0 / 2.0;
+    assert!((xs[1] - middle).abs() < 1e-2, "{xs:?}");
+    assert!((xs[0] + xs[2] - 2.0 * middle).abs() < 1e-2, "{xs:?}");
+
+    // A layout following the selection keeps it where it puts it.
+    let coverflow = OverviewCards {
+      layout: OverviewLayout::Coverflow,
+      ..OverviewCards::default()
+    };
+    assert_eq!(
+      gather(&coverflow, &ROOM, 3, 1).poses,
+      arrange(&coverflow, &ROOM, 3, 1).poses
+    );
+  }
 
   #[test]
   fn staggers_go_by_place_on_screen_and_share_a_step_in_line() {

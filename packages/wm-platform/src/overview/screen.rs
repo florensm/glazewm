@@ -126,6 +126,13 @@ pub(super) struct Screen {
   /// `states.hit` and `states.miss` move.
   hits: Vec<bool>,
 
+  /// Whether a search gathers its hits, as `search.gather` has it.
+  gathers: bool,
+
+  /// The cards with hits, in order, and where they go gathered, while a
+  /// search gathers them.
+  gathered: Option<(Vec<usize>, Arranged)>,
+
   /// How cards are laid out, as of the last frame shown.
   arrangement: OverviewCards,
 
@@ -167,6 +174,8 @@ impl Screen {
       },
       selected: None,
       hits: Vec::new(),
+      gathers: false,
+      gathered: None,
       arrangement: OverviewCards::default(),
       front: None,
       look: None,
@@ -401,6 +410,36 @@ impl Screen {
       }
     }
     self.arranged = arranged;
+    self.regather(room);
+  }
+
+  /// Lays out the cards with hits on `room` as if alone, while a search
+  /// gathers them, the selected one in front where layouts have one.
+  fn regather(&mut self, room: &Room) {
+    self.gathered = None;
+    if !self.gathers || self.hits.is_empty() {
+      return;
+    }
+    let cards = self
+      .hits
+      .iter()
+      .enumerate()
+      .filter_map(|(index, is_hit)| is_hit.then_some(index))
+      .collect::<Vec<_>>();
+    let front = self
+      .front
+      .or(self.displayed)
+      .and_then(|front| cards.iter().position(|&card| card == front))
+      .unwrap_or(0);
+    let arranged =
+      layout::gather(&self.arrangement, room, cards.len(), front);
+    self.gathered = Some((cards, arranged));
+  }
+
+  /// The cards the keys step through, in order, while a search gathers
+  /// its hits; `None` for all.
+  pub(super) fn gathered_cards(&self) -> Option<&[usize]> {
+    self.gathered.as_ref().map(|(cards, _)| cards.as_slice())
   }
 
   /// Draws its cards back to front, in layouts where they overlap.
@@ -525,8 +564,12 @@ impl Screen {
     // was, so hovering doesn't move it away and back.
     hit.or_else(|| {
       let selected = self.selected?;
-      let rest = self.arranged.poses.get(selected)?;
-      input::point_on_card(rest, &room, point).map(|_| selected)
+      let rest = self.rest_pose(selected)?;
+      (rest.opacity > UNSEEN)
+        .then(|| {
+          input::point_on_card(&rest, &room, point).map(|_| selected)
+        })
+        .flatten()
     })
   }
 
@@ -606,7 +649,10 @@ impl Screen {
 
   /// Cards per row, which the arrow keys move up and down by.
   pub(super) fn columns(&self) -> usize {
-    self.arranged.columns
+    self
+      .gathered
+      .as_ref()
+      .map_or(self.arranged.columns, |(_, arranged)| arranged.columns)
   }
 
   /// Marks card `selected`, dimming the others, and window `window`,
@@ -677,15 +723,22 @@ impl Screen {
         hits.push(!is_empty);
       }
     }
-    let is_changed = self.hits != hits;
+    let is_changed = self.hits != hits || self.gathers != search.gather;
     self.hits = hits;
-    Ok(is_changed && self.arrangement.states.moves())
+    self.gathers = search.gather;
+    if is_changed {
+      if let Some(room) = self.look.as_ref().map(|look| look.room) {
+        self.regather(&room);
+      }
+    }
+    Ok(is_changed && (self.arrangement.states.moves() || self.gathers))
   }
 
   /// Card `index`'s pose in the overview, moved as its states have it:
-  /// a search's hit or miss, then its selection.
+  /// a search's hit or miss, then its selection. A search gathering its
+  /// hits puts them where it gathers them, and the rest out of sight.
   fn pose(&self, index: usize) -> Option<Pose> {
-    let mut pose = *self.arranged.poses.get(index)?;
+    let mut pose = self.rest_pose(index)?;
     let Some(look) = &self.look else {
       return Some(pose);
     };
@@ -698,6 +751,22 @@ impl Screen {
       pose = layout::shifted(pose, &states.selected, &look.room);
     }
     Some(pose)
+  }
+
+  /// Card `index`'s pose in the overview before its states: where a
+  /// search gathering its hits puts it, out of sight if it isn't one, or
+  /// where the layout does.
+  fn rest_pose(&self, index: usize) -> Option<Pose> {
+    let Some((cards, arranged)) = &self.gathered else {
+      return self.arranged.poses.get(index).copied();
+    };
+    match cards.iter().position(|&card| card == index) {
+      Some(at) => arranged.poses.get(at).copied(),
+      None => self.arranged.poses.get(index).map(|pose| Pose {
+        opacity: 0.0,
+        ..*pose
+      }),
+    }
   }
 
   /// Every card's pose in the overview, as `pose` has it.
@@ -926,6 +995,7 @@ impl Screen {
     self.arranged.poses.clear();
     self.selected = None;
     self.hits.clear();
+    self.gathered = None;
   }
 
   /// Whether `hwnd` is its window.
