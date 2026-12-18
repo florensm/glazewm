@@ -122,10 +122,6 @@ const MARK_TIMER: usize = 5;
 /// their cards' motions end.
 const SETTLE_TIMER: usize = 6;
 
-/// Timer on the control window that closes a pass into the workspace it
-/// passes to (see `pass`).
-const PASS_TIMER: usize = 7;
-
 /// How long the overview waits for the WM to hide it after its last
 /// action.
 const DONE_TIMEOUT: Duration = Duration::from_secs(2);
@@ -507,6 +503,8 @@ impl Overview {
     self.frame = Some(frame);
     self.keyboard = focused;
     self.select_focus();
+    // A pass opens on the workspace it goes to, in front.
+    self.select_pass();
     self.face_selection(false);
     self.refresh_settings();
 
@@ -800,14 +798,7 @@ impl Overview {
         if is_open {
           self.is_marked = true;
           self.mark();
-          self.step_pass();
-        }
-      }
-      PASS_TIMER => {
-        if is_open {
           self.finish_pass();
-        } else {
-          self.end_pass();
         }
       }
       SETTLE_TIMER => {

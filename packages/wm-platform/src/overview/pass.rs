@@ -1,57 +1,34 @@
-//! A workspace switch played through the overview: it opens, the
-//! selection moves to the workspace switched to, and it closes into it,
-//! with no input. A key of the overview's own ends the pass, leaving it
-//! open; the WM's keybindings to switch workspaces carry it on.
+//! A workspace switch played through the overview: it opens with the
+//! workspace switched to in front, so the zoom out of the one left and
+//! the cards moving along to it are one motion, then closes into it, with
+//! no input. A key of the overview's own ends the pass, leaving it open;
+//! the WM's keybindings to switch workspaces carry it on.
 
-use std::time::Duration;
-
-use windows::Win32::UI::WindowsAndMessaging::KillTimer;
-
-use super::{
-  input::step_by, motion::Timing, picking::Selection, Overview, PASS_TIMER,
-};
+use super::{input::step_by, picking::Selection, Overview};
 use crate::OverviewInput;
 
-/// How long the selection rests on the workspace switched to before the
-/// overview closes into it.
-const PASS_HOLD: Duration = Duration::from_millis(90);
-
 impl Overview {
-  /// Moves the selection to the workspace being passed to, once the open
-  /// zoom ends, then closes into it once the selection has got there.
-  pub(super) fn step_pass(&mut self) {
+  /// Selects the workspace being passed to, before the open zoom: the
+  /// layout then opens with it in front.
+  pub(super) fn select_pass(&mut self) {
     let Some(name) = self.pass.clone() else {
       return;
     };
     let Some(screen) = self.screen_with(&name) else {
       tracing::debug!("No card of workspace {name} to pass to.");
-      self.end_pass();
+      self.pass = None;
       return;
     };
-
-    self.select(
-      Selection {
-        screen,
-        workspace: name,
-        window: None,
-      },
-      false,
-    );
-    let length = self.frame.as_ref().map_or(Duration::ZERO, |frame| {
-      let (duration_ms, easing) = frame.style.cards.move_timing();
-      Timing::new(duration_ms, easing).duration
+    self.selection = Some(Selection {
+      screen,
+      workspace: name,
+      window: None,
     });
-    if !self.set_timer(PASS_TIMER, length + PASS_HOLD) {
-      self.finish_pass();
-    }
+    self.keyboard = screen;
   }
 
-  /// Closes into the workspace passed to.
+  /// Closes into the workspace passed to, once the open zoom has landed.
   pub(super) fn finish_pass(&mut self) {
-    // SAFETY: The timer is on the thread's own control window.
-    unsafe {
-      let _ = KillTimer(self.control, PASS_TIMER);
-    }
     if let Some(name) = self.pass.take() {
       self.go_to_workspace(name);
     }
@@ -59,16 +36,13 @@ impl Overview {
 
   /// Ends the pass, leaving the overview open as any other.
   pub(super) fn end_pass(&mut self) {
-    // SAFETY: The timer is on the thread's own control window.
-    unsafe {
-      let _ = KillTimer(self.control, PASS_TIMER);
-    }
     self.pass = None;
   }
 
   /// Takes in `input`, one of the WM's keybindings, during a pass: one
-  /// switching workspaces passes on to that one instead. Returns whether
-  /// it was taken; any other ends the pass.
+  /// switching workspaces passes on to that one instead, the cards moving
+  /// on from where they are. Returns whether it was taken; any other ends
+  /// the pass.
   pub(super) fn on_pass_input(&mut self, input: &OverviewInput) -> bool {
     if self.pass.is_none() {
       return false;
@@ -89,15 +63,25 @@ impl Overview {
       OverviewInput::PreviousWorkspace => stepped(-1),
       _ => None,
     };
-
-    let Some(name) = next else {
+    let Some((name, screen)) =
+      next.and_then(|name| Some((name.clone(), self.screen_with(&name)?)))
+    else {
       self.end_pass();
       return false;
     };
-    self.pass = Some(name);
-    // Past the open zoom, it moves on at once; else as it ends.
+
+    self.pass = Some(name.clone());
+    self.select(
+      Selection {
+        screen,
+        workspace: name,
+        window: None,
+      },
+      false,
+    );
+    // Past the open zoom, which closes it as it lands, it closes now.
     if self.is_marked {
-      self.step_pass();
+      self.finish_pass();
     }
     true
   }
