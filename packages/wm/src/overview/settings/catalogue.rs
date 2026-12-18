@@ -147,6 +147,20 @@ macro_rules! color_field {
   };
 }
 
+/// Reads and writes `$field`, an optional `Color`, as the hex the config
+/// writes, or `null`.
+macro_rules! optional_color_field {
+  ($($field:ident).+) => {
+    (
+      |of| of.$($field).+.map_or(Value::Null, |color| Value::String(hex(color))),
+      |of, value| {
+        of.$($field).+ = serde_json::from_value::<Option<Color>>(value)?;
+        Ok(())
+      },
+    )
+  };
+}
+
 /// A setting of `T`, read and written by `access`.
 const fn setting<T>(
   key: &'static str,
@@ -346,6 +360,29 @@ pub(super) static SETTINGS: &[Setting<OverviewConfig>] = &[
     field!(label_size),
     |overview| (!overview.show_labels).then_some("Only with show_labels."),
     "Height of a workspace's name under its card.",
+  ),
+  setting(
+    "label_position",
+    Group::Cards,
+    choice(&[
+      "\"below\"",
+      "\"above\"",
+      "\"inside_top\"",
+      "\"inside_bottom\"",
+    ]),
+    field!(label_position),
+    |overview| (!overview.show_labels).then_some("Only with show_labels."),
+    "Where a workspace's name goes: under or over its card, or on it, \
+     along its top or bottom.",
+  ),
+  setting(
+    "windows.previews",
+    Group::Cards,
+    choice(&["true", "false"]),
+    field!(windows.previews),
+    never,
+    "Whether windows on a card show what they show, or plain tiles; tiles \
+     suit icons and titles.",
   ),
   setting(
     "windows.gap",
@@ -663,6 +700,158 @@ pub(super) static SETTINGS: &[Setting<OverviewConfig>] = &[
     never,
     "Secondary text, e.g. the search's hit count.",
   ),
+  setting(
+    "look.colors.label",
+    Group::Look,
+    Kind::Color {
+      options: &["null", "\"#ffffffff\"", "\"#ffffffb3\"", "\"#cdd6f4ff\""],
+      unset: "as text",
+      live: None,
+    },
+    optional_color_field!(look.colors.label),
+    never,
+    "The cards' names; unset for text.",
+  ),
+  setting(
+    "look.outline.width",
+    Group::Look,
+    number(0.0, 12.0, 1.0, Unit::Pixels),
+    field!(look.outline.width),
+    never,
+    "Thickness of the line round the selected card; 0 for none.",
+  ),
+  setting(
+    "look.outline.color",
+    Group::Look,
+    Kind::Color {
+      options: &[
+        "null",
+        "\"#ffffffff\"",
+        "\"#89b4faff\"",
+        "\"#cba6f7ff\"",
+        "\"#a6e3a1ff\"",
+        "\"#f38ba8ff\"",
+      ],
+      unset: "accent",
+      live: None,
+    },
+    optional_color_field!(look.outline.color),
+    |overview| {
+      (overview.look.outline.clamped_width() <= 0.0)
+        .then_some("Only with look.outline.width above 0.")
+    },
+    "Color of the selected card's line; unset for colors.accent.",
+  ),
+  setting(
+    "look.shadow.opacity",
+    Group::Look,
+    number(0.0, 1.0, 0.05, Unit::None),
+    field!(look.shadow.opacity),
+    never,
+    "How dark the shadow under each card is; 0 for none.",
+  ),
+  setting(
+    "look.shadow.blur",
+    Group::Look,
+    number(0.0, 80.0, 4.0, Unit::Pixels),
+    field!(look.shadow.blur),
+    no_shadow,
+    "How far the shadow spreads.",
+  ),
+  setting(
+    "look.backdrop.blur",
+    Group::Look,
+    number(0.0, 100.0, 5.0, Unit::Pixels),
+    field!(look.backdrop.blur),
+    |overview| {
+      overview
+        .look
+        .backdrop
+        .color
+        .is_some()
+        .then_some("Not with look.backdrop.color.")
+    },
+    "How much the wallpaper behind the cards blurs; 0 for sharp.",
+  ),
+  setting(
+    "look.backdrop.color",
+    Group::Look,
+    Kind::Color {
+      options: &[
+        "null",
+        "\"#11111bff\"",
+        "\"#1e1e2eff\"",
+        "\"#000000ff\"",
+        "\"#303446ff\"",
+      ],
+      unset: "wallpaper",
+      live: None,
+    },
+    optional_color_field!(look.backdrop.color),
+    never,
+    "A color behind the cards in place of the wallpaper; unset for the \
+     wallpaper.",
+  ),
+  setting(
+    "look.panel.color",
+    Group::Look,
+    Kind::Color {
+      options: &[
+        "null",
+        "\"#1c1c20b3\"",
+        "\"#11111bcc\"",
+        "\"#ffffff1a\"",
+        "\"#00000080\"",
+      ],
+      unset: "none",
+      live: None,
+    },
+    optional_color_field!(look.panel.color),
+    never,
+    "A rounded panel under the cards, round them all; unset for none.",
+  ),
+  setting(
+    "look.panel.padding",
+    Group::Look,
+    number(0.0, 120.0, 4.0, Unit::Pixels),
+    field!(look.panel.padding),
+    no_panel,
+    "Space between the panel's edges and the cards.",
+  ),
+  setting(
+    "look.panel.corner_radius",
+    Group::Look,
+    number(0.0, 64.0, 2.0, Unit::Pixels),
+    field!(look.panel.corner_radius),
+    |overview| {
+      overview
+        .look
+        .panel
+        .color
+        .is_none()
+        .then_some("Only with look.panel.color.")
+    },
+    "Rounding of the panel.",
+  ),
+  setting(
+    "look.panel.header",
+    Group::Look,
+    choice(&["false", "true"]),
+    field!(look.panel.header),
+    never,
+    "Whether the panel's top shows the selected window's title, or the \
+     selected workspace's name.",
+  ),
+  setting(
+    "look.panel.header_size",
+    Group::Look,
+    number(8.0, 40.0, 1.0, Unit::Pixels),
+    field!(look.panel.header_size),
+    |overview| {
+      (!overview.look.panel.header).then_some("Only with look.panel.header.")
+    },
+    "Height of the header's text.",
+  ),
 ];
 
 /// The orders cards can open and close in, as the config writes them.
@@ -716,6 +905,16 @@ fn unstaggered_open(overview: &OverviewConfig) -> Option<&'static str> {
     (overview.open.stagger_ms == 0)
       .then_some("Only with open.stagger_ms above 0.")
   })
+}
+
+fn no_shadow(overview: &OverviewConfig) -> Option<&'static str> {
+  (overview.look.shadow.clamped_opacity() <= 0.0)
+    .then_some("Only with look.shadow.opacity above 0.")
+}
+
+fn no_panel(overview: &OverviewConfig) -> Option<&'static str> {
+  (overview.look.panel.color.is_none() && !overview.look.panel.header)
+    .then_some("Only with look.panel.color or look.panel.header.")
 }
 
 fn no_badge(overview: &OverviewConfig) -> Option<&'static str> {

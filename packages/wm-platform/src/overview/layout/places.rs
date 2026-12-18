@@ -171,7 +171,8 @@ pub(super) fn arrange(
   let front = if custom.follow_selection { front } else { 0 };
   let (center_x, _) = room.center();
   let [_, top, _, height] = room.area;
-  let center_y = top + (height - room.label) / 2.0;
+  let label_over = if room.label_above { room.label } else { 0.0 };
+  let center_y = top + label_over + (height - room.label) / 2.0;
   let fit = room.fit(custom.clamped_card_size());
   let shown = custom.clamped_shown();
   let repeat = custom.clamped_repeat();

@@ -5,11 +5,12 @@ pub use wm_platform::SpringParams;
 use wm_platform::{
   BackdropOverlayParams, BorderGlow, BorderOverlayParams, Color,
   CornerStyle, GrabModifier, Key, Keybinding, LengthUnit, LengthValue,
-  OpacityValue, OverviewArea, OverviewCardStates, OverviewCardWindows,
-  OverviewCards, OverviewCardsClose, OverviewCardsMoves,
-  OverviewCardsOpen, OverviewDock, OverviewEasing, OverviewLayout,
-  OverviewLayoutRule, OverviewSearch, OverviewTransition, ParticleEffects,
-  ParticleLook, RectDelta,
+  OpacityValue, OverviewArea, OverviewBackdrop, OverviewCardStates,
+  OverviewCardWindows, OverviewCards, OverviewCardsClose,
+  OverviewCardsMoves, OverviewCardsOpen, OverviewDock, OverviewEasing,
+  OverviewLabelPosition, OverviewLayout, OverviewLayoutRule,
+  OverviewOutline, OverviewPanel, OverviewSearch, OverviewShadow,
+  OverviewTransition, ParticleEffects, ParticleLook, RectDelta,
 };
 
 use crate::{app_command::InvokeCommand, Layout};
@@ -707,6 +708,10 @@ pub struct OverviewConfig {
   /// Whether each card has its workspace's name under it.
   pub show_labels: bool,
 
+  /// Where a card's name goes: `below`, `above`, `inside_top` or
+  /// `inside_bottom`.
+  pub label_position: OverviewLabelPosition,
+
   /// How far the card under the cursor leans toward it, in degrees, from
   /// 0 (not at all) to 15.
   pub lean: f32,
@@ -760,6 +765,7 @@ impl Default for OverviewConfig {
       easing: cards.easing,
       label_size: cards.label_size,
       show_labels: cards.show_labels,
+      label_position: cards.label_position,
       lean: cards.lean,
       selection_dim: cards.selection_dim,
       states: cards.states,
@@ -810,6 +816,7 @@ impl OverviewConfig {
       lean: self.lean,
       selection_dim: self.selection_dim,
       show_labels: self.show_labels,
+      label_position: self.label_position,
       states: self.states.clone(),
       open: self.open.clone(),
       close: self.close.clone(),
@@ -852,6 +859,18 @@ pub struct OverviewLookConfig {
   pub font_family: String,
 
   pub colors: OverviewColorsConfig,
+
+  /// The line round the selected card.
+  pub outline: OverviewOutline,
+
+  /// The shadow under each card.
+  pub shadow: OverviewShadow,
+
+  /// What shows behind the cards: the wallpaper blurred, or a color.
+  pub backdrop: OverviewBackdrop,
+
+  /// A panel under the cards, with a header of what is selected.
+  pub panel: OverviewPanel,
 }
 
 impl Default for OverviewLookConfig {
@@ -860,6 +879,10 @@ impl Default for OverviewLookConfig {
       corner_radius: 14.0,
       font_family: "Segoe UI Variable Text".to_string(),
       colors: OverviewColorsConfig::default(),
+      outline: OverviewOutline::default(),
+      shadow: OverviewShadow::default(),
+      backdrop: OverviewBackdrop::default(),
+      panel: OverviewPanel::default(),
     }
   }
 }
@@ -883,6 +906,9 @@ pub struct OverviewColorsConfig {
 
   /// Secondary text, e.g. the search's hit count.
   pub subtext: Color,
+
+  /// The cards' names; `text` when unset.
+  pub label: Option<Color>,
 }
 
 impl Default for OverviewColorsConfig {
@@ -893,6 +919,7 @@ impl Default for OverviewColorsConfig {
       surface: rgba(0x2a2a_30ff),
       text: rgba(0xf2f2_f5ff),
       subtext: rgba(0xb4b4_bcff),
+      label: None,
     }
   }
 }

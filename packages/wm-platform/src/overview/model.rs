@@ -8,6 +8,9 @@ use std::sync::{
 
 use crate::{
   overview::{
+    look::{
+      OverviewBackdrop, OverviewOutline, OverviewPanel, OverviewShadow,
+    },
     settings::{OverviewSettings, OverviewSettingsAction},
     style::{OverviewCards, OverviewSearch},
   },
@@ -193,6 +196,21 @@ pub struct OverviewStyle {
 
   /// How the search looks and matches.
   pub search: OverviewSearch,
+
+  /// Color of the cards' names.
+  pub label: Color,
+
+  /// The line round the selected card.
+  pub outline: OverviewOutline,
+
+  /// The shadow under each card.
+  pub shadow: OverviewShadow,
+
+  /// What shows behind the cards.
+  pub backdrop: OverviewBackdrop,
+
+  /// The panel under the cards.
+  pub panel: OverviewPanel,
 }
 
 /// What one of the WM's keybindings does in the open overview, which has

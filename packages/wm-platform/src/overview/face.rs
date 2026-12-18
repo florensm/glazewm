@@ -1,6 +1,7 @@
 //! What a card shows, in its own pixels: its wallpaper, its workspace's
-//! windows, a "+" for a workspace not active yet, and a shade dimming it
-//! while another card is selected, clipped to rounded corners.
+//! windows, a "+" for a workspace not active yet, a shade dimming it
+//! while another card is selected, and its outline while selected,
+//! clipped to rounded corners.
 //!
 //! A flat card has one face. A bent card has one per strip, each cut to
 //! its slice and turned a little more than the last; they share every
@@ -10,8 +11,9 @@ use windows::{
   core::ComInterface,
   Foundation::Numerics::{Vector2, Vector3},
   UI::Composition::{
-    CompositionRoundedRectangleGeometry, CompositionSurfaceBrush,
-    Compositor, ContainerVisual, SpriteVisual,
+    CompositionColorBrush, CompositionRoundedRectangleGeometry,
+    CompositionSurfaceBrush, Compositor, ContainerVisual, ShapeVisual,
+    SpriteVisual,
   },
 };
 
@@ -36,15 +38,18 @@ pub(super) struct Face {
   /// says.
   content: ContainerVisual,
   plus: SpriteVisual,
+  outline: ShapeVisual,
 }
 
 impl Face {
   /// A face showing `wallpaper`, its corners rounded as `props` has them,
-  /// added on top of `parent`. Must run on the composition thread.
+  /// its outline in `outline_brush`, added on top of `parent`. Must run on
+  /// the composition thread.
   pub fn create(
     compositor: &Compositor,
     parent: &ContainerVisual,
     wallpaper: &CompositionSurfaceBrush,
+    outline_brush: &CompositionColorBrush,
     props: &CardProps,
   ) -> windows::core::Result<Self> {
     let root = compositor.CreateContainerVisual()?;
@@ -64,11 +69,25 @@ impl Face {
       &compositor.CreateColorBrushWithColor(to_ui_color(SHADE))?,
     )?;
     props.bind_shade(compositor, &shade.cast()?)?;
+
+    let geometry = compositor.CreateRoundedRectangleGeometry()?;
+    let stroke = compositor.CreateSpriteShapeWithGeometry(&geometry)?;
+    stroke.SetStrokeBrush(outline_brush)?;
+    let outline = compositor.CreateShapeVisual()?;
+    outline.Shapes()?.Append(&stroke)?;
+    props.bind_outline(
+      compositor,
+      &outline.cast()?,
+      &stroke.cast()?,
+      &geometry.cast()?,
+    )?;
+
     let children = root.Children()?;
     children.InsertAtTop(&wallpaper_sprite)?;
     children.InsertAtTop(&content)?;
     children.InsertAtTop(&plus)?;
     children.InsertAtTop(&shade)?;
+    children.InsertAtTop(&outline)?;
 
     parent.Children()?.InsertAtTop(&root)?;
     let wallpaper = wallpaper_sprite;
@@ -78,6 +97,7 @@ impl Face {
       wallpaper,
       content,
       plus,
+      outline,
     })
   }
 
@@ -101,6 +121,7 @@ impl Face {
     self.root.SetSize(size(width, height))?;
     self.clip.SetSize(size(width, height))?;
     self.wallpaper.SetSize(size(width, height))?;
+    self.outline.SetSize(size(width, height))?;
     Ok(())
   }
 

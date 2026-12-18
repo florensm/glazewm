@@ -2,7 +2,7 @@
 //! dimmed behind a card per workspace.
 
 use std::{
-  collections::HashSet,
+  collections::{HashMap, HashSet},
   rc::Rc,
   sync::OnceLock,
   time::{Duration, Instant},
@@ -22,8 +22,8 @@ use windows::{
     },
   },
   UI::Composition::{
-    CompositionSurfaceBrush, ContainerVisual,
-    Desktop::DesktopWindowTarget, SpriteVisual,
+    CompositionBrush, CompositionSurfaceBrush, ContainerVisual,
+    Desktop::DesktopWindowTarget, SpriteVisual, Visual,
   },
 };
 
@@ -33,10 +33,13 @@ use super::{
   card::{Card, CardLook},
   input,
   layout::{self, Area, Arranged, CardState, Pose, Room},
+  look::OverviewBackdrop,
   motion::{size, CardTarget, Motion, Timing, Track},
+  panel::{Panel, PanelLook},
   screen_proc,
   search_box::{SearchBox, SearchLook},
   settings_panel::SettingsPanel,
+  shadow::ShadowLook,
   style::{
     OverviewCardWindows, OverviewCards, OverviewPose, OverviewSearch,
     OverviewSearchPosition, OverviewTransition,
@@ -112,6 +115,7 @@ pub(super) struct Screen {
   cards: Vec<Card>,
   search: SearchBox,
   settings: SettingsPanel,
+  panel: Panel,
   visuals: Visuals,
 
   window: ScreenWindow,
@@ -164,6 +168,21 @@ pub(super) struct Screen {
 
   /// Whether it shows a dock, as of the last frame shown.
   is_dock: bool,
+
+  /// Whether `backdrop` shows other than the wallpaper behind the cards,
+  /// as of the last frame shown.
+  has_backdrop: bool,
+
+  /// How its panel looks, as of the last frame shown; `None` for none.
+  panel_look: Option<PanelLook>,
+
+  /// Each card's workspace's label, and each window's title, as of the
+  /// last frame shown, for the panel's header.
+  labels: Vec<String>,
+  titles: HashMap<isize, String>,
+
+  /// The marked window, whose title the panel's header shows.
+  marked_window: Option<isize>,
 }
 
 impl Screen {
@@ -173,11 +192,13 @@ impl Screen {
     let visuals = Visuals::create(window.0)?;
     let search = SearchBox::create(&visuals.chrome)?;
     let settings = SettingsPanel::create(&visuals.chrome)?;
+    let panel = Panel::create(&visuals.panel)?;
 
     Ok(Self {
       cards: Vec::new(),
       search,
       settings,
+      panel,
       visuals,
       window,
       bounds: Rect::from_xy(0, 0, 0, 0),
@@ -198,6 +219,11 @@ impl Screen {
       dim: 0.0,
       scale_factor: 1.0,
       is_dock: false,
+      has_backdrop: false,
+      panel_look: None,
+      labels: Vec::new(),
+      titles: HashMap::new(),
+      marked_window: None,
     })
   }
 
@@ -229,7 +255,12 @@ impl Screen {
       }
     }
 
-    if self.visuals.wallpaper_for(&screen.bounds, &screen.rect)? {
+    self.has_backdrop = style.backdrop.is_set();
+    if self.visuals.wallpaper_for(
+      &screen.bounds,
+      &screen.rect,
+      &style.backdrop,
+    )? {
       // Its cards show the wallpaper they were made with.
       self.cards.clear();
     }
@@ -242,7 +273,11 @@ impl Screen {
       .filter(|workspace| !workspace.is_new && !workspace.is_special)
       .count();
     self.arrangement = style.cards.for_screen(screen.number, workspaces);
-    let look = card_look(screen, style, &self.arrangement, self.window.0);
+    self.panel_look =
+      PanelLook::new(&style.panel, style.text, self.scale_factor);
+    let top = self.panel_look.map_or(0.0, |panel| panel.header_room());
+    let look =
+      card_look(screen, style, &self.arrangement, self.window.0, top);
     self.displayed = screen
       .workspaces
       .iter()
@@ -253,6 +288,17 @@ impl Screen {
       .map(|workspace| {
         (workspace.name.clone(), workspace.windows.is_empty())
       })
+      .collect();
+    self.labels = screen
+      .workspaces
+      .iter()
+      .map(|workspace| workspace.label.clone())
+      .collect();
+    self.titles = screen
+      .workspaces
+      .iter()
+      .flat_map(|workspace| &workspace.windows)
+      .map(|window| (window.hwnd, window.title.clone()))
       .collect();
     let count = screen.workspaces.len();
     self.front = self.front.filter(|front| *front < count);
@@ -277,7 +323,50 @@ impl Screen {
       appear.jump()?;
       card.track = Track::at_rest(target.pose);
     }
-    Ok(())
+    self.place_panel()?;
+    self.show_header(fonts)
+  }
+
+  /// Puts the panel round the cards where they rest, or hides it.
+  fn place_panel(&mut self) -> crate::Result<()> {
+    let placed =
+      self
+        .panel_look
+        .zip(self.look.as_ref())
+        .and_then(|(panel, look)| {
+          // Where the cards stay whatever the cursor, keys and search do.
+          let poses = (0..self.arranged.poses.len())
+            .filter_map(|index| {
+              let pose = self.arranged.poses.get(index).copied()?;
+              Some(self.with_states(pose, index, false, false))
+            })
+            .collect::<Vec<_>>();
+          layout::panel_area(
+            &poses,
+            &look.room,
+            panel.padding,
+            panel.header_room(),
+          )
+          .map(|area| (area, panel))
+        });
+    self.panel.place(placed)
+  }
+
+  /// Shows what is marked in the panel's header: the marked window's
+  /// title on the selected card, else that card's label.
+  pub(super) fn show_header(
+    &mut self,
+    fonts: &mut Fonts,
+  ) -> crate::Result<()> {
+    let text = self.selected.map_or("", |selected| {
+      self
+        .marked_window
+        .and_then(|hwnd| self.titles.get(&hwnd))
+        .or_else(|| self.labels.get(selected))
+        .map_or("", String::as_str)
+    });
+    let text = text.to_string();
+    self.panel.set_header(&text, fonts)
   }
 
   /// Moves everything from `from`, or from where it is, to `to` along
@@ -423,6 +512,7 @@ impl Screen {
     self.front = Some(index);
     self.arrange(&room, self.cards.len());
     self.restack()?;
+    self.place_panel()?;
     match timing {
       Some(timing) => self.go(None, Stage::Open, timing).map(|_| ()),
       None => Ok(()),
@@ -562,20 +652,24 @@ impl Screen {
       } else {
         0.0
       };
+    // A backdrop other than the wallpaper shows in place of the working
+    // area's too.
+    let work_at_open = if self.has_backdrop { 0.0 } else { 1.0 };
     let backdrop = |stage: Stage| match stage {
-      Stage::Real => [0.0, work_at_real, 0.0],
-      Stage::Open => [1.0, 1.0, self.dim],
+      Stage::Real => [0.0, work_at_real, 0.0, 0.0],
+      Stage::Open => [1.0, work_at_open, self.dim, 1.0],
     };
     let start = from.map(backdrop);
-    let layers = [
-      &self.visuals.wallpaper,
-      &self.visuals.work_wallpaper,
-      &self.visuals.shade,
+    let layers: [Visual; 4] = [
+      self.visuals.wallpaper.cast()?,
+      self.visuals.work_wallpaper.cast()?,
+      self.visuals.shade.cast()?,
+      self.panel.layer().cast()?,
     ];
     for (index, (layer, opacity)) in
       layers.into_iter().zip(backdrop(to)).enumerate()
     {
-      motion.fade(layer.cast()?, start.map(|start| start[index]), opacity);
+      motion.fade(layer, start.map(|start| start[index]), opacity);
     }
     Ok(motion)
   }
@@ -696,10 +790,12 @@ impl Screen {
     let dim = self.arrangement.clamped_selection_dim();
     for (index, card) in self.cards.iter_mut().enumerate() {
       let is_shaded = selected.is_some_and(|selected| selected != index);
-      card.mark(if is_shaded { dim } else { 0.0 }, window)?;
+      let is_outlined = selected == Some(index);
+      card.mark(if is_shaded { dim } else { 0.0 }, is_outlined, window)?;
     }
     let is_changed = self.selected != selected;
     self.selected = selected;
+    self.marked_window = window;
     Ok(is_changed && self.arrangement.states.moves())
   }
 
@@ -794,8 +890,21 @@ impl Screen {
     with_pointing: bool,
   ) -> Option<Pose> {
     let pose = self.rest_pose(index)?;
+    Some(self.with_states(pose, index, with_pointing, true))
+  }
+
+  /// `pose` of card `index` moved by its states, hovered and selected
+  /// only with `with_pointing`, and a search's hit or miss only with
+  /// `with_search`.
+  fn with_states(
+    &self,
+    pose: Pose,
+    index: usize,
+    with_pointing: bool,
+    with_search: bool,
+  ) -> Pose {
     let Some(look) = &self.look else {
-      return Some(pose);
+      return pose;
     };
     let (name, is_empty) = self
       .workspaces
@@ -805,16 +914,11 @@ impl Screen {
       name,
       is_displayed: self.displayed == Some(index),
       is_empty,
-      hit: self.hits.get(index).copied(),
+      hit: self.hits.get(index).copied().filter(|_| with_search),
       is_hovered: with_pointing && self.hovered == Some(index),
       is_selected: with_pointing && self.selected == Some(index),
     };
-    Some(layout::stated(
-      pose,
-      &self.arrangement.states,
-      &card,
-      &look.room,
-    ))
+    layout::stated(pose, &self.arrangement.states, &card, &look.room)
   }
 
   /// Card `index`'s pose in the overview before its states: where a
@@ -1076,6 +1180,10 @@ impl Screen {
     self.selected = None;
     self.hits.clear();
     self.gathered = None;
+    self.marked_window = None;
+    if let Err(err) = self.panel.place(None) {
+      tracing::debug!("Failed to hide the panel: {err}");
+    }
   }
 
   /// Whether `hwnd` is its window.
@@ -1091,6 +1199,7 @@ fn card_look(
   style: &OverviewStyle,
   cards: &OverviewCards,
   window: HWND,
+  top: f32,
 ) -> CardLook {
   let (bounds, work) = (&screen.bounds, &screen.rect);
   let scale_factor = screen.scale_factor.max(0.5);
@@ -1099,7 +1208,7 @@ fn card_look(
     (work.width().max(1) as f32, work.height().max(1) as f32),
     cards,
     scale_factor,
-    0.0,
+    top,
   );
 
   CardLook {
@@ -1107,7 +1216,17 @@ fn card_look(
     work: work.clone(),
     radius: style.corner_radius * scale_factor,
     label_size: cards.clamped_label_size() * scale_factor,
-    text: style.text,
+    label_position: cards.label_position,
+    text: style.label,
+    outline: Some(style.outline.clamped_width())
+      .filter(|width| *width > 0.0)
+      .map(|width| {
+        (
+          width * scale_factor,
+          style.outline.color.unwrap_or(style.accent),
+        )
+      }),
+    shadow: ShadowLook::new(&style.shadow, scale_factor),
     windows: window_look(&cards.windows, style, scale_factor, window),
   }
 }
@@ -1134,6 +1253,7 @@ fn window_look(
       text: style.text,
       notify: window.0,
     }),
+    tile: (!windows.previews).then_some(style.surface),
   }
 }
 
@@ -1149,6 +1269,9 @@ struct Visuals {
   /// opaque through a zoom.
   work_wallpaper: SpriteVisual,
   shade: SpriteVisual,
+
+  /// Holds the panel under the cards.
+  panel: ContainerVisual,
   cards: ContainerVisual,
   labels: ContainerVisual,
   chrome: ContainerVisual,
@@ -1156,10 +1279,14 @@ struct Visuals {
   /// The working area's part of the wallpaper, which each card shows.
   card_wallpaper: CompositionSurfaceBrush,
 
-  /// The bounds and working area, and the wallpaper's generation, the
-  /// wallpaper was set up for.
-  wallpaper_of: Option<(Rect, Rect, u64)>,
+  /// The bounds and working area, the wallpaper's generation, and the
+  /// backdrop, the wallpaper was set up for.
+  wallpaper_of: Option<(Rect, Rect, u64, BackdropKey)>,
 }
+
+/// What of `OverviewBackdrop` the wallpaper was set up for: its blur's
+/// bits and its color.
+type BackdropKey = (u32, Option<Color>);
 
 impl Visuals {
   /// Roots a tree on `hwnd`, which must have been created with
@@ -1184,6 +1311,8 @@ impl Visuals {
       shade.SetBrush(
         &compositor.CreateColorBrushWithColor(to_ui_color(SHADE))?,
       )?;
+      let panel = compositor.CreateContainerVisual()?;
+      panel.SetRelativeSizeAdjustment(FILL_PARENT)?;
       let cards = compositor.CreateContainerVisual()?;
       cards.SetRelativeSizeAdjustment(FILL_PARENT)?;
       let labels = compositor.CreateContainerVisual()?;
@@ -1195,6 +1324,7 @@ impl Visuals {
       children.InsertAtTop(&wallpaper)?;
       children.InsertAtTop(&work_wallpaper)?;
       children.InsertAtTop(&shade)?;
+      children.InsertAtTop(&panel)?;
       children.InsertAtTop(&cards)?;
       children.InsertAtTop(&labels)?;
       children.InsertAtTop(&chrome)?;
@@ -1205,6 +1335,7 @@ impl Visuals {
         wallpaper,
         work_wallpaper,
         shade,
+        panel,
         cards,
         labels,
         chrome,
@@ -1215,38 +1346,53 @@ impl Visuals {
   }
 
   /// Shows the wallpaper of the monitor with `bounds` and working area
-  /// `work`, baking it anew only if either or the wallpaper changed.
-  /// Returns whether it did, which gives the cards a new brush.
+  /// `work` behind the cards as `backdrop` has it, baking it anew only if
+  /// any of them or the wallpaper changed. Returns whether it did, which
+  /// gives the cards a new brush.
   #[allow(clippy::cast_precision_loss)]
   fn wallpaper_for(
     &mut self,
     bounds: &Rect,
     work: &Rect,
+    backdrop: &OverviewBackdrop,
   ) -> crate::Result<bool> {
     wallpaper_surface::poll_for_changes();
+    let blur = backdrop.clamped_blur();
     let wanted = (
       bounds.clone(),
       work.clone(),
       wallpaper_surface::generation(),
+      (blur.to_bits(), backdrop.color),
     );
     if self.wallpaper_of.as_ref() == Some(&wanted) {
       return Ok(false);
     }
 
     let (bounds_now, work_now) = (bounds.clone(), work.clone());
+    let color = backdrop.color;
     let (fill, monitor, crop) =
       with_composition_thread(move |compositor, _| {
-        let knobs = overview_wallpaper_knobs(0.0);
+        // The cards show the wallpaper sharp, whatever is behind them.
+        let (sharp, blurred) = (
+          overview_wallpaper_knobs(0.0),
+          overview_wallpaper_knobs(blur),
+        );
         let (fill, monitor) = wallpaper_surface::fill_brush(
           &compositor,
           &bounds_now,
-          knobs,
+          blurred,
           wallpaper_surface::FULL_SCALE,
         )?;
+        let fill: CompositionBrush = match color {
+          Some(color) => compositor
+            .CreateColorBrushWithColor(to_ui_color(color))?
+            .cast()?,
+          None => fill.cast()?,
+        };
         let (crop, _) = wallpaper_surface::crop_brush(
           &compositor,
           &work_now,
-          knobs,
+          sharp,
           1.0,
         )?;
         Ok((fill, monitor, crop))

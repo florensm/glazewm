@@ -37,12 +37,17 @@ overview:
   selection_dim: 0.28
   show_labels: true
   label_size: 15
+  # Where the names go: 'below' or 'above' the cards, or on them,
+  # 'inside_top' or 'inside_bottom'.
+  # label_position: "below"
   # How far the card under the cursor leans toward it, in degrees.
   lean: 6
 
-  # How windows look on a card: space around each, their corners, and a
-  # badge with their app's icon and title ('top', 'middle' or 'bottom').
+  # How windows look on a card: plain tiles in place of previews, space
+  # around each, their corners, and a badge with their app's icon and title
+  # ('top', 'middle' or 'bottom').
   # windows:
+  #   previews: false
   #   gap: 6
   #   corner_radius: 10
   #   icons: true
@@ -144,3 +149,9 @@ overview:
     # color; "accent" is your Windows accent color.
     # colors:
     #   accent: "accent"
+    # A line round the selected card, a shadow under each, the wallpaper
+    # blurred behind them, and a panel round them with the selection's name.
+    # outline: { width: 3 }
+    # shadow: { opacity: 0.45, blur: 30, offset: [0, 10] }
+    # backdrop: { blur: 40 }
+    # panel: { color: "#1c1c20b3", header: true }
