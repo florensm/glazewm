@@ -46,7 +46,7 @@ use crate::{
       update_window_state, WindowPositionTarget,
     },
     workspace::{
-      focus_special_workspace, focus_workspace,
+      focus_special_workspace, focus_workspace_by_command,
       move_window_to_special_workspace, move_workspace_in_direction,
       set_layout, update_workspace_config,
     },
@@ -749,7 +749,7 @@ impl WindowManager {
         }
 
         if let Some(target) = workspace_target!(&args) {
-          focus_workspace(target, state, config)?;
+          focus_workspace_by_command(target, state, config)?;
         }
 
         if let Some(container_id) = &args.container_id {

@@ -464,6 +464,12 @@
         drift: (e) => [outgoing.map((it) => shift(it, -span * 0.08 * e, 1 - e, 1)), incoming.map((it) => shift(it, span * 0.08 * (1 - e), e, 1))],
         soft_zoom: (e) => [outgoing.map((it) => ({ ...it, opacity: 1 - e, scale: 1 - 0.03 * e })), incoming.map((it) => ({ ...it, opacity: e, scale: 1.03 - 0.03 * e }))],
         cut: () => [[], incoming],
+        // Out to a card, across, and back in: roughly what the overview plays.
+        overview: (e) => {
+          const out = e < 0.5, s = 1 - 0.5 * Math.sin(Math.PI * e);
+          const at = (it, by) => ({ ...it, scale: s, [vertical ? 'y' : 'x']: it[vertical ? 'y' : 'x'] + by });
+          return out ? [outgoing.map((it) => at(it, -span * 0.5 * e)), []] : [[], incoming.map((it) => at(it, span * 0.5 * (1 - e)))];
+        },
         // Seen square on: each face squeezed to how wide it shows.
         cube: (e) => {
           const [c, sn] = [Math.cos(e * Math.PI / 2), Math.sin(e * Math.PI / 2)];

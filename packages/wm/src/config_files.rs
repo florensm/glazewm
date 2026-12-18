@@ -159,6 +159,7 @@ fn merge(
     merged.get(OVERVIEW_KEY),
     &mut unknown_keys,
   )?;
+  check_switch_presets(&value)?;
 
   Ok(LoadedConfig {
     value,
@@ -230,6 +231,27 @@ fn resolve_presets(
   if let Some(name) = &overview.preset {
     if !overview.resolved_presets.contains_key(name) {
       bail!("`overview.{PRESET_KEY}` names no preset: `{name}`.");
+    }
+  }
+  Ok(())
+}
+
+/// Checks the overview presets workspace switches play as exist.
+fn check_switch_presets(config: &ParsedConfig) -> anyhow::Result<()> {
+  let animations = &config.animations;
+  let switches = [
+    ("workspace_switch", Some(&animations.workspace_switch)),
+    ("special_workspace", animations.special_workspace.as_ref()),
+  ];
+  for (key, switch) in switches {
+    if let Some(name) =
+      switch.and_then(|switch| switch.overview_preset.as_ref())
+    {
+      if !config.overview.resolved_presets.contains_key(name) {
+        bail!(
+          "`animations.{key}.overview_preset` names no preset: `{name}`."
+        );
+      }
     }
   }
   Ok(())
@@ -670,5 +692,22 @@ mod tests {
     )
     .is_err());
     assert!(load("overview:\n  presets: [a]\n").is_err());
+  }
+
+  #[test]
+  fn a_switch_plays_as_a_preset_that_exists() {
+    let load = |contents: &str| combine(&[file("config.yaml", contents)]);
+    let presets = "overview:\n  presets:\n    quick: {}\n";
+    let switch = |key: &str, name: &str| {
+      format!(
+        "{presets}animations:\n  {key}:\n    style: overview\n    \
+         overview_preset: {name}\n"
+      )
+    };
+
+    assert!(load(&switch("workspace_switch", "quick")).is_ok());
+    assert!(load(&switch("special_workspace", "quick")).is_ok());
+    assert!(load(&switch("workspace_switch", "nope")).is_err());
+    assert!(load(&switch("special_workspace", "nope")).is_err());
   }
 }

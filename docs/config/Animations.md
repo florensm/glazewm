@@ -244,7 +244,16 @@ Going from one workspace to another.
     the workspace you go to. Drawn from live captures of the windows, which only this style
     uses; it waits for their first frames, a few compositions, before turning (at most 150 ms).
     Windows don't redraw while it turns. Ignores the opacities. Suits `400` to `600` ms.
+  - `overview`: plays through the [overview](Overview.md): it opens out of the workspace you
+    leave, its selection moves to the one you go to, and it closes into that one. It takes the
+    overview's own timing (`open`, `moves` and `close`) and look, not `duration_ms` and `easing`.
+    A key of the overview's own pressed meanwhile (an arrow, `Escape`, typing) stops it there,
+    leaving the overview open; the switch keybindings carry it on to the workspace they name.
+    Only switches by `focus` commands (`--workspace`, `--next-workspace`, `--special-workspace`
+    and the like) play so; others, e.g. an app taking focus on another workspace, cut.
   - `cut`: swaps them in one frame. Ignores duration, easing and opacities.
+- `overview_preset`: for `overview`, the [preset](Overview.md#presets) it plays as, e.g. a quicker
+  one than you browse with. Unset (default): the one the overview opens as.
 - `direction`: for `slide` and `cube`, `horizontal` (default) or `vertical`. Switches to and
   from the special workspace go vertically, unless [its own settings](#special-workspace) say
   otherwise.
@@ -254,6 +263,24 @@ Going from one workspace to another.
   `0.05` to `0.15` gives a subtle depth. For `cube`, how much further the cube draws back
   mid-turn, in its side's lengths: `0.0` keeps its near edge just on screen, `0.3` shows it
   whole. Default: `0.0`.
+
+Through a quick preset of the overview, which opens on `alt+w` as it always does:
+
+```yaml
+animations:
+  workspace_switch:
+    style: "overview"
+    overview_preset: "switch"
+# overview.yaml
+overview:
+  presets:
+    switch:
+      duration_ms: 220
+      easing: "snappy"
+      moves: { easing: "spring(0.8, 500, 0.001)" }
+      open: { stagger_ms: 0 }
+      close: { stagger_ms: 0 }
+```
 
 A cube that draws back to show itself whole, with a spring that rocks it past the end:
 

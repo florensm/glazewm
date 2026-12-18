@@ -263,7 +263,8 @@ fn switch_motion(
     WorkspaceSwitchStyle::Fade
     | WorkspaceSwitchStyle::Zoom
     | WorkspaceSwitchStyle::Cut
-    | WorkspaceSwitchStyle::Cube => (0, 0.0, 0.0),
+    | WorkspaceSwitchStyle::Cube
+    | WorkspaceSwitchStyle::Overview => (0, 0.0, 0.0),
   };
 
   SwitchMotion {
@@ -886,7 +887,8 @@ impl AnimationManager {
             // the incoming surrogates at full.
             WorkspaceSwitchStyle::Fade
             | WorkspaceSwitchStyle::Cut
-            | WorkspaceSwitchStyle::Cube => {
+            | WorkspaceSwitchStyle::Cube
+            | WorkspaceSwitchStyle::Overview => {
               s.update_fade(eased_final, entry.is_incoming);
             }
             WorkspaceSwitchStyle::Zoom => {

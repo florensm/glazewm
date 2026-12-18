@@ -381,6 +381,44 @@ pub fn toggle_overview(
   Ok(())
 }
 
+/// Plays a switch to workspace `name` through the overview, as preset
+/// `preset` (else the one it opens as) has it: it opens, its selection
+/// moves to `name`'s card, and its pick of it makes the switch. Returns
+/// whether it plays: not while the overview is on screen, or without a
+/// card of `name` to go to.
+pub fn pass_to_workspace(
+  state: &mut WmState,
+  config: &UserConfig,
+  name: &str,
+  preset: Option<&str>,
+) -> anyhow::Result<bool> {
+  if state.overview.is_shown() {
+    return Ok(false);
+  }
+
+  let preset = preset
+    .map(str::to_string)
+    .or_else(|| config.value.overview.preset.clone());
+  let open = OpenOverview::resolve(config, preset);
+  let frame = overview_frame(state, &open, config);
+  let has_card = frame.screens.iter().any(|screen| {
+    screen
+      .workspaces
+      .iter()
+      .any(|workspace| workspace.name == name)
+  });
+  if !has_card {
+    return Ok(false);
+  }
+
+  state.overview.native()?.pass_to(frame, name.to_string());
+  state.overview.open = Some(open);
+  state.overview.closing = None;
+  state.overview.is_shown = true;
+  state.overview.pick = None;
+  Ok(true)
+}
+
 /// Brings the native overview in line with the WM's state: hides it once
 /// closed, and shows workspaces and windows as they change while open.
 ///

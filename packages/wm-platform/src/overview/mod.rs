@@ -17,6 +17,7 @@ mod math;
 pub(crate) mod model;
 mod motion;
 mod pacer;
+mod pass;
 mod picking;
 mod screen;
 mod search;
@@ -121,6 +122,10 @@ const MARK_TIMER: usize = 5;
 /// their cards' motions end.
 const SETTLE_TIMER: usize = 6;
 
+/// Timer on the control window that closes a pass into the workspace it
+/// passes to (see `pass`).
+const PASS_TIMER: usize = 7;
+
 /// How long the overview waits for the WM to hide it after its last
 /// action.
 const DONE_TIMEOUT: Duration = Duration::from_secs(2);
@@ -129,6 +134,8 @@ const DONE_TIMEOUT: Duration = Duration::from_secs(2);
 struct Open {
   session: u64,
   frame: OverviewFrame,
+  /// The workspace a pass goes to, for one playing a switch.
+  pass: Option<String>,
 }
 
 type ActionCallback = Box<dyn Fn(u64, OverviewAction) + Send + 'static>;
@@ -177,6 +184,17 @@ impl NativeOverview {
   ///
   /// Must be called on the WM thread, not the event loop thread.
   pub fn open(&mut self, frame: OverviewFrame) {
+    self.post_open(frame, None);
+  }
+
+  /// Plays a switch to workspace `name` through the overview on `frame`:
+  /// it opens, the selection moves to `name`'s card, and it picks it, as
+  /// if by hand. A key of its own pressed meanwhile leaves it open.
+  pub fn pass_to(&mut self, frame: OverviewFrame, name: String) {
+    self.post_open(frame, Some(name));
+  }
+
+  fn post_open(&mut self, frame: OverviewFrame, pass: Option<String>) {
     self.session = next_session();
     self.last_frame = Some(frame.clone());
 
@@ -185,6 +203,7 @@ impl NativeOverview {
       Open {
         session: self.session,
         frame,
+        pass,
       },
     );
   }
@@ -400,6 +419,9 @@ struct Overview {
   /// The settings panel's selected row.
   settings_row: usize,
 
+  /// The workspace a pass goes to, while it plays (see `pass`).
+  pass: Option<String>,
+
   /// Moves thumbnails once per frame while any stands in.
   pacer: Pacer,
 }
@@ -423,15 +445,22 @@ impl Overview {
       keyboard: 0,
       query: String::new(),
       settings_row: 0,
+      pass: None,
       pacer: Pacer::default(),
     }
   }
 
   /// Shows `frame` as session `session` and takes the foreground.
-  fn open(&mut self, session: u64, frame: OverviewFrame) {
+  fn open(
+    &mut self,
+    session: u64,
+    frame: OverviewFrame,
+    pass: Option<String>,
+  ) {
     let opening = Instant::now();
     self.close();
     self.session = session;
+    self.pass = pass;
     self.is_done = false;
     // SAFETY: The timer is on the thread's own control window.
     unsafe {
@@ -698,6 +727,7 @@ impl Overview {
       let _ = KillTimer(self.control, MARK_TIMER);
       let _ = KillTimer(self.control, SETTLE_TIMER);
     }
+    self.end_pass();
     self.is_closing = false;
     self.is_marked = false;
     self.selection = None;
@@ -758,6 +788,54 @@ impl Overview {
     }
   }
 
+  /// Handles timer `timer` of the control window firing.
+  fn on_timer(&mut self, timer: usize, is_open: bool) {
+    match timer {
+      CLOSE_TIMER => self.close(),
+      MARK_TIMER => {
+        // SAFETY: The timer is on the thread's own control window.
+        unsafe {
+          let _ = KillTimer(self.control, MARK_TIMER);
+        }
+        if is_open {
+          self.is_marked = true;
+          self.mark();
+          self.step_pass();
+        }
+      }
+      PASS_TIMER => {
+        if is_open {
+          self.finish_pass();
+        } else {
+          self.end_pass();
+        }
+      }
+      SETTLE_TIMER => {
+        // SAFETY: The timer is on the thread's own control window.
+        unsafe {
+          let _ = KillTimer(self.control, SETTLE_TIMER);
+        }
+        if self.frame.is_some() {
+          self.settle();
+        }
+      }
+      LINGER_TIMER => {
+        // SAFETY: The timer is on the thread's own control window.
+        unsafe {
+          let _ = KillTimer(self.control, LINGER_TIMER);
+        }
+        if self.frame.is_none() {
+          self.feeds.clear();
+        }
+      }
+      DONE_TIMER => {
+        tracing::warn!("The WM never hid the overview; closing it.");
+        self.close();
+      }
+      _ => {}
+    }
+  }
+
   /// Handles a message to the control window or a screen's window.
   /// Returns `None` for the default handling.
   fn handle(
@@ -768,7 +846,12 @@ impl Overview {
     lparam: LPARAM,
   ) -> Option<LRESULT> {
     let is_open = self.frame.is_some() && !self.is_done;
-    if is_open && self.on_mouse(hwnd, msg, wparam, lparam) {
+    // A pass plays without the cursor, which would select what it rests
+    // on.
+    if is_open
+      && self.pass.is_none()
+      && self.on_mouse(hwnd, msg, wparam, lparam)
+    {
       return Some(LRESULT(0));
     }
 
@@ -777,7 +860,7 @@ impl Overview {
         // SAFETY: Posted by `NativeOverview::open` with an owned
         // payload.
         let open = unsafe { Box::from_raw(wparam.0 as *mut Open) };
-        self.open(open.session, open.frame);
+        self.open(open.session, open.frame, open.pass);
       }
       WM_UPDATE_OVERVIEW => {
         // SAFETY: Posted by `NativeOverview::update` with an owned
@@ -798,7 +881,7 @@ impl Overview {
         // input.
         let input =
           unsafe { Box::from_raw(wparam.0 as *mut OverviewInput) };
-        if is_open {
+        if is_open && !self.on_pass_input(&input) {
           self.on_input(*input);
         }
       }
@@ -810,26 +893,7 @@ impl Overview {
           unsafe { Box::from_raw(wparam.0 as *mut OverviewFrame) };
         self.hide_on(*frame);
       }
-      WM_TIMER if wparam.0 == CLOSE_TIMER => self.close(),
-      WM_TIMER if wparam.0 == MARK_TIMER => {
-        // SAFETY: The timer is on the thread's own control window.
-        unsafe {
-          let _ = KillTimer(self.control, MARK_TIMER);
-        }
-        if is_open {
-          self.is_marked = true;
-          self.mark();
-        }
-      }
-      WM_TIMER if wparam.0 == SETTLE_TIMER => {
-        // SAFETY: The timer is on the thread's own control window.
-        unsafe {
-          let _ = KillTimer(self.control, SETTLE_TIMER);
-        }
-        if self.frame.is_some() {
-          self.settle();
-        }
-      }
+      WM_TIMER => self.on_timer(wparam.0, is_open),
       badge::WM_WINDOW_ICON => {
         let hwnd = wparam.0.cast_signed();
         if let Some((_, fonts)) = &mut self.fonts {
@@ -846,19 +910,6 @@ impl Overview {
           self.pacer.stop();
         }
       }
-      WM_TIMER if wparam.0 == LINGER_TIMER => {
-        // SAFETY: The timer is on the thread's own control window.
-        unsafe {
-          let _ = KillTimer(self.control, LINGER_TIMER);
-        }
-        if self.frame.is_none() {
-          self.feeds.clear();
-        }
-      }
-      WM_TIMER if wparam.0 == DONE_TIMER => {
-        tracing::warn!("The WM never hid the overview; closing it.");
-        self.close();
-      }
       WM_ACTIVATE => {
         self.on_activate(wparam, lparam);
         // Gives the window keyboard focus on activation.
@@ -869,6 +920,7 @@ impl Overview {
       WM_SYSCOMMAND if (wparam.0 & 0xfff0) == SC_KEYMENU as usize => {}
       // `WM_SYSKEYDOWN` while the `Alt` that opened it is still held.
       WM_CHAR if is_open && !self.is_settings_open() => {
+        self.end_pass();
         if let Some(typed) =
           u32::try_from(wparam.0).ok().and_then(char::from_u32)
         {
@@ -880,8 +932,14 @@ impl Overview {
         let key = VIRTUAL_KEY(wparam.0 as u16);
         // Bit 29 of a system key's `lparam`: `Alt` is held.
         let alt = msg == WM_SYSKEYDOWN && (lparam.0 >> 29) & 1 == 1;
+        // Only keys that do something end a pass: not the `Alt` of the
+        // binding that started it, repeating as it is held.
+        let intent = key_intent(key, alt);
+        if intent.is_some() {
+          self.end_pass();
+        }
         if alt || !self.on_settings_key(key) {
-          self.on_intent(key_intent(key, alt)?);
+          self.on_intent(intent?);
         }
       }
       _ => return None,

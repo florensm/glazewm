@@ -558,7 +558,7 @@ impl Overview {
   }
 
   /// Switches to workspace `name`, on the screen it has a card on.
-  fn go_to_workspace(&mut self, name: String) {
+  pub(super) fn go_to_workspace(&mut self, name: String) {
     if let Some(monitor) = self.monitor_for(&name) {
       self.finish(OverviewAction::FocusWorkspace { name, monitor });
     }
@@ -581,7 +581,7 @@ impl Overview {
 
   /// The cards of `screen` the keys step through, in order: a search's
   /// gathered hits, else every one.
-  fn steppable(&self, screen: usize) -> Vec<usize> {
+  pub(super) fn steppable(&self, screen: usize) -> Vec<usize> {
     if let Some(cards) =
       self.screens.get(screen).and_then(Screen::gathered_cards)
     {
@@ -675,7 +675,11 @@ impl Overview {
     }
   }
 
-  fn card_index(&self, screen: usize, name: &str) -> Option<usize> {
+  pub(super) fn card_index(
+    &self,
+    screen: usize,
+    name: &str,
+  ) -> Option<usize> {
     self
       .frame
       .as_ref()?

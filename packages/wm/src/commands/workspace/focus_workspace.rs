@@ -1,6 +1,6 @@
 use anyhow::Context;
 use tracing::info;
-use wm_common::WindowState;
+use wm_common::{WindowState, WorkspaceSwitchStyle};
 
 use super::activate_workspace;
 use crate::{
@@ -9,7 +9,9 @@ use crate::{
     workspace::deactivate_unused_workspace,
   },
   layout::scrolling::shows_real_window,
-  models::{is_inactive_stack_child, WindowContainer, WorkspaceTarget},
+  models::{
+    is_inactive_stack_child, WindowContainer, Workspace, WorkspaceTarget,
+  },
   traits::{CommonGetters, PositionGetters, WindowGetters},
   user_config::UserConfig,
   wm_state::WmState,
@@ -22,9 +24,31 @@ use crate::{
 /// in a given direction from the currently focused workspace.
 ///
 /// The workspace will be activated if it isn't already active.
-#[allow(clippy::too_many_lines)]
 pub fn focus_workspace(
   target: WorkspaceTarget,
+  state: &mut WmState,
+  config: &UserConfig,
+) -> anyhow::Result<()> {
+  focus(target, false, state, config)
+}
+
+/// Focuses a workspace as [`focus_workspace`] does, for a command: with
+/// the `overview` switch style, the switch plays through the overview.
+pub fn focus_workspace_by_command(
+  target: WorkspaceTarget,
+  state: &mut WmState,
+  config: &UserConfig,
+) -> anyhow::Result<()> {
+  focus(target, true, state, config)
+}
+
+/// Focuses `target`, the switch playing through the overview if
+/// `may_pass` and its style says so: not for a switch an app's focus
+/// made, which the overview taking the foreground would fight.
+#[allow(clippy::too_many_lines)]
+fn focus(
+  target: WorkspaceTarget,
+  may_pass: bool,
   state: &mut WmState,
   config: &UserConfig,
 ) -> anyhow::Result<()> {
@@ -50,6 +74,12 @@ pub fn focus_workspace(
   }?;
 
   if let Some(target_workspace) = target_workspace {
+    if may_pass
+      && passes_through_overview(&target_workspace, state, config)?
+    {
+      return Ok(());
+    }
+
     info!("Focusing workspace: {target_workspace}");
 
     // Get the currently displayed workspace on the same monitor that the
@@ -136,6 +166,47 @@ pub fn focus_workspace(
   }
 
   Ok(())
+}
+
+/// Plays the switch to `target` through the overview, for the `overview`
+/// style: the overview's pick of it then makes the switch. Returns
+/// whether it does; a switch it can't play goes on as a cut.
+fn passes_through_overview(
+  target: &Workspace,
+  state: &mut WmState,
+  config: &UserConfig,
+) -> anyhow::Result<bool> {
+  let Some(displayed) = target
+    .monitor()
+    .and_then(|monitor| monitor.displayed_workspace())
+  else {
+    return Ok(false);
+  };
+  let switch = config
+    .value
+    .animations
+    .switch_for(target.is_special() || displayed.is_special());
+
+  // Not for the overview's own pick, which switches under it.
+  if !switch.enabled
+    || switch.style != WorkspaceSwitchStyle::Overview
+    || target.id() == displayed.id()
+    || state.pending_sync.animations_suppressed()
+  {
+    return Ok(false);
+  }
+
+  let name = target.config().name;
+  let is_passing = crate::overview::pass_to_workspace(
+    state,
+    config,
+    &name,
+    switch.overview_preset.as_deref(),
+  )?;
+  if !is_passing {
+    tracing::debug!("Switching to {name} without the overview.");
+  }
+  Ok(is_passing)
 }
 
 /// Returns `+1` if `target_name` comes after `displayed_name` in the

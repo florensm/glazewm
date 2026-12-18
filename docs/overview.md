@@ -19,6 +19,10 @@ coverflow, a stack and a fan; copy one and change what you like.
 [`presets`](config/Overview.md#presets) keep whole overviews by name, each changing only what
 differs; `toggle-overview --preset <name>` opens one, and `F2` switches between them.
 
+Workspace switches can play through it too: with `workspace_switch.style: overview`, switching
+opens the overview, moves to the workspace, and closes into it (see
+[Animations](config/Animations.md#workspace-switch)). Press an arrow meanwhile to stay in it.
+
 [`transition`](config/Overview.md#transition) picks how it comes in and goes (`zoom`, `fade`,
 `rise` or `none`), and [`easing`](config/Overview.md#easing) the curve every motion follows.
 
