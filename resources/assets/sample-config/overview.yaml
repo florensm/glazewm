@@ -74,12 +74,16 @@ overview:
   #   # Gather the cards with hits in the middle, hiding the rest.
   #   gather: false
 
-  # How cards move from where the layout puts them: the selected one, and
-  # while searching, those with hits and those without. Each takes x, y, z,
+  # How cards move from where the layout puts them: the selected and
+  # hovered ones, the displayed one, empty ones, some by name, and while
+  # searching, those with hits and those without. Each takes x, y, z,
   # scale, roll, tilt, turn, orbit, bend and opacity, as changes.
   # states:
   #   selected: { y: -0.05, scale: 1.1 }
   #   miss: { y: 0.3, opacity: 0 }
+  #   empty: { opacity: 0.6 }
+  #   workspaces:
+  #     "9": { y: 0.04 }
 
   # Opening the overview by resting the cursor in a corner: 'top_left',
   # 'top_right', 'bottom_left' or 'bottom_right', after `delay_ms`.

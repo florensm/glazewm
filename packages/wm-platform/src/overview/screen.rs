@@ -30,7 +30,7 @@ use super::{
   captures::{Feed, Feeds},
   card::{Card, CardLook},
   input,
-  layout::{self, Area, Arranged, Pose, Room},
+  layout::{self, Area, Arranged, CardState, Pose, Room},
   motion::{size, CardTarget, Motion, Timing, Track},
   screen_proc,
   search_box::{SearchBox, SearchLook},
@@ -122,6 +122,13 @@ pub(super) struct Screen {
   /// The selected card, which `states.selected` moves.
   selected: Option<usize>,
 
+  /// The card under the cursor, which `states.hovered` moves.
+  hovered: Option<usize>,
+
+  /// Each card's workspace's name, and whether it has no windows, as of
+  /// the last frame shown, for the states that move them.
+  workspaces: Vec<(String, bool)>,
+
   /// Whether each card holds a search's hit, while searching, which
   /// `states.hit` and `states.miss` move.
   hits: Vec<bool>,
@@ -174,6 +181,8 @@ impl Screen {
       },
       selected: None,
       hits: Vec::new(),
+      hovered: None,
+      workspaces: Vec::new(),
       gathers: false,
       gathered: None,
       arrangement: OverviewCards::default(),
@@ -228,6 +237,13 @@ impl Screen {
       .workspaces
       .iter()
       .position(|workspace| workspace.is_displayed);
+    self.workspaces = screen
+      .workspaces
+      .iter()
+      .map(|workspace| {
+        (workspace.name.clone(), workspace.windows.is_empty())
+      })
+      .collect();
     let count = screen.workspaces.len();
     self.front = self.front.filter(|front| *front < count);
     self.arrange(&look.room, count);
@@ -564,13 +580,15 @@ impl Screen {
     // A selected card its state moved still holds the cursor where it
     // was, so hovering doesn't move it away and back.
     hit.or_else(|| {
-      let selected = self.selected?;
-      let rest = self.rest_pose(selected)?;
-      (rest.opacity > UNSEEN)
-        .then(|| {
-          input::point_on_card(&rest, &room, point).map(|_| selected)
-        })
+      [self.selected, self.hovered]
+        .into_iter()
         .flatten()
+        .find(|&card| {
+          self.settled_pose(card).is_some_and(|settled| {
+            settled.opacity > UNSEEN
+              && input::point_on_card(&settled, &room, point).is_some()
+          })
+        })
     })
   }
 
@@ -684,6 +702,16 @@ impl Screen {
     self.go(None, Stage::Open, timing).map(|_| ())
   }
 
+  /// Takes card `hovered` as the one under the cursor, or none.
+  ///
+  /// Returns whether a state moves a card, for `restate` to show.
+  pub(super) fn set_hovered(&mut self, hovered: Option<usize>) -> bool {
+    let is_changed = self.hovered != hovered;
+    self.hovered = hovered;
+    is_changed
+      && self.arrangement.states.hovered != OverviewPose::default()
+  }
+
   /// Leans card `hovered` toward `point` by up to `lean` degrees, and
   /// stands the rest straight.
   pub(super) fn lean(
@@ -735,23 +763,48 @@ impl Screen {
     Ok(is_changed && (self.arrangement.states.moves() || self.gathers))
   }
 
-  /// Card `index`'s pose in the overview, moved as its states have it:
-  /// a search's hit or miss, then its selection. A search gathering its
-  /// hits puts them where it gathers them, and the rest out of sight.
+  /// Card `index`'s pose in the overview, moved by every state it is in.
+  /// A search gathering its hits puts them where it gathers them, and the
+  /// rest out of sight.
   fn pose(&self, index: usize) -> Option<Pose> {
-    let mut pose = self.rest_pose(index)?;
+    self.stated_pose(index, true)
+  }
+
+  /// Card `index`'s pose moved by its states but hovered and selected:
+  /// where it stays whatever the cursor and the keys do.
+  fn settled_pose(&self, index: usize) -> Option<Pose> {
+    self.stated_pose(index, false)
+  }
+
+  /// Card `index`'s pose moved by its states, hovered and selected only
+  /// with `with_pointing`.
+  fn stated_pose(
+    &self,
+    index: usize,
+    with_pointing: bool,
+  ) -> Option<Pose> {
+    let pose = self.rest_pose(index)?;
     let Some(look) = &self.look else {
       return Some(pose);
     };
-    let states = &self.arrangement.states;
-    if let Some(&is_hit) = self.hits.get(index) {
-      let by = if is_hit { &states.hit } else { &states.miss };
-      pose = layout::shifted(pose, by, &look.room);
-    }
-    if self.selected == Some(index) {
-      pose = layout::shifted(pose, &states.selected, &look.room);
-    }
-    Some(pose)
+    let (name, is_empty) = self
+      .workspaces
+      .get(index)
+      .map_or(("", false), |(name, is_empty)| (name.as_str(), *is_empty));
+    let card = CardState {
+      name,
+      is_displayed: self.displayed == Some(index),
+      is_empty,
+      hit: self.hits.get(index).copied(),
+      is_hovered: with_pointing && self.hovered == Some(index),
+      is_selected: with_pointing && self.selected == Some(index),
+    };
+    Some(layout::stated(
+      pose,
+      &self.arrangement.states,
+      &card,
+      &look.room,
+    ))
   }
 
   /// Card `index`'s pose in the overview before its states: where a

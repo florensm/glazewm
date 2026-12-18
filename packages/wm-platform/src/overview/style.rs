@@ -1,6 +1,8 @@
 //! How the overview's cards are laid out, sized and moved, read from
 //! `overview` in the config.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 /// A card's place in the layout. Unset fields keep the place before it in
@@ -61,14 +63,26 @@ impl OverviewPose {
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, rename_all(serialize = "camelCase"))]
 pub struct OverviewCardStates {
-  /// The selected card.
+  /// The selected card, by the keys or the cursor.
   pub selected: OverviewPose,
+
+  /// The card under the cursor.
+  pub hovered: OverviewPose,
+
+  /// The card of the workspace its monitor displays.
+  pub displayed: OverviewPose,
+
+  /// Cards of workspaces without windows, the "+" card's included.
+  pub empty: OverviewPose,
 
   /// Cards holding a window the search matches.
   pub hit: OverviewPose,
 
   /// Cards holding none, while searching.
   pub miss: OverviewPose,
+
+  /// The cards of workspaces by name, e.g. to set one apart.
+  pub workspaces: BTreeMap<String, OverviewPose>,
 }
 
 impl OverviewCardStates {
@@ -81,9 +95,17 @@ impl OverviewCardStates {
   /// Whether any state bends a card.
   #[must_use]
   pub fn bends(&self) -> bool {
-    [&self.selected, &self.hit, &self.miss]
-      .into_iter()
-      .any(OverviewPose::bends)
+    [
+      &self.selected,
+      &self.hovered,
+      &self.displayed,
+      &self.empty,
+      &self.hit,
+      &self.miss,
+    ]
+    .into_iter()
+    .chain(self.workspaces.values())
+    .any(OverviewPose::bends)
   }
 }
 

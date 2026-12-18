@@ -28,6 +28,14 @@ With `follow_selection`, a click on a side card brings it to the front; a click 
 picks it. Cards out of sight (round the back of a ring, past `shown`) are left out of drawing
 once each motion ends.
 
+## States
+
+`overview.states` moves cards from their layout's places by what they are: their workspace by
+name, displayed, empty, a search's hit or miss, hovered, selected, applied in that order by
+`layout::stated`. Hovered and selected wait on the cursor and the keys; hit-testing falls back
+to a hovered or selected card's place without them (`Screen::settled_pose`), so a state that
+moves the card under the cursor away doesn't make it flicker.
+
 ## Transitions
 
 `transition` sets how the overview comes in and goes. `zoom` takes the desktop into its card

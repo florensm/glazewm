@@ -27,9 +27,13 @@ overview:
   layout_rules: []
   card_scale: 1
   states:
-    selected: {}
+    workspaces: {}
+    displayed: {}
+    empty: {}
     hit: {}
     miss: {}
+    hovered: {}
+    selected: {}
   margin: 64
   dim: 0.45
   selection_dim: 0.28
@@ -313,18 +317,26 @@ overview:
 
 How cards move from where the layout puts them, in every layout, under `overview.states`:
 
-- `selected`: the selected card (under the cursor, or picked with the keys).
+- `workspaces`: cards of workspaces by name, e.g. `{ "9": { y: 0.05, opacity: 0.6 } }` to set
+  one apart.
+- `displayed`: the card of the workspace its monitor shows.
+- `empty`: cards of workspaces without windows, the **+** card's included.
 - `hit`: while searching, cards holding a window the search matches.
 - `miss`: while searching, cards holding none.
+- `hovered`: the card under the cursor.
+- `selected`: the selected card, picked with the keys or under the cursor.
 
 Each takes the keys of a [layout's place](#layout), but as a change: `x`, `y`, `z`
 and the turns (`roll`, `tilt`, `turn`, `orbit`, `bend`) add to the card's own, and `scale` and
-`opacity` multiply it. `swing` isn't used. A selected card is also a hit or a miss while
-searching, and gets both. Cards move to their states as the selection or search changes, along
-`duration_ms` and `easing`, and the selected card is drawn over the rest while a state moves it.
+`opacity` multiply it. `swing` isn't used. A card in several states takes each, in the order
+above, so a card under the cursor is both `hovered` and `selected`, while one the keys moved to
+is only `selected`. Cards move to their states as they change, along `duration_ms` and `easing`,
+and the selected card is drawn over the rest while a state moves it.
 
-A card hides what it covers from the cursor, so a selected card that grows over its neighbours
-keeps them from being pointed at; raising it clear of them (a negative `y`) keeps them in reach.
+A card hides what it covers from the cursor, so a hovered or selected card that grows over its
+neighbours keeps them from being pointed at; raising it clear of them (a negative `y`) keeps them
+in reach. A card the cursor moved by `hovered` or `selected` still holds the cursor where it was
+before, so it doesn't move away and back.
 
 ```yaml
 overview:
@@ -333,6 +345,12 @@ overview:
     selected: { z: 0.03, scale: 1.08, tilt: -8 }
     # Cards without a hit shrink and fade while searching.
     miss: { scale: 0.8, opacity: 0.35 }
+    # Where you are now stands a little forward; empty workspaces fade.
+    displayed: { z: 0.02 }
+    empty: { opacity: 0.6 }
+    # Workspace "9" sits a little lower and fainter than the rest.
+    workspaces:
+      "9": { y: 0.04, opacity: 0.7 }
 ```
 
 A bookshelf: workspaces as spines, a selected one lifted out and turned to you, and search hits

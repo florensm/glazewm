@@ -11,7 +11,9 @@ mod places;
 
 use super::{
   math::{self, Matrix},
-  style::{OverviewCards, OverviewPose, OverviewStaggerOrder},
+  style::{
+    OverviewCardStates, OverviewCards, OverviewPose, OverviewStaggerOrder,
+  },
 };
 
 /// How far the viewer sits from the screen, in screen widths: nearer bends
@@ -168,6 +170,46 @@ pub(super) fn label_height(style: &OverviewCards) -> f32 {
   } else {
     0.0
   }
+}
+
+/// What a card is, for the states that move it.
+// Each flag is a state of its own, any of which a card can be in at once.
+#[allow(clippy::struct_excessive_bools)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct CardState<'a> {
+  /// Its workspace's name.
+  pub name: &'a str,
+  pub is_displayed: bool,
+  pub is_empty: bool,
+
+  /// Whether it holds a search's hit, while searching.
+  pub hit: Option<bool>,
+  pub is_hovered: bool,
+  pub is_selected: bool,
+}
+
+/// `pose` moved by every state `card` is in, on `room`: its workspace's,
+/// then displayed, empty, a search's hit or miss, hovered and selected,
+/// each from where the last left it.
+pub(super) fn stated(
+  pose: Pose,
+  states: &OverviewCardStates,
+  card: &CardState,
+  room: &Room,
+) -> Pose {
+  let by = [
+    states.workspaces.get(card.name),
+    card.is_displayed.then_some(&states.displayed),
+    card.is_empty.then_some(&states.empty),
+    card
+      .hit
+      .map(|is_hit| if is_hit { &states.hit } else { &states.miss }),
+    card.is_hovered.then_some(&states.hovered),
+    card.is_selected.then_some(&states.selected),
+  ];
+  by.into_iter()
+    .flatten()
+    .fold(pose, |pose, by| shifted(pose, by, room))
 }
 
 /// `pose` changed `by` a state, on `room`: positions in parts of the
@@ -437,10 +479,12 @@ pub(super) fn view_matrix(room: &Room) -> Matrix {
 #[cfg(test)]
 pub(super) mod tests {
   use super::{
-    corners, shifted, stacking, stagger_ranks, strip_on_arc, strip_place,
-    strip_width, Pose, Room, STRIPS,
+    corners, shifted, stacking, stagger_ranks, stated, strip_on_arc,
+    strip_place, strip_width, CardState, Pose, Room, STRIPS,
   };
-  use crate::overview::style::{OverviewPose, OverviewStaggerOrder};
+  use crate::overview::style::{
+    OverviewCardStates, OverviewPose, OverviewStaggerOrder,
+  };
 
   pub const ROOM: Room = Room {
     size: (2560.0, 1440.0),
@@ -561,6 +605,58 @@ pub(super) mod tests {
     assert!((moved.scale - 0.6).abs() < 1e-5);
     assert!((moved.opacity - 0.4).abs() < 1e-5);
     assert_eq!(shifted(pose, &OverviewPose::default(), &ROOM), pose);
+  }
+
+  #[test]
+  fn a_card_takes_every_state_it_is_in_in_order() {
+    let lift = |y: f32| OverviewPose {
+      y: Some(y),
+      ..OverviewPose::default()
+    };
+    let states = OverviewCardStates {
+      workspaces: [("9".to_string(), lift(-0.1))].into(),
+      displayed: lift(-0.01),
+      empty: OverviewPose {
+        opacity: Some(0.5),
+        ..OverviewPose::default()
+      },
+      hit: lift(-0.02),
+      miss: lift(0.3),
+      hovered: lift(-0.03),
+      selected: OverviewPose {
+        scale: Some(2.0),
+        ..OverviewPose::default()
+      },
+    };
+    let pose = Pose::flat(ROOM.center(), 0.3);
+    let y = |card: &CardState| {
+      (stated(pose, &states, card, &ROOM).y - pose.y) / ROOM.size.1
+    };
+    assert!(y(&CardState::default()).abs() < 1e-5);
+    let all = CardState {
+      name: "9",
+      is_displayed: true,
+      is_empty: true,
+      hit: Some(true),
+      is_hovered: true,
+      is_selected: true,
+    };
+    assert!((y(&all) + 0.16).abs() < 1e-5);
+    let moved = stated(pose, &states, &all, &ROOM);
+    assert!((moved.scale - 0.6).abs() < 1e-5);
+    assert!((moved.opacity - 0.5).abs() < 1e-5);
+    let missed = CardState {
+      hit: Some(false),
+      ..CardState::default()
+    };
+    assert!((y(&missed) - 0.3).abs() < 1e-5);
+    let elsewhere = CardState {
+      name: "8",
+      ..CardState::default()
+    };
+    assert!(y(&elsewhere).abs() < 1e-5);
+    assert!(states.moves());
+    assert!(!OverviewCardStates::default().moves());
   }
 
   #[test]

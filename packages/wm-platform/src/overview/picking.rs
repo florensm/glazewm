@@ -479,20 +479,27 @@ impl Overview {
     }
   }
 
-  /// Leans `hovered`'s card toward its point, and every other straight.
-  fn lean(&self, hovered: Option<(usize, usize, (f32, f32))>) {
+  /// Takes `hovered`'s card as the one under the cursor, leaning it
+  /// toward its point and every other straight, and moves the cards a
+  /// hovered state moves.
+  fn lean(&mut self, hovered: Option<(usize, usize, (f32, f32))>) {
     let lean = self
       .frame
       .as_ref()
       .map_or(0.0, |frame| frame.style.cards.clamped_lean());
-    for (index, screen) in self.screens.iter().enumerate() {
+    let mut moved = Vec::new();
+    for (index, screen) in self.screens.iter_mut().enumerate() {
       let on_it = hovered
         .filter(|(screen, ..)| *screen == index)
         .map(|(_, card, point)| (card, point));
+      if screen.set_hovered(on_it.map(|(card, _)| card)) {
+        moved.push(index);
+      }
       if let Err(err) = screen.lean(on_it, lean) {
         tracing::debug!("Failed to lean a card: {err}");
       }
     }
+    self.restate(&moved);
   }
 
   /// Goes to what was clicked at `point` on `screen`: a window, a card, or
