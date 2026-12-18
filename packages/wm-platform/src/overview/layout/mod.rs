@@ -9,7 +9,6 @@ mod carousel;
 mod coverflow;
 mod curve;
 mod custom;
-mod fan;
 mod grid;
 mod stack;
 
@@ -334,7 +333,6 @@ pub(super) fn arrange(
     OverviewLayout::Curve => curve::arrange(room, count, columns),
     OverviewLayout::Carousel => carousel::arrange(room, count, front),
     OverviewLayout::Coverflow => coverflow::arrange(room, count, front),
-    OverviewLayout::Fan => fan::arrange(room, count, front),
     OverviewLayout::Stack => stack::arrange(room, count, front),
     OverviewLayout::Custom => {
       custom::arrange(&style.custom_layout, room, count, front)

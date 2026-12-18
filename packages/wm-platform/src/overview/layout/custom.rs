@@ -236,7 +236,7 @@ fn swung(
 mod tests {
   use super::arrange;
   use crate::overview::{
-    layout::tests::ROOM,
+    layout::{corners, tests::ROOM},
     style::{OverviewCustomLayout, OverviewCustomPose},
   };
 
@@ -405,6 +405,61 @@ mod tests {
     assert!(close(swung.x, front.x + radius));
     assert!(close(swung.y, front.y + radius));
     assert!(close(swung.roll, 90.0));
+  }
+
+  /// A hand of cards fanned out about a point two screens below, the
+  /// front one upright and raised, as docs/config/Overview.md shows it.
+  fn fan() -> OverviewCustomLayout {
+    OverviewCustomLayout {
+      card_size: [0.34, 0.4],
+      shown: 4,
+      front: OverviewCustomPose {
+        y: Some(-0.04),
+        ..OverviewCustomPose::default()
+      },
+      after: vec![
+        OverviewCustomPose {
+          y: Some(0.0),
+          swing: Some(4.0),
+          ..OverviewCustomPose::default()
+        },
+        OverviewCustomPose {
+          swing: Some(8.0),
+          ..OverviewCustomPose::default()
+        },
+      ],
+      ..OverviewCustomLayout::default()
+    }
+  }
+
+  #[test]
+  fn a_fan_keeps_its_front_card_upright_and_highest() {
+    let poses = arrange(&fan(), &ROOM, 7, 3).poses;
+    let front = poses[3];
+    assert!(front.roll.abs() < f32::EPSILON);
+    assert!(close(front.x, ROOM.center().0));
+    for (index, pose) in poses.iter().enumerate().filter(|(i, _)| *i != 3)
+    {
+      assert!(pose.y > front.y, "{index}");
+      // Turned away from the middle, on its own side.
+      assert_eq!(pose.roll > 0.0, index > 3, "{index}");
+      assert_eq!(pose.x > front.x, index > 3, "{index}");
+    }
+    // Each further card turns by the same step about the center.
+    assert!(close(poses[6].roll - poses[5].roll, 4.0));
+    assert!(close(poses[5].roll - poses[4].roll, 4.0));
+  }
+
+  #[test]
+  fn a_fan_shows_only_cards_on_screen() {
+    for pose in arrange(&fan(), &ROOM, 12, 0).poses {
+      if pose.opacity > 0.0 {
+        let quad = corners(&pose, &ROOM).expect("in front");
+        let (left, right) =
+          (quad[0].0.min(quad[3].0), quad[1].0.max(quad[2].0));
+        assert!(left >= -1.0 && right <= ROOM.size.0 + 1.0, "{quad:?}");
+      }
+    }
   }
 
   #[test]

@@ -3,8 +3,8 @@
 # F2 in the open overview changes them while you watch, and saves them here.
 overview:
   # 'grid', 'curve' (rows on a curved wall), 'carousel' (a turning ring),
-  # 'coverflow' (a row turned toward the selected card), 'fan' (a hand of
-  # cards), 'stack' (a deck going back) or 'custom' (as `custom_layout`).
+  # 'coverflow' (a row turned toward the selected card), 'stack' (a deck
+  # going back) or 'custom' (as `custom_layout`).
   layout: "grid"
   # Where 'custom' puts each card: the front one, then each after it, the
   # last step repeating. Cards before it mirror those after, unless

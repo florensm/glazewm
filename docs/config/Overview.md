@@ -82,8 +82,6 @@ How the workspaces' cards are laid out.
   beside the front one turns it to the front (a click on the front one picks it).
 - `coverflow`: a row, the selected card flat in the middle and the rest turned toward it, moved
   as the carousel.
-- `fan`: a hand of cards fanned out from below the screen, the selected one upright and
-  raised, moved as the carousel.
 - `stack`: a deck going back into the distance, the selected card in front and those after it
   behind and above it, fainter the further back; those before it are gone past. Moved as the
   carousel.
@@ -144,6 +142,23 @@ Cards nearer you are drawn over those further back, and clicks go to the card on
 To bend cards round a ring as `carousel` does, set `bend` to minus the card's width over
 `orbit_radius`, in degrees: `-(card width / orbit_radius) × 57.3`, both as parts of the screen's
 width. Neighbours stop overlapping once `orbit` steps by about that angle as well.
+
+A hand of cards fanned out about a point two screens below (`swing_center`'s default), the
+selected one upright and raised. The front place lifts it; the first step drops back to `y: 0`
+and the next adds `4` degrees each, so only the swing repeats. `shown: 4` hides cards that would
+leave a 16:9 screen's sides.
+
+```yaml
+overview:
+  layout: "custom"
+  custom_layout:
+    card_size: [0.34, 0.4]
+    shown: 4
+    front: { y: -0.04 }
+    after:
+      - { y: 0, swing: 4 }
+      - { swing: 8 }
+```
 
 `custom_layout` isn't in the `F2` panel; edit it here and the overview picks it up as the config
 reloads.
@@ -211,7 +226,7 @@ size of their workspace. `grid` and `curve` ignore it, as their cards fill the s
 
 ```yaml
 overview:
-  layout: "fan"
+  layout: "coverflow"
   card_scale: 1.3
 ```
 
@@ -291,7 +306,7 @@ overview:
 ### Easing
 
 The curve every motion eases along: the transition, and the turns of the carousel, coverflow,
-fan and stack.
+stack and custom layouts.
 
 - `smooth` (default): a soft start and a long, gentle settle.
 - `snappy`: most of the way at once, then settling.

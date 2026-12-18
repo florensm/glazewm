@@ -19,7 +19,6 @@ Its layout and look are set in [`overview.yaml`](config/Overview.md).
 | `curve` | The grid on the inside of a curved wall, each card bent with it. |
 | `carousel` | A ring turning about the upright axis, the selected card in front. |
 | `coverflow` | A row, the selected card flat in the middle and the rest turned toward it. |
-| `fan` | A hand of cards fanned out from below, the selected one upright and raised. |
 | `stack` | A deck going back into the distance, the selected card in front. |
 | `custom` | Each card where you put it, in [`custom_layout`](config/Overview.md#custom-layout). |
 
@@ -34,7 +33,7 @@ After the last workspace, a **+** card stands for a new one: the workspace
 | Input | Does |
 | --- | --- |
 | Click a window | Focus it, switching to its workspace, and close. |
-| Click a workspace | Switch to it and close. In `carousel`, `coverflow`, `fan`, `stack` and a `custom` layout that follows the selection, a click on a side card turns it to the front first. |
+| Click a workspace | Switch to it and close. In `carousel`, `coverflow`, `stack` and a `custom` layout that follows the selection, a click on a side card turns it to the front first. |
 | Click off every card | Close without changing anything. |
 | Drag a window onto a card | Move it to that workspace, beside the window under the cursor. Dropped off every card, it stays. |
 | Wheel | Select the next or previous card. |

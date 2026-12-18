@@ -25,10 +25,6 @@ pub enum OverviewLayout {
   /// it.
   Coverflow,
 
-  /// A hand of cards fanned out from below the screen, the selected one
-  /// upright and raised.
-  Fan,
-
   /// A deck going back into the distance, the selected card in front and
   /// those before it gone past.
   Stack,
@@ -677,7 +673,6 @@ impl OverviewCards {
       OverviewLayout::Grid | OverviewLayout::Curve => false,
       OverviewLayout::Carousel
       | OverviewLayout::Coverflow
-      | OverviewLayout::Fan
       | OverviewLayout::Stack => true,
       OverviewLayout::Custom => self.custom_layout.follow_selection,
     }
@@ -691,7 +686,6 @@ impl OverviewCards {
         OverviewLayout::Curve | OverviewLayout::Carousel => true,
         OverviewLayout::Grid
         | OverviewLayout::Coverflow
-        | OverviewLayout::Fan
         | OverviewLayout::Stack => false,
         OverviewLayout::Custom => self.custom_layout.bends(),
       }
