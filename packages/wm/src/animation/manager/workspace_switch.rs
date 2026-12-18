@@ -8,8 +8,8 @@ use std::{
 
 use uuid::Uuid;
 use wm_common::{
-  EasingFunction, EffectSet, WorkspaceSwitchDirection,
-  WorkspaceSwitchStyle,
+  EasingFunction, EffectSet, WorkspaceSwitchAnimationConfig,
+  WorkspaceSwitchDirection, WorkspaceSwitchStyle,
 };
 use wm_platform::{
   lerp_f32,
@@ -321,13 +321,12 @@ fn crossing(
 /// `monitor_width` by `monitor_height`, as `start_workspace_switch` sets
 /// it up.
 pub(crate) fn switch_crossing(
-  config: &UserConfig,
+  ws_config: &WorkspaceSwitchAnimationConfig,
   axis: &WorkspaceSwitchDirection,
   order_direction: i32,
   monitor_width: i32,
   monitor_height: i32,
 ) -> Crossing {
-  let ws_config = &config.value.animations.workspace_switch;
   let is_vertical = *axis == WorkspaceSwitchDirection::Vertical;
   let travel = if is_vertical {
     monitor_height.max(1)
@@ -1218,7 +1217,7 @@ impl AnimationManager {
     monitor_height: i32,
     monitor_handle: isize,
     monitor_work_area: &Rect,
-    config: &UserConfig,
+    ws_config: &WorkspaceSwitchAnimationConfig,
   ) {
     // A slide still playing (typically on another monitor) is finished
     // rather than dropped: its incoming windows are only uncloaked when it
@@ -1242,8 +1241,6 @@ impl AnimationManager {
         self.pending_ws_cleanup = None;
       }
     }
-
-    let ws_config = &config.value.animations.workspace_switch;
 
     let duration_ms = ws_config.effective_duration_ms();
 
@@ -1308,7 +1305,7 @@ impl AnimationManager {
   fn start_cube(
     &mut self,
     area: &Rect,
-    ws_config: &wm_common::WorkspaceSwitchAnimationConfig,
+    ws_config: &WorkspaceSwitchAnimationConfig,
   ) {
     let Some(ws) = &self.workspace_switch else {
       return;
@@ -1628,7 +1625,7 @@ mod tests {
       1080,
       0,
       &Rect::from_xy(0, 0, 1920, 1080),
-      config,
+      &config.value.animations.workspace_switch,
     );
   }
 

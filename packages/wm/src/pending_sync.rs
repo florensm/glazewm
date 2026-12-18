@@ -56,6 +56,10 @@ pub struct PendingSync {
   /// vertical to and from the special workspace.
   workspace_switch_axis: WorkspaceSwitchDirection,
 
+  /// Whether the current workspace switch goes to or from the special
+  /// workspace, which may have its own animation settings.
+  workspace_switch_is_special: bool,
+
   /// Window IDs that just underwent a tiling/floating state change this
   /// sync cycle. Used by `platform_sync` to allow `window_move`
   /// animations across the state boundary (e.g. tiling → floating or
@@ -131,6 +135,7 @@ impl PendingSync {
     self.workspace_switch_outgoing.clear();
     self.workspace_switch_direction = 0;
     self.workspace_switch_axis = WorkspaceSwitchDirection::default();
+    self.workspace_switch_is_special = false;
     self.window_state_changes.clear();
     self.wm_fullscreen_toggles.clear();
     self.window_restores.clear();
@@ -326,15 +331,24 @@ impl PendingSync {
     self.workspace_switch_outgoing.contains(window_id)
   }
 
-  /// Sets the slide direction and axis for the current workspace switch.
+  /// Sets the slide direction and axis for the current workspace switch,
+  /// and whether it goes to or from the special workspace.
   pub fn set_workspace_switch_direction(
     &mut self,
     direction: i32,
     axis: WorkspaceSwitchDirection,
+    is_special: bool,
   ) -> &mut Self {
     self.workspace_switch_direction = direction;
     self.workspace_switch_axis = axis;
+    self.workspace_switch_is_special = is_special;
     self
+  }
+
+  /// Whether the current workspace switch goes to or from the special
+  /// workspace.
+  pub fn workspace_switch_is_special(&self) -> bool {
+    self.workspace_switch_is_special
   }
 
   /// Returns the slide direction for the current workspace switch.

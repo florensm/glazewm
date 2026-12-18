@@ -380,7 +380,11 @@ impl Thrower<'_> {
       color,
     )?;
 
-    let switch = &self.config.value.animations.workspace_switch;
+    let switch = self
+      .config
+      .value
+      .animations
+      .switch_for(self.state.pending_sync.workspace_switch_is_special());
     if switch.enabled && !self.state.pending_sync.animations_suppressed() {
       burst.delay =
         Duration::from_millis(u64::from(switch.effective_duration_ms()));

@@ -122,8 +122,12 @@ pub fn sync_scroll_view(
   // Columns a resting peek draws that slide in with a workspace switch:
   // their peeks stand by under the switch's surrogates until it hands them
   // over.
-  let switch_animates =
-    config.value.animations.workspace_switch.enabled && animates;
+  let switch_animates = config
+    .value
+    .animations
+    .switch_for(state.pending_sync.workspace_switch_is_special())
+    .enabled
+    && animates;
   let slides_in = windows
     .iter()
     .map(|(window, _)| window.id())

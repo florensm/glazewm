@@ -44,7 +44,9 @@ and the special workspace stays put until you summon it.
 
 With the `slide` workspace-switch style, the special workspace slides up
 from below the others when summoned and back down when you leave it,
-whatever the configured `direction`.
+whatever the configured `direction`. `animations.special_workspace` gives
+it a switch of its own, e.g. a quick drift while other workspaces slide
+(see [Animations](../config/Animations.md#special-workspace)).
 
 ## Window rules
 

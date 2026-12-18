@@ -71,7 +71,8 @@ animations:
     # (only it uses them); suits 400-600 ms. 'cut' swaps the workspaces
     # in a single frame, ignoring the duration, easing and opacities.
     style: "slide"
-    # For 'slide' and 'cube': 'horizontal' or 'vertical'.
+    # For 'slide' and 'cube': 'horizontal' or 'vertical'. To and from the
+    # special workspace it's vertical unless 'special_workspace' says.
     direction: "horizontal"
     # 0.0 to 1.0. Both at 0.0 is a crossfade.
     opacity_outgoing: 1.0
@@ -80,6 +81,15 @@ animations:
     # For 'cube': how much further it draws back mid-turn (0.3 shows it
     # whole).
     zoom_factor: 0.0
+
+  # Showing and hiding the special workspace: the same keys as
+  # 'workspace_switch', played instead of it for switches to and from the
+  # special workspace. Left out, those play as 'workspace_switch' says,
+  # going vertically.
+  # special_workspace:
+  #   style: "drift"
+  #   duration_ms: 160
+  #   easing: "ease_out_cubic"
 
   window_close:
     enabled: true

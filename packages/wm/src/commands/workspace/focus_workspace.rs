@@ -1,6 +1,6 @@
 use anyhow::Context;
 use tracing::info;
-use wm_common::{WindowState, WorkspaceSwitchDirection};
+use wm_common::WindowState;
 
 use super::activate_workspace;
 use crate::{
@@ -9,9 +9,7 @@ use crate::{
     workspace::deactivate_unused_workspace,
   },
   layout::scrolling::shows_real_window,
-  models::{
-    is_inactive_stack_child, WindowContainer, Workspace, WorkspaceTarget,
-  },
+  models::{is_inactive_stack_child, WindowContainer, WorkspaceTarget},
   traits::{CommonGetters, PositionGetters, WindowGetters},
   user_config::UserConfig,
   wm_state::WmState,
@@ -86,13 +84,12 @@ pub fn focus_workspace(
         &displayed_workspace.config().name,
         config,
       );
+      let is_special =
+        target_workspace.is_special() || displayed_workspace.is_special();
       state.pending_sync.set_workspace_switch_direction(
         direction,
-        workspace_switch_axis(
-          &target_workspace,
-          &displayed_workspace,
-          config,
-        ),
+        config.value.animations.switch_axis(is_special),
+        is_special,
       );
 
       // Mark windows on the incoming workspace to slide in.
@@ -154,21 +151,6 @@ fn workspace_switch_direction(
   config.compare_workspaces(target_name, displayed_name) as i32
 }
 
-/// Axis the workspace-switch slide runs along: the configured one, or
-/// vertical to and from the special workspace, which sorts last and so
-/// rises from below the others.
-fn workspace_switch_axis(
-  target: &Workspace,
-  displayed: &Workspace,
-  config: &UserConfig,
-) -> WorkspaceSwitchDirection {
-  if target.is_special() || displayed.is_special() {
-    WorkspaceSwitchDirection::Vertical
-  } else {
-    config.value.animations.workspace_switch.direction.clone()
-  }
-}
-
 /// Whether `window` takes part in the workspace-switch animation.
 ///
 /// Minimized windows and windows the layout hides (inactive stack tabs,
@@ -219,15 +201,11 @@ fn is_on_screen(window: &WindowContainer) -> bool {
 
 #[cfg(test)]
 mod tests {
-  use wm_common::{ParsedConfig, WorkspaceSwitchDirection};
+  use wm_common::ParsedConfig;
 
-  use super::{
-    slides_with_switch, workspace_switch_axis, workspace_switch_direction,
-  };
+  use super::{slides_with_switch, workspace_switch_direction};
   use crate::{
-    models::Workspace,
-    test_utils::{mock_config, mock_workspace_configs},
-    user_config::UserConfig,
+    test_utils::mock_workspace_configs, user_config::UserConfig,
   };
 
   #[test]
@@ -262,25 +240,5 @@ mod tests {
     assert!(!slides_with_switch(false, false, false, false));
     assert!(!slides_with_switch(false, true, false, true));
     assert!(!slides_with_switch(true, false, false, true));
-  }
-
-  #[test]
-  fn the_special_workspace_slides_vertically() {
-    let config = mock_config();
-    let regular = Workspace::mock().call();
-    let special = Workspace::mock().is_special(true).call();
-
-    assert_eq!(
-      workspace_switch_axis(&special, &regular, &config),
-      WorkspaceSwitchDirection::Vertical
-    );
-    assert_eq!(
-      workspace_switch_axis(&regular, &special, &config),
-      WorkspaceSwitchDirection::Vertical
-    );
-    assert_eq!(
-      workspace_switch_axis(&regular, &regular, &config),
-      config.value.animations.workspace_switch.direction
-    );
   }
 }

@@ -245,8 +245,9 @@ Going from one workspace to another.
     uses; it waits for their first frames, a few compositions, before turning (at most 150 ms).
     Windows don't redraw while it turns. Ignores the opacities. Suits `400` to `600` ms.
   - `cut`: swaps them in one frame. Ignores duration, easing and opacities.
-- `direction`: for `slide` and `cube`, `horizontal` (default) or `vertical`. The special
-  workspace always slides vertically.
+- `direction`: for `slide` and `cube`, `horizontal` (default) or `vertical`. Switches to and
+  from the special workspace go vertically, unless [its own settings](#special-workspace) say
+  otherwise.
 - `opacity_outgoing`: opacity the old workspace ends at, `0.0` to `1.0`. Default: `1.0`.
 - `opacity_incoming`: opacity the new workspace starts at. Default: `1.0`.
 - `zoom_factor`: for `slide`, how far the workspaces shrink while sliding, `0.0` to `1.0`.
@@ -287,6 +288,29 @@ animations:
     opacity_outgoing: 0.0
     opacity_incoming: 0.0
 ```
+
+## Special workspace
+
+Showing and hiding the [special workspace](../features/special-workspace.md), under
+`animations.special_workspace`. It takes every key of [Workspace switch](#workspace-switch), and
+plays instead of it for switches to and from the special workspace. Keys left out take their
+defaults, not `workspace_switch`'s, apart from `direction`, which is `vertical` here unless set.
+Unset (default), those switches play as `workspace_switch` says, going vertically.
+
+A quick drop-down, while other workspaces turn as a cube:
+
+```yaml
+animations:
+  workspace_switch:
+    style: "cube"
+    duration_ms: 500
+  special_workspace:
+    style: "drift"
+    duration_ms: 160
+    easing: "ease_out_cubic"
+```
+
+`enabled: false` here shows and hides it at once, while other switches still play.
 
 ## Focus change
 

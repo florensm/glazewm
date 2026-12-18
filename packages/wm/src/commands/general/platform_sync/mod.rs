@@ -1124,7 +1124,10 @@ fn redraw_containers(
   // Outgoing surrogates are shown immediately (before the real window is
   // cloaked) to eliminate the blank-frame flicker.
   {
-    let ws_config = &config.value.animations.workspace_switch;
+    let ws_config = config
+      .value
+      .animations
+      .switch_for(state.pending_sync.workspace_switch_is_special());
     if ws_config.enabled && !suppress_animations {
       let direction = state.pending_sync.workspace_switch_direction();
       // Only start a new workspace-switch animation when there are
@@ -1393,7 +1396,7 @@ fn redraw_containers(
           crate::animation::restack_switch_tenants(
             &mut ws_windows,
             crate::animation::switch_crossing(
-              config,
+              ws_config,
               state.pending_sync.workspace_switch_axis(),
               direction,
               monitor_width,
@@ -1470,7 +1473,7 @@ fn redraw_containers(
             monitor_height,
             monitor_handle,
             &monitor_work_area,
-            config,
+            ws_config,
           );
           drop(start_scope);
         }

@@ -1828,6 +1828,9 @@ pub struct AnimationsConfig {
   pub window_open: WindowOpenConfig,
   /// Animation settings for workspace-switch slide transitions.
   pub workspace_switch: WorkspaceSwitchAnimationConfig,
+  /// Animation settings for switches to and from the special workspace;
+  /// `None` for `workspace_switch`'s, going vertically.
+  pub special_workspace: Option<WorkspaceSwitchAnimationConfig>,
   /// Animation settings for when a window is closed.
   pub window_close: WindowCloseConfig,
   /// Animation settings for when a window is minimized or restored.
@@ -1853,10 +1856,39 @@ impl Default for AnimationsConfig {
       window_fullscreen: WindowFullscreenConfig::default(),
       window_open: WindowOpenConfig::default(),
       workspace_switch: WorkspaceSwitchAnimationConfig::default(),
+      special_workspace: None,
       window_close: WindowCloseConfig::default(),
       window_minimize: WindowMinimizeConfig::default(),
       focus_change: FocusChangeAnimationConfig::default(),
       particles: ParticlesConfig::default(),
+    }
+  }
+}
+
+impl AnimationsConfig {
+  /// The settings a switch plays by: the special workspace's own for one
+  /// to or from it, when it has them.
+  #[must_use]
+  pub fn switch_for(
+    &self,
+    is_special: bool,
+  ) -> &WorkspaceSwitchAnimationConfig {
+    self
+      .special_workspace
+      .as_ref()
+      .filter(|_| is_special)
+      .unwrap_or(&self.workspace_switch)
+  }
+
+  /// The axis a switch goes along: the configured one, vertical to and
+  /// from the special workspace unless its own settings say otherwise.
+  #[must_use]
+  pub fn switch_axis(&self, is_special: bool) -> WorkspaceSwitchDirection {
+    let direction = self.switch_for(is_special).direction.clone();
+    if is_special {
+      direction.unwrap_or(WorkspaceSwitchDirection::Vertical)
+    } else {
+      direction.unwrap_or_default()
     }
   }
 }
@@ -2278,9 +2310,9 @@ pub struct WorkspaceSwitchAnimationConfig {
   /// Motion type: `slide` (default), `fade`, `zoom`, `drift`,
   /// `soft_zoom`, `cube`, or `cut`.
   pub style: WorkspaceSwitchStyle,
-  /// Slide axis when `style` is `slide`: `horizontal` (default) or
-  /// `vertical`.
-  pub direction: WorkspaceSwitchDirection,
+  /// Axis for `slide` and `cube`: `horizontal` or `vertical`. `None` for
+  /// horizontal, or vertical to and from the special workspace.
+  pub direction: Option<WorkspaceSwitchDirection>,
   /// Opacity at the end of the outgoing workspace's animation (0.0–1.0).
   ///
   /// At `1.0` (default) the outgoing workspace stays fully opaque. At
@@ -2313,7 +2345,7 @@ impl Default for WorkspaceSwitchAnimationConfig {
       duration_ms: 250,
       easing: EasingFunction::CubicBezier(0.16, 1.0, 0.3, 1.0),
       style: WorkspaceSwitchStyle::default(),
-      direction: WorkspaceSwitchDirection::default(),
+      direction: None,
       opacity_outgoing: 1.0,
       opacity_incoming: 1.0,
       zoom_factor: 0.0,
@@ -2722,7 +2754,8 @@ mod tests {
     OverviewConfig, OverviewEasing, OverviewLayout, OverviewTransition,
     ParticlesConfig, ScrollingLayoutConfig, SpringParams,
     WindowEffectConfig, WindowEffectsConfig,
-    WorkspaceSwitchAnimationConfig, WorkspaceSwitchStyle,
+    WorkspaceSwitchAnimationConfig, WorkspaceSwitchDirection,
+    WorkspaceSwitchStyle,
   };
 
   /// Grabbing is on by default, and only `alt` and `win` are modifiers.
@@ -2782,6 +2815,56 @@ mod tests {
 
     let slide = WorkspaceSwitchAnimationConfig::default();
     assert_eq!(slide.effective_duration_ms(), slide.duration_ms);
+  }
+
+  /// The special workspace switches by its own settings when it has them,
+  /// vertically unless they say otherwise; else by `workspace_switch`'s.
+  #[test]
+  fn the_special_workspace_has_its_own_switch() {
+    let mut animations: super::AnimationsConfig =
+      serde_json::from_value(serde_json::json!({
+        "workspace_switch": { "style": "cube", "direction": "horizontal" },
+      }))
+      .expect("animations should parse");
+    assert_eq!(
+      animations.switch_for(true).style,
+      WorkspaceSwitchStyle::Cube
+    );
+    assert_eq!(
+      animations.switch_axis(true),
+      WorkspaceSwitchDirection::Vertical
+    );
+    assert_eq!(
+      animations.switch_axis(false),
+      WorkspaceSwitchDirection::Horizontal
+    );
+
+    animations = serde_json::from_value(serde_json::json!({
+      "workspace_switch": { "style": "cube" },
+      "special_workspace": { "style": "fade", "duration_ms": 120 },
+    }))
+    .expect("animations should parse");
+    assert_eq!(
+      animations.switch_for(true).style,
+      WorkspaceSwitchStyle::Fade
+    );
+    assert_eq!(
+      animations.switch_for(false).style,
+      WorkspaceSwitchStyle::Cube
+    );
+    assert_eq!(
+      animations.switch_axis(true),
+      WorkspaceSwitchDirection::Vertical
+    );
+
+    animations.special_workspace = Some(WorkspaceSwitchAnimationConfig {
+      direction: Some(WorkspaceSwitchDirection::Horizontal),
+      ..WorkspaceSwitchAnimationConfig::default()
+    });
+    assert_eq!(
+      animations.switch_axis(true),
+      WorkspaceSwitchDirection::Horizontal
+    );
   }
 
   /// A cube turns over a cut: its surrogates land at once, and it starts
