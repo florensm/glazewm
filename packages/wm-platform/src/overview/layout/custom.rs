@@ -1,8 +1,12 @@
 //! Cards where the config puts them: the front card's place, then each
-//! neighbour's, the last step repeating past the list.
+//! neighbour's, the last steps repeating past the list.
 
-use super::{Arranged, Pose, Room};
+use super::{facing_opacity, Arranged, Pose, Room};
 use crate::overview::style::{OverviewCustomLayout, OverviewCustomPose};
+
+/// Facings (cosines of the turn away) over which a card turning its back
+/// fades out: gone edge-on, whole from about 75 degrees.
+const BACK_FADE: (f32, f32) = (0.0, 0.25);
 
 /// A card's place as `OverviewCustomPose` has it, every field set.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -14,6 +18,7 @@ struct Place {
   roll: f32,
   tilt: f32,
   turn: f32,
+  swing: f32,
   orbit: f32,
   bend: f32,
   opacity: f32,
@@ -28,6 +33,7 @@ impl Place {
     roll: 0.0,
     tilt: 0.0,
     turn: 0.0,
+    swing: 0.0,
     orbit: 0.0,
     bend: 0.0,
     opacity: 1.0,
@@ -47,27 +53,33 @@ impl Place {
       roll: or(pose.roll, self.roll),
       tilt: or(pose.tilt, self.tilt),
       turn: or(pose.turn, self.turn),
+      swing: or(pose.swing, self.swing),
       orbit: or(pose.orbit, self.orbit),
       bend: or(pose.bend, self.bend),
       opacity: or(pose.opacity, self.opacity),
     }
   }
 
-  /// This place moved on `times` steps from `from` to it.
-  fn beyond(self, from: Self, times: f32) -> Self {
-    let on = |to: f32, from: f32| to + (to - from) * times;
+  /// Each field of this place and `other`'s through `f`.
+  fn zip(self, other: Self, f: impl Fn(f32, f32) -> f32) -> Self {
     Self {
-      x: on(self.x, from.x),
-      y: on(self.y, from.y),
-      z: on(self.z, from.z),
-      scale: on(self.scale, from.scale),
-      roll: on(self.roll, from.roll),
-      tilt: on(self.tilt, from.tilt),
-      turn: on(self.turn, from.turn),
-      orbit: on(self.orbit, from.orbit),
-      bend: on(self.bend, from.bend),
-      opacity: on(self.opacity, from.opacity),
+      x: f(self.x, other.x),
+      y: f(self.y, other.y),
+      z: f(self.z, other.z),
+      scale: f(self.scale, other.scale),
+      roll: f(self.roll, other.roll),
+      tilt: f(self.tilt, other.tilt),
+      turn: f(self.turn, other.turn),
+      swing: f(self.swing, other.swing),
+      orbit: f(self.orbit, other.orbit),
+      bend: f(self.bend, other.bend),
+      opacity: f(self.opacity, other.opacity),
     }
+  }
+
+  /// This place moved by `times` the change from `from` to `to`.
+  fn moved(self, from: Self, to: Self, times: f32) -> Self {
+    self.zip(to.zip(from, |to, from| to - from), |at, by| at + by * times)
   }
 
   /// Its mirror image about the screen's upright middle.
@@ -76,36 +88,57 @@ impl Place {
       x: -self.x,
       roll: -self.roll,
       turn: -self.turn,
+      swing: -self.swing,
       orbit: -self.orbit,
       ..self
     }
   }
 }
 
-/// The places along one side of the front card, the front one first.
-struct Side(Vec<Place>);
+/// The places along one side of the front card, the front one first, and
+/// how many of its last steps repeat.
+struct Side {
+  places: Vec<Place>,
+  repeat: usize,
+}
 
 impl Side {
-  fn new(front: Place, poses: &[OverviewCustomPose]) -> Self {
+  fn new(
+    front: Place,
+    poses: &[OverviewCustomPose],
+    repeat: usize,
+  ) -> Self {
     let mut places = Vec::with_capacity(poses.len() + 1);
     places.push(front);
     for pose in poses {
       let last = places[places.len() - 1];
       places.push(last.with(pose));
     }
-    Self(places)
+    Self::of(places, repeat)
   }
 
-  /// The place `steps` from the front card, the last step repeating
-  /// past the list.
+  fn of(places: Vec<Place>, repeat: usize) -> Self {
+    let repeat = repeat.clamp(1, (places.len() - 1).max(1));
+    Self { places, repeat }
+  }
+
+  /// The place `steps` from the front card: past the list, the last
+  /// `repeat` steps go round again, each round adding what one does.
   #[allow(clippy::cast_precision_loss)]
   fn at(&self, steps: usize) -> Place {
-    let last = self.0.len() - 1;
-    match self.0.get(steps) {
-      Some(place) => *place,
-      None if last == 0 => self.0[0],
-      None => self.0[last].beyond(self.0[last - 1], (steps - last) as f32),
+    let last = self.places.len() - 1;
+    if let Some(place) = self.places.get(steps) {
+      return *place;
     }
+    if last == 0 {
+      return self.places[0];
+    }
+    let start = last - self.repeat;
+    let (rounds, into) =
+      ((steps - last) / self.repeat, (steps - last) % self.repeat);
+    self.places[last]
+      .moved(self.places[start], self.places[last], rounds as f32)
+      .moved(self.places[start], self.places[start + into], 1.0)
   }
 }
 
@@ -123,12 +156,21 @@ pub(super) fn arrange(
   let center_y = top + (height - room.label) / 2.0;
   let fit = room.fit(custom.clamped_card_size());
   let shown = custom.clamped_shown();
+  let repeat = custom.clamped_repeat();
+  let swing_center = custom.clamped_swing_center();
+  let swing_center = (
+    center_x + swing_center.0 * room.size.0,
+    center_y + swing_center.1 * room.size.1,
+  );
 
   let first = Place::FRONT.with(&custom.front);
-  let after = Side::new(first, &custom.after);
+  let after = Side::new(first, &custom.after, repeat);
   let before = match &custom.before {
-    Some(poses) => Side::new(first, poses),
-    None => Side(after.0.iter().map(|place| place.mirrored()).collect()),
+    Some(poses) => Side::new(first, poses, repeat),
+    None => Side::of(
+      after.places.iter().map(|place| place.mirrored()).collect(),
+      repeat,
+    ),
   };
 
   let poses = (0..count)
@@ -138,21 +180,34 @@ pub(super) fn arrange(
       } else {
         (before.at(front - index), front - index)
       };
+      let (x, y) = swung(
+        (
+          center_x + place.x * room.size.0,
+          center_y + place.y * room.size.1,
+        ),
+        swing_center,
+        place.swing,
+      );
+      let facing = place.tilt.to_radians().cos()
+        * (place.turn + place.orbit).to_radians().cos();
+      let opacity = if steps > shown {
+        0.0
+      } else if custom.hide_backs {
+        place.opacity.clamp(0.0, 1.0) * facing_opacity(facing, BACK_FADE)
+      } else {
+        place.opacity.clamp(0.0, 1.0)
+      };
       Pose {
-        x: center_x + place.x * room.size.0,
-        y: center_y + place.y * room.size.1,
+        x,
+        y,
         z: place.z * room.size.0,
         scale: fit * place.scale.clamp(0.0, 4.0),
-        roll: place.roll,
+        roll: place.roll + place.swing,
         rot_x: place.tilt,
         rot_y: place.turn,
         orbit: place.orbit,
         bend: place.bend.clamp(-360.0, 360.0),
-        opacity: if steps <= shown {
-          place.opacity.clamp(0.0, 1.0)
-        } else {
-          0.0
-        },
+        opacity,
         ..Pose::flat((center_x, center_y), fit)
       }
     })
@@ -161,6 +216,20 @@ pub(super) fn arrange(
     poses,
     columns: count.max(1),
   }
+}
+
+/// `point` turned `degrees` clockwise on screen about `center`.
+fn swung(
+  point: (f32, f32),
+  center: (f32, f32),
+  degrees: f32,
+) -> (f32, f32) {
+  let (sin, cos) = degrees.to_radians().sin_cos();
+  let (dx, dy) = (point.0 - center.0, point.1 - center.1);
+  (
+    center.0 + dx * cos - dy * sin,
+    center.1 + dx * sin + dy * cos,
+  )
 }
 
 #[cfg(test)]
@@ -283,6 +352,79 @@ mod tests {
       arrange(&custom, &ROOM, 4, 0).poses,
       arrange(&custom, &ROOM, 4, 3).poses
     );
+  }
+
+  #[test]
+  fn the_last_steps_repeat_as_a_pattern() {
+    // Up, then down, then round again: a zigzag.
+    let custom = OverviewCustomLayout {
+      repeat: 2,
+      after: vec![
+        OverviewCustomPose {
+          x: Some(0.1),
+          y: Some(-0.1),
+          ..OverviewCustomPose::default()
+        },
+        OverviewCustomPose {
+          x: Some(0.2),
+          y: Some(0.0),
+          ..OverviewCustomPose::default()
+        },
+      ],
+      ..OverviewCustomLayout::default()
+    };
+    let poses = arrange(&custom, &ROOM, 7, 0).poses;
+    let (middle_x, middle_y) = (ROOM.center().0, poses[0].y);
+    for (index, (x, y)) in [
+      (3, (0.3, -0.1)),
+      (4, (0.4, 0.0)),
+      (5, (0.5, -0.1)),
+      (6, (0.6, 0.0)),
+    ] {
+      let pose = poses[index];
+      assert!(close(pose.x, middle_x + x * ROOM.size.0), "{index}");
+      assert!(close(pose.y, middle_y + y * ROOM.size.1), "{index}");
+    }
+  }
+
+  #[test]
+  fn swinging_turns_cards_about_the_center_and_rolls_them() {
+    let custom = OverviewCustomLayout {
+      swing_center: [0.0, 1.0],
+      after: vec![OverviewCustomPose {
+        swing: Some(90.0),
+        ..OverviewCustomPose::default()
+      }],
+      ..OverviewCustomLayout::default()
+    };
+    let poses = arrange(&custom, &ROOM, 2, 0).poses;
+    let (front, swung) = (poses[0], poses[1]);
+    let radius = ROOM.size.1;
+    // A quarter turn clockwise about a point a screen below: to its right,
+    // level with it.
+    assert!(close(swung.x, front.x + radius));
+    assert!(close(swung.y, front.y + radius));
+    assert!(close(swung.roll, 90.0));
+  }
+
+  #[test]
+  fn cards_turned_away_fade_unless_backs_show() {
+    let custom = OverviewCustomLayout {
+      after: vec![OverviewCustomPose {
+        orbit: Some(60.0),
+        ..OverviewCustomPose::default()
+      }],
+      ..OverviewCustomLayout::default()
+    };
+    let poses = arrange(&custom, &ROOM, 4, 0).poses;
+    assert!(close(poses[1].opacity, 1.0));
+    // At 120 and 180 degrees round, their backs are toward the viewer.
+    assert!(close(poses[2].opacity, 0.0) && close(poses[3].opacity, 0.0));
+    let shown = OverviewCustomLayout {
+      hide_backs: false,
+      ..custom
+    };
+    assert!(close(arrange(&shown, &ROOM, 4, 0).poses[3].opacity, 1.0));
   }
 
   #[test]

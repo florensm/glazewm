@@ -74,8 +74,11 @@ pub struct OverviewCustomPose {
   /// Degrees about the upright axis, the right side coming forward.
   pub turn: Option<f32>,
 
-  /// Degrees round the carousel's ring, about an upright axis behind the
-  /// screen's middle.
+  /// Degrees clockwise about `swing_center`, the card rolling with it.
+  pub swing: Option<f32>,
+
+  /// Degrees round a ring of `orbit_radius`, about an upright axis behind
+  /// the screen's middle.
   pub orbit: Option<f32>,
 
   /// The arc the card's width is bent into, in degrees: positive brings
@@ -87,7 +90,8 @@ pub struct OverviewCustomPose {
 }
 
 /// The `custom` layout: the front card's place, and each neighbour's
-/// after and before it, the last step repeating for cards past the list.
+/// after and before it, the last `repeat` steps repeating for cards past
+/// the list.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(default, rename_all(serialize = "camelCase"))]
 pub struct OverviewCustomLayout {
@@ -101,6 +105,21 @@ pub struct OverviewCustomLayout {
 
   /// Cards further than this from the front one are hidden, at most 64.
   pub shown: u32,
+
+  /// How many of a side's last steps repeat past its list, from 1.
+  pub repeat: u32,
+
+  /// Where `swing` turns cards about: right of the screen's middle and
+  /// below it, as parts of the screen's width and height.
+  pub swing_center: [f32; 2],
+
+  /// The radius of the ring `orbit` turns cards round, as a part of the
+  /// screen's width, from 0.05 to 2.
+  pub orbit_radius: f32,
+
+  /// Whether cards turned away from the viewer fade out, rather than
+  /// showing their backs.
+  pub hide_backs: bool,
 
   pub front: OverviewCustomPose,
 
@@ -120,6 +139,10 @@ impl Default for OverviewCustomLayout {
       follow_selection: true,
       card_size: [0.5, 0.55],
       shown: 6,
+      repeat: 1,
+      swing_center: [0.0, 2.0],
+      orbit_radius: 0.42,
+      hide_backs: true,
       front: OverviewCustomPose::default(),
       after: vec![
         OverviewCustomPose {
@@ -152,6 +175,27 @@ impl OverviewCustomLayout {
   #[must_use]
   pub fn clamped_shown(&self) -> usize {
     usize::try_from(self.shown.min(64)).unwrap_or(64)
+  }
+
+  /// `repeat`, at least 1; more than a side's steps repeats all of them.
+  #[must_use]
+  pub fn clamped_repeat(&self) -> usize {
+    usize::try_from(self.repeat.clamp(1, 64)).unwrap_or(1)
+  }
+
+  /// `swing_center`, each within -10 and 10 screens.
+  #[must_use]
+  pub fn clamped_swing_center(&self) -> (f32, f32) {
+    let fallback = Self::default().swing_center;
+    (
+      clamped(self.swing_center[0], (-10.0, 10.0), fallback[0]),
+      clamped(self.swing_center[1], (-10.0, 10.0), fallback[1]),
+    )
+  }
+
+  #[must_use]
+  pub fn clamped_orbit_radius(&self) -> f32 {
+    clamped(self.orbit_radius, (0.05, 2.0), Self::default().orbit_radius)
   }
 
   /// Whether any card is bent, and so drawn as strips.

@@ -112,6 +112,9 @@ pub(super) struct Room {
 
   /// Times the size of cards in layouts that don't fill the room.
   pub card_scale: f32,
+
+  /// The carousel's radius, in pixels.
+  pub ring_radius: f32,
 }
 
 impl Room {
@@ -141,6 +144,12 @@ impl Room {
       gap: px(style.clamped_gap()),
       label: px(label_height(style)),
       card_scale: style.clamped_card_scale(),
+      ring_radius: match style.layout {
+        OverviewLayout::Custom => {
+          style.custom_layout.clamped_orbit_radius()
+        }
+        _ => RING_RADIUS,
+      } * size.0,
     }
   }
 
@@ -160,14 +169,10 @@ impl Room {
     VIEW_DISTANCE * self.size.0
   }
 
-  pub fn ring_radius(&self) -> f32 {
-    RING_RADIUS * self.size.0
-  }
-
   /// The point the carousel turns about: behind the screen's middle by
   /// its radius, so the card in front sits on the screen.
   pub fn pivot(&self) -> [f32; 3] {
-    [self.size.0 / 2.0, 0.0, -self.ring_radius()]
+    [self.size.0 / 2.0, 0.0, -self.ring_radius]
   }
 }
 
@@ -179,6 +184,16 @@ pub(super) fn label_height(style: &OverviewCards) -> f32 {
   } else {
     0.0
   }
+}
+
+/// How opaque a card is facing the viewer by `facing`, the cosine of its
+/// turn away: none at `gone` and fully from `full`, smoothly between.
+pub(super) fn facing_opacity(
+  facing: f32,
+  (gone, full): (f32, f32),
+) -> f32 {
+  let t = ((facing - gone) / (full - gone)).clamp(0.0, 1.0);
+  t * t * (3.0 - 2.0 * t)
 }
 
 /// The cards' poses in a layout.
@@ -404,6 +419,7 @@ pub(super) mod tests {
     gap: 40.0,
     label: 30.0,
     card_scale: 1.0,
+    ring_radius: 0.42 * 2560.0,
   };
 
   #[test]

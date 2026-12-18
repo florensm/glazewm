@@ -3082,7 +3082,9 @@ mod tests {
           "follow_selection": false,
           "card_size": [0.3, 0.4],
           "front": { "y": -0.1, "tilt": 20 },
-          "after": [{ "x": 0.2, "turn": -30 }],
+          "after": [{ "x": 0.2, "turn": -30, "swing": 5 }],
+          "repeat": 2,
+          "swing_center": [0.0, 1.5],
         },
       }))
       .expect("a custom layout should parse");
@@ -3096,6 +3098,10 @@ mod tests {
     assert_eq!(custom.front.tilt, Some(20.0));
     assert_eq!(custom.front.x, None);
     assert_eq!(custom.after.len(), 1);
+    assert_eq!(custom.after[0].swing, Some(5.0));
+    assert_eq!(custom.clamped_repeat(), 2);
+    assert_eq!(custom.clamped_swing_center(), (0.0, 1.5));
+    assert!(custom.hide_backs);
     assert_eq!(custom.before, None);
     assert_eq!(custom.shown, OverviewCustomLayout::default().shown);
   }

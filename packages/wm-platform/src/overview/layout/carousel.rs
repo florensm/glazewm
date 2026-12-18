@@ -1,7 +1,7 @@
 //! A ring of cards turning about the upright axis, the front one facing
 //! the viewer.
 
-use super::{Arranged, Pose, Room};
+use super::{facing_opacity, Arranged, Pose, Room};
 
 /// The largest a card may be on the ring at `card_scale` 1, as parts of
 /// the screen's width and height.
@@ -20,7 +20,7 @@ pub(super) fn arrange(
   let (center_x, _) = room.center();
   let [_, top, _, height] = room.area;
   let scale = room.fit(CARD_ROOM);
-  let radius = room.ring_radius();
+  let radius = room.ring_radius;
   let (step, is_whole) = ring_step(room.card.0 * scale, radius, count);
 
   #[allow(clippy::cast_precision_loss)]
@@ -63,10 +63,7 @@ fn ring_step(width: f32, radius: f32, count: usize) -> (f32, bool) {
 /// Cards fade as they turn past the ring's side, gone before their backs
 /// would show.
 fn ring_opacity(orbit: f32) -> f32 {
-  let facing = orbit.to_radians().cos();
-  let (gone, full) = (-0.17, 0.5);
-  let t = ((facing - gone) / (full - gone)).clamp(0.0, 1.0);
-  t * t * (3.0 - 2.0 * t)
+  facing_opacity(orbit.to_radians().cos(), (-0.17, 0.5))
 }
 
 #[cfg(test)]

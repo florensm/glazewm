@@ -11,6 +11,10 @@ overview:
     follow_selection: true
     card_size: [0.5, 0.55]
     shown: 6
+    repeat: 1
+    swing_center: [0, 2]
+    orbit_radius: 0.42
+    hide_backs: true
     front: {}
     after:
       - { x: 0.27, z: -0.22, turn: -50 }
@@ -81,6 +85,14 @@ unless `before` is set.
 - `card_size`: the largest a card is at `scale: 1`, as parts of the screen's `[width, height]`,
   each `0.05` to `1`, times [`card_scale`](#card-scale). Default: `[0.5, 0.55]`.
 - `shown`: cards further than this from the front one are hidden, `0` to `64`. Default: `6`.
+- `repeat`: how many of the last steps repeat past the list, as a pattern. `2` with places going
+  up then down makes a zigzag. Default: `1`.
+- `swing_center`: the point `swing` turns cards about, right of and below the screen's middle, as
+  parts of the screen's `[width, height]`. Default: `[0, 2]`, two screens below.
+- `orbit_radius`: the radius of the ring `orbit` turns cards round, as a part of the screen's
+  width, `0.05` to `2`. Default: `0.42`.
+- `hide_backs`: whether cards turned away from you fade out instead of showing their backs.
+  Default: `true`.
 - `front`: the front card's place.
 - `after`: the places of the cards after the front one, nearest first.
 - `before`: the places of the cards before it, nearest first. Unset (default) mirrors `after`.
@@ -96,63 +108,130 @@ A place takes any of:
 | `roll` | `0` | Degrees clockwise, flat on the screen. |
 | `tilt` | `0` | Degrees about the horizontal, the top going away. |
 | `turn` | `0` | Degrees about the upright, the right side coming toward you. |
-| `orbit` | `0` | Degrees round the `carousel`'s ring, about an upright axis behind the screen. |
+| `swing` | `0` | Degrees clockwise about `swing_center`, the card rolling with it: arcs, fans and spirals. |
+| `orbit` | `0` | Degrees round a ring of `orbit_radius`, about an upright axis behind the screen. |
 | `bend` | `0` | The arc the card is bent into, in degrees: positive brings its sides toward you. |
 | `opacity` | `1` | `0` (unseen) to `1`. |
 
-Cards nearer you are drawn over those further back, and clicks go to the card on top. The
-default is a `coverflow`-like row. A deck, as `stack`, the cards gone past fading toward you:
+Cards nearer you are drawn over those further back, and clicks go to the card on top.
+
+To bend cards round a ring as `carousel` does, set `bend` to minus the card's width over
+`orbit_radius`, in degrees: `-(card width / orbit_radius) × 57.3`, both as parts of the screen's
+width. Neighbours stop overlapping once `orbit` steps by about that angle as well.
+
+#### Styles
+
+Each is a whole `custom_layout`; put it under `overview:` with `layout: "custom"`.
+
+A hand of cards, swung about a point below the screen:
 
 ```yaml
-overview:
-  layout: "custom"
-  custom_layout:
-    front: { y: -0.05 }
-    after:
-      - { x: 0.03, y: -0.09, z: -0.16, opacity: 0.88 }
-    before:
-      - { z: 0.16, opacity: 0 }
+custom_layout:
+  card_size: [0.42, 0.5]
+  swing_center: [0, 1.6]
+  shown: 3
+  front: { y: -0.05 }
+  after:
+    - { swing: 8, y: 0, z: -0.01 }
+    - { swing: 16, z: -0.02 }
 ```
 
-A staircase going down to the right, fixed in place, the selected card brightest:
+A helix: a ring that climbs as it turns.
 
 ```yaml
-overview:
-  layout: "custom"
-  custom_layout:
-    follow_selection: false
-    card_size: [0.3, 0.3]
-    front: { x: -0.3, y: -0.3, tilt: 25 }
-    after:
-      - { x: -0.15, y: -0.15, z: -0.05 }
+custom_layout:
+  card_size: [0.18, 0.24]
+  orbit_radius: 0.4
+  shown: 8
+  front: { y: 0.2, tilt: 6, bend: -26 }
+  after:
+    - { orbit: 30, y: 0.13 }
+  before:
+    - { orbit: -30, y: 0.27 }
 ```
 
-A hand of cards larger than `fan`'s, each place listed so the hand curves:
+A tipped ring, each card bent to it:
 
 ```yaml
-overview:
-  layout: "custom"
-  custom_layout:
-    card_size: [0.42, 0.5]
-    shown: 3
-    front: { y: -0.04 }
-    after:
-      - { x: 0.2, y: 0.04, roll: 8 }
-      - { x: 0.37, y: 0.13, roll: 16 }
-      - { x: 0.5, y: 0.26, roll: 24 }
+custom_layout:
+  card_size: [0.36, 0.42]
+  shown: 3
+  front: { tilt: 10, bend: -49 }
+  after:
+    - { orbit: 55 }
 ```
 
-A ring tipped toward you, each card bent to it:
+A spiral winding in round the screen's middle, only after the front card:
 
 ```yaml
-overview:
-  layout: "custom"
-  custom_layout:
-    card_size: [0.36, 0.42]
-    shown: 4
-    front: { tilt: 12, bend: -40 }
-    after:
-      - { orbit: 40 }
+custom_layout:
+  card_size: [0.3, 0.32]
+  swing_center: [0, 0]
+  shown: 8
+  front: { y: -0.3 }
+  after:
+    - { swing: 50, y: -0.26, scale: 0.86, z: -0.02 }
+  before:
+    - { swing: -50, opacity: 0 }
+```
+
+A wave: a row going up and down, `repeat: 2` making the pattern.
+
+```yaml
+custom_layout:
+  card_size: [0.24, 0.3]
+  repeat: 2
+  shown: 3
+  after:
+    - { x: 0.2, y: -0.09, roll: -5, turn: -15 }
+    - { x: 0.4, y: 0, roll: 0, turn: -15 }
+```
+
+A deck, as `stack`, the cards gone past flying toward you:
+
+```yaml
+custom_layout:
+  front: { y: -0.05 }
+  after:
+    - { x: 0.03, y: -0.09, z: -0.16, opacity: 0.88 }
+  before:
+    - { z: 0.16, opacity: 0 }
+```
+
+A tumbling deck: the cards behind lean left and right in turn, and those gone past fall away.
+
+```yaml
+custom_layout:
+  card_size: [0.45, 0.5]
+  repeat: 2
+  front: { y: -0.03 }
+  after:
+    - { x: 0.025, y: -0.07, z: -0.14, roll: 4, opacity: 0.85 }
+    - { x: 0.05, y: -0.14, z: -0.28, roll: -3, opacity: 0.7 }
+  before:
+    - { y: 0.4, roll: -20, opacity: 0 }
+```
+
+Windows' cascade, fixed in place:
+
+```yaml
+custom_layout:
+  follow_selection: false
+  card_size: [0.5, 0.5]
+  front: { x: -0.18, y: -0.2 }
+  after:
+    - { x: -0.13, y: -0.13, z: -0.03 }
+```
+
+A staircase going down to the right, fixed in place:
+
+```yaml
+custom_layout:
+  follow_selection: false
+  card_size: [0.3, 0.3]
+  front: { x: -0.3, y: -0.3, tilt: 25 }
+  after:
+    - { x: -0.15, y: -0.15, z: -0.05 }
 ```
 
 `custom_layout` isn't in the `F2` panel; edit it here and the overview picks it up as the config
