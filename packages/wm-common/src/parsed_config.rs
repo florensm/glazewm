@@ -2267,11 +2267,6 @@ pub enum WorkspaceSwitchStyle {
   /// live captures of the windows, so it starts once they have their
   /// first frames, a few compositions in. Ignores the opacities.
   Cube,
-  /// Plays through the overview: it opens, its selection moves to the
-  /// workspace switched to, and it closes into it, timed as the overview
-  /// (or `overview_preset`) says. Only switches by `focus` commands play
-  /// so; others cut.
-  Overview,
 }
 
 impl WorkspaceSwitchStyle {
@@ -2285,7 +2280,7 @@ impl WorkspaceSwitchStyle {
   /// Whether the switch beneath is a cut, covered by a motion of its own.
   #[must_use]
   pub fn is_covered_cut(&self) -> bool {
-    matches!(self, Self::Cut | Self::Cube | Self::Overview)
+    matches!(self, Self::Cut | Self::Cube)
   }
 }
 
@@ -2313,11 +2308,8 @@ pub struct WorkspaceSwitchAnimationConfig {
   pub duration_ms: u32,
   pub easing: EasingFunction,
   /// Motion type: `slide` (default), `fade`, `zoom`, `drift`,
-  /// `soft_zoom`, `cube`, `overview`, or `cut`.
+  /// `soft_zoom`, `cube`, or `cut`.
   pub style: WorkspaceSwitchStyle,
-  /// For `overview`: the preset of `overview.presets` it plays as; `None`
-  /// for the one the overview opens as.
-  pub overview_preset: Option<String>,
   /// Axis for `slide` and `cube`: `horizontal` or `vertical`. `None` for
   /// horizontal, or vertical to and from the special workspace.
   pub direction: Option<WorkspaceSwitchDirection>,
@@ -2353,7 +2345,6 @@ impl Default for WorkspaceSwitchAnimationConfig {
       duration_ms: 250,
       easing: EasingFunction::CubicBezier(0.16, 1.0, 0.3, 1.0),
       style: WorkspaceSwitchStyle::default(),
-      overview_preset: None,
       direction: None,
       opacity_outgoing: 1.0,
       opacity_incoming: 1.0,
@@ -2892,7 +2883,6 @@ mod tests {
     assert!(config.style.is_covered_cut());
     assert!(config.style.starts_on_screen());
     assert!(!WorkspaceSwitchStyle::Fade.is_covered_cut());
-    assert!(WorkspaceSwitchStyle::Overview.is_covered_cut());
   }
 
   /// `drift` and `soft_zoom` always fade both workspaces fully, whatever

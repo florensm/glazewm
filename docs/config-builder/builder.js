@@ -189,7 +189,7 @@ const Builder = (() => {
         { key: 'zoom_to', kind: 'num', min: 0, max: 1, step: 0.05, def: 0.85 },
       ]),
       animation('workspace_switch', 'Switching workspaces', { duration_ms: 350, easing: 'ease_out_cubic' }, [
-        { key: 'style', kind: 'enum', options: ['slide', 'fade', 'zoom', 'drift', 'soft_zoom', 'cube', 'overview', 'cut'], def: 'slide' },
+        { key: 'style', kind: 'enum', options: ['slide', 'fade', 'zoom', 'drift', 'soft_zoom', 'cube', 'cut'], def: 'slide' },
         { key: 'direction', kind: 'enum', options: ['horizontal', 'vertical'], def: 'horizontal' },
         { key: 'opacity_outgoing', kind: 'num', min: 0, max: 1, step: 0.05, def: 1 },
         { key: 'opacity_incoming', kind: 'num', min: 0, max: 1, step: 0.05, def: 1 },

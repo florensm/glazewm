@@ -1,8 +1,7 @@
 use anyhow::Context;
 
 use super::{
-  activate_workspace, focus_workspace_by_command,
-  move_workspace_to_monitor,
+  activate_workspace, focus_workspace, move_workspace_to_monitor,
 };
 use crate::{
   commands::window::move_window_to_workspace,
@@ -30,11 +29,7 @@ pub fn focus_special_workspace(
     summon_special_workspace(&monitor, state, config)?;
   }
 
-  focus_workspace_by_command(
-    WorkspaceTarget::Name(target_name),
-    state,
-    config,
-  )
+  focus_workspace(WorkspaceTarget::Name(target_name), state, config)
 }
 
 /// Moves `window` to the special workspace, or back out of it to the

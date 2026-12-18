@@ -68,14 +68,9 @@ animations:
     # 'drift' slides a short way while fading, 'soft_zoom' scales a little
     # while fading; both ignore the opacities and suit ~150 ms. 'cube'
     # turns the workspaces as faces of a cube, drawn from window captures
-    # (only it uses them); suits 400-600 ms. 'overview' opens the
-    # overview, moves to the workspace and closes into it, timed as the
-    # overview is. 'cut' swaps the workspaces in a single frame, ignoring
-    # the duration, easing and opacities.
+    # (only it uses them); suits 400-600 ms. 'cut' swaps the workspaces
+    # in a single frame, ignoring the duration, easing and opacities.
     style: "slide"
-    # For 'overview': a preset of 'overview.presets' to play as, e.g. a
-    # quicker one than you browse with.
-    # overview_preset: "switch"
     # For 'slide' and 'cube': 'horizontal' or 'vertical'. To and from the
     # special workspace it's vertical unless 'special_workspace' says.
     direction: "horizontal"

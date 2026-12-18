@@ -244,17 +244,7 @@ Going from one workspace to another.
     the workspace you go to. Drawn from live captures of the windows, which only this style
     uses; it waits for their first frames, a few compositions, before turning (at most 150 ms).
     Windows don't redraw while it turns. Ignores the opacities. Suits `400` to `600` ms.
-  - `overview`: plays through the [overview](Overview.md): the workspace you leave shrinks into
-    its card as the cards move along to the one you go to, in one motion, and that one then
-    grows back up. It takes the overview's own `open` and `close` timing and look, not
-    `duration_ms` and `easing`. A switch keybinding pressed meanwhile carries it on to the
-    workspace it names, along `moves`' timing. A key of the overview's own (an arrow, `Escape`,
-    typing) stops it there, leaving the overview open.
-    Only switches by `focus` commands (`--workspace`, `--next-workspace`, `--special-workspace`
-    and the like) play so; others, e.g. an app taking focus on another workspace, cut.
   - `cut`: swaps them in one frame. Ignores duration, easing and opacities.
-- `overview_preset`: for `overview`, the [preset](Overview.md#presets) it plays as, e.g. a quicker
-  one than you browse with. Unset (default): the one the overview opens as.
 - `direction`: for `slide` and `cube`, `horizontal` (default) or `vertical`. Switches to and
   from the special workspace go vertically, unless [its own settings](#special-workspace) say
   otherwise.
@@ -264,36 +254,6 @@ Going from one workspace to another.
   `0.05` to `0.15` gives a subtle depth. For `cube`, how much further the cube draws back
   mid-turn, in its side's lengths: `0.0` keeps its near edge just on screen, `0.3` shows it
   whole. Default: `0.0`.
-
-Through a dock along the bottom, a preset of the overview's, which still opens on `alt+w` as it
-always does. About 0.4 s from one workspace to the next:
-
-```yaml
-animations:
-  workspace_switch:
-    style: "overview"
-    overview_preset: "dock"
-# overview.yaml
-overview:
-  presets:
-    dock:
-      layout:
-        follow_selection: true
-        card_size: [0.3, 0.34]
-        shown: 5
-        front: { y: 0.22, z: 0.02 }
-        after:
-          - { x: 0.25, y: 0.28, z: 0, scale: 0.6 }
-          - { x: 0.415, y: 0.307, scale: 0.42, opacity: 0.9 }
-          - { x: 0.54, y: 0.316, scale: 0.36, opacity: 0.7 }
-      layout_rules: []
-      dim: 0.2
-      selection_dim: 0
-      show_labels: false
-      open: { from: { opacity: 0 }, duration_ms: 220, easing: [0.25, 1, 0.5, 1] }
-      close: { to: { opacity: 0 }, duration_ms: 200, easing: [0.4, 0, 0.2, 1] }
-      moves: { duration_ms: 160, easing: [0.25, 1, 0.5, 1] }
-```
 
 A cube that draws back to show itself whole, with a spring that rocks it past the end:
 

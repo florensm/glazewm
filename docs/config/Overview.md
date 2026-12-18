@@ -99,9 +99,6 @@ replaces what it had, lists whole.
 - `preset`: the one the overview opens with; unset (default) for the overview's own settings.
   It must name a preset.
 
-A workspace switch can play through the overview too, as one of its presets: see the
-[`overview` switch style](Animations.md#workspace-switch).
-
 `toggle-overview --preset <name>` opens that preset instead; run while the overview shows
 another, it switches to it. In the `F2` panel, `preset` switches between them, and every
 change, and save, then goes to the preset shown, under `overview.presets.<name>`. Save or put
