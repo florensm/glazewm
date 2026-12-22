@@ -686,6 +686,63 @@ pub(super) static SETTINGS: &[Setting<OverviewConfig>] = &[
     "How dark a card with no matching window turns.",
   ),
   setting(
+    "search.hit_outline",
+    Group::Search,
+    number(0.0, 12.0, 1.0, Unit::Pixels),
+    field!(search.hit_outline),
+    never,
+    "Thickness of the line round each window a search finds; 0 for none.",
+  ),
+  setting(
+    "search.hit_color",
+    Group::Search,
+    Kind::Color {
+      options: &[
+        "null",
+        "\"#ffffffff\"",
+        "\"#89b4faff\"",
+        "\"#cba6f7ff\"",
+        "\"#a6e3a1ff\"",
+        "\"#f9e2afff\"",
+      ],
+      unset: "accent",
+      live: None,
+    },
+    optional_color_field!(search.hit_color),
+    |overview| {
+      (overview.search.clamped_hit_outline() <= 0.0)
+        .then_some("Only with search.hit_outline above 0.")
+    },
+    "Color of the line round what a search finds; unset for \
+     colors.accent.",
+  ),
+  setting(
+    "search.no_match_color",
+    Group::Search,
+    Kind::Color {
+      options: &[
+        "\"#f38ba8ff\"",
+        "\"#ff5f57ff\"",
+        "\"#fab387ff\"",
+        "\"#f9e2afff\"",
+        "\"#ffffffb3\"",
+      ],
+      unset: "",
+      live: None,
+    },
+    color_field!(search.no_match_color),
+    never,
+    "The search box's text while it finds nothing.",
+  ),
+  setting(
+    "search.shake",
+    Group::Search,
+    choice(&["false", "true"]),
+    field!(search.shake),
+    never,
+    "Whether the search box shakes as what you type finds nothing.",
+  ),
+  setting(
     "look.corner_radius",
     Group::Look,
     number(0.0, 40.0, 1.0, Unit::Pixels),

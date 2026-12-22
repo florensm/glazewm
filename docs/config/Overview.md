@@ -92,6 +92,10 @@ overview:
     miss_opacity: 0.35
     empty_card_dim: 0
     gather: false
+    hit_outline: 2
+    hit_color: null
+    no_match_color: "#f38ba8ff"
+    shake: true
   hot_corner:
     corner: "none"
     delay_ms: 300
@@ -788,7 +792,14 @@ How the search looks and what it matches, under `overview.search`. See
 - `empty_card_dim`: how dark a card with no matching window turns, `0` to `0.9`. Default: `0`.
 - `gather`: whether the cards with hits close up, laid out as if they were the only ones, while
   the rest go out of sight. With [`center`](#layout) they sit in the middle. The arrow keys then
-  step through the hits alone. Default: `false`.
+  step through the hits alone. Default: `false`. With no window found on any screen, every card
+  stays where it is.
+- `hit_outline`: thickness of the line round each window a search finds, `0` (none) to `12`, as
+  thick whatever the card's size. Default: `2`.
+- `hit_color`: its color, hex; unset (default) for `accent`.
+- `no_match_color`: color of the box's text while it finds nothing, and says "No matches".
+  Default: `"#f38ba8ff"`.
+- `shake`: whether the box shakes as what you type finds nothing. Default: `true`.
 
 To move, shrink or turn cards by whether they hold a hit, see [States](#states). States apply
 to gathered cards too, from where they gather.

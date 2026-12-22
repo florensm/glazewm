@@ -1,7 +1,10 @@
 //! The search box: what is typed, and how many windows it matches, on
 //! the screen with the keyboard.
 
+use std::time::Duration;
+
 use windows::{
+  core::h,
   Foundation::Numerics::{Vector2, Vector3},
   UI::Composition::{
     CompositionColorBrush, CompositionRoundedRectangleGeometry,
@@ -9,12 +12,23 @@ use windows::{
   },
 };
 
-use super::{motion::size, text::TextPicture};
+use super::{motion::size, search::Found, text::TextPicture};
 use crate::{
   platform_impl::composition::{to_ui_color, with_composition_thread},
   text::Fonts,
   Color,
 };
+
+/// How long the box shakes as a query finds nothing, and where it is as
+/// parts of that time go by, as parts of its text's height.
+const SHAKE_TIME: Duration = Duration::from_millis(320);
+const SHAKE: [(f32, f32); 5] = [
+  (0.15, -0.6),
+  (0.35, 0.45),
+  (0.55, -0.3),
+  (0.75, 0.15),
+  (1.0, 0.0),
+];
 
 /// How a search box looks, in pixels.
 pub(super) struct SearchLook {
@@ -30,6 +44,12 @@ pub(super) struct SearchLook {
   pub fill: Color,
   pub text: Color,
   pub subtext: Color,
+
+  /// Its text while the query finds nothing.
+  pub no_match: Color,
+
+  /// Whether it shakes then.
+  pub shakes: bool,
 }
 
 pub(super) struct SearchBox {
@@ -41,6 +61,9 @@ pub(super) struct SearchBox {
   query_text: TextPicture,
   count: SpriteVisual,
   count_text: TextPicture,
+
+  /// The query it shows, to shake only as that changes.
+  shown: Option<String>,
 }
 
 impl SearchBox {
@@ -76,40 +99,42 @@ impl SearchBox {
       query_text: TextPicture::new()?,
       count,
       count_text: TextPicture::new()?,
+      shown: None,
     })
   }
 
-  pub fn hide(&self) -> crate::Result<()> {
+  pub fn hide(&mut self) -> crate::Result<()> {
+    self.shown = None;
     self.group.SetIsVisible(false)?;
     Ok(())
   }
 
-  /// Shows `query` and its `matches`, or hides the box for `None`.
+  /// Shows a query and what it found, if it looks for anything, or hides
+  /// the box for `None`.
   #[allow(clippy::cast_precision_loss)]
   pub fn show(
     &mut self,
-    search: Option<(&str, usize)>,
+    search: Option<(&str, Option<&Found>)>,
     look: &SearchLook,
     fonts: &mut Fonts,
   ) -> crate::Result<()> {
-    let Some((query, matches)) = search else {
+    let Some((query, found)) = search else {
       return self.hide();
+    };
+    let is_nothing = found == Some(&Found::Nothing);
+    let (text, subtext) = if is_nothing {
+      (look.no_match, look.no_match)
+    } else {
+      (look.text, look.subtext)
     };
 
     let (query_width, text_height) =
+      self.query_text.draw(fonts, query, look.text_size, text);
+    let count = found.map_or_else(String::new, Found::to_string);
+    let (count_width, count_height) =
       self
-        .query_text
-        .draw(fonts, query, look.text_size, look.text);
-    let count = match matches {
-      1 => "1 window".to_string(),
-      count => format!("{count} windows"),
-    };
-    let (count_width, count_height) = self.count_text.draw(
-      fonts,
-      &count,
-      look.text_size * 0.8,
-      look.subtext,
-    );
+        .count_text
+        .draw(fonts, &count, look.text_size * 0.8, subtext);
     let (query_width, text_height) =
       (query_width as f32, text_height as f32);
     let (count_width, count_height) =
@@ -124,6 +149,7 @@ impl SearchBox {
     let left = (look.width - width) / 2.0;
     let top = look.middle - height / 2.0;
 
+    self.group.StopAnimation(h!("Offset.X"))?;
     self.group.SetOffset(Vector3 {
       X: left,
       Y: top,
@@ -155,7 +181,28 @@ impl SearchBox {
       Z: 0.0,
     })?;
     self.group.SetIsVisible(true)?;
+
+    let is_new = self.shown.as_deref() != Some(query);
+    if is_new {
+      self.shown = Some(query.to_string());
+    }
+    if is_new && is_nothing && look.shakes {
+      self.shake(left, look.text_size)?;
+    }
     Ok(())
+  }
+
+  /// Shakes it from side to side about `left`, coming to rest there.
+  fn shake(&self, left: f32, text_size: f32) -> crate::Result<()> {
+    let group = self.group.clone();
+    with_composition_thread(move |compositor, _| {
+      let shake = compositor.CreateScalarKeyFrameAnimation()?;
+      for (at, by) in SHAKE {
+        shake.InsertKeyFrame(at, left + by * text_size)?;
+      }
+      shake.SetDuration(SHAKE_TIME.into())?;
+      group.StartAnimation(h!("Offset.X"), &shake)
+    })
   }
 }
 
