@@ -3,7 +3,9 @@
 use std::collections::HashSet;
 
 use crate::{
-  overview::style::{OverviewSearch, OverviewSearchField},
+  overview::style::{
+    OverviewMinimizedWindows, OverviewSearch, OverviewSearchField,
+  },
   OverviewScreen, OverviewWindow,
 };
 
@@ -19,13 +21,15 @@ pub(super) struct Matches {
 }
 
 /// What `query` matches among `screens`' windows, by title and process
-/// name, and their workspaces, by name, as far as `how` looks. Windows of
-/// `first_screen` win ties.
+/// name, and their workspaces, by name, as far as `how` looks; minimized
+/// windows unless `minimized` hides them. Windows of `first_screen` win
+/// ties.
 pub(super) fn search(
   query: &str,
   screens: &[OverviewScreen],
   first_screen: usize,
   how: &OverviewSearch,
+  minimized: OverviewMinimizedWindows,
 ) -> Matches {
   let terms = terms(query);
   let mut matches = Matches::default();
@@ -42,7 +46,12 @@ pub(super) fn search(
       continue;
     };
     for workspace in &screen.workspaces {
-      for window in workspace.windows.iter().filter(|w| !w.is_hidden_tab) {
+      let searched = workspace.windows.iter().filter(|window| {
+        !window.is_hidden_tab
+          && (!window.is_minimized
+            || minimized != OverviewMinimizedWindows::Hidden)
+      });
+      for window in searched {
         let Some(score) = window_score(&terms, window, how) else {
           continue;
         };
@@ -128,7 +137,9 @@ fn is_subsequence(term: &str, text: &str) -> bool {
 #[cfg(test)]
 mod tests {
   use crate::{
-    overview::style::{OverviewSearch, OverviewSearchField},
+    overview::style::{
+      OverviewMinimizedWindows, OverviewSearch, OverviewSearchField,
+    },
     OverviewScreen, OverviewWindow, OverviewWorkspace, Rect,
   };
 
@@ -137,7 +148,21 @@ mod tests {
     screens: &[OverviewScreen],
     first: usize,
   ) -> super::Matches {
-    super::search(query, screens, first, &OverviewSearch::default())
+    super::search(
+      query,
+      screens,
+      first,
+      &OverviewSearch::default(),
+      OverviewMinimizedWindows::Search,
+    )
+  }
+
+  fn search_with(
+    query: &str,
+    screens: &[OverviewScreen],
+    how: &OverviewSearch,
+  ) -> super::Matches {
+    super::search(query, screens, 0, how, OverviewMinimizedWindows::Search)
   }
 
   fn window(hwnd: isize, title: &str, process: &str) -> OverviewWindow {
@@ -225,13 +250,9 @@ mod tests {
       fields: vec![OverviewSearchField::Title],
       ..OverviewSearch::default()
     };
-    assert!(super::search("outlook", &screens, 0, &titles)
-      .windows
-      .is_empty());
-    assert_eq!(super::search("mail", &screens, 0, &titles).best, None);
-    assert!(super::search("inbox", &screens, 0, &titles)
-      .windows
-      .contains(&1));
+    assert!(search_with("outlook", &screens, &titles).windows.is_empty());
+    assert_eq!(search_with("mail", &screens, &titles).best, None);
+    assert!(search_with("inbox", &screens, &titles).windows.contains(&1));
   }
 
   #[test]
@@ -248,8 +269,31 @@ mod tests {
       fuzzy: true,
       ..OverviewSearch::default()
     };
-    let matches = super::search("vsc", &screens, 0, &fuzzy);
+    let matches = search_with("vsc", &screens, &fuzzy);
     assert_eq!(matches.windows.len(), 2);
     assert_eq!(matches.best, Some((0, "1".into(), Some(2))));
+  }
+
+  #[test]
+  fn minimized_windows_are_found_unless_hidden() {
+    let mut minimized = window(2, "Mail", "outlook.exe");
+    minimized.is_minimized = true;
+    let screens = [screen(vec![(
+      "1",
+      vec![window(1, "Notes", "notepad.exe"), minimized],
+    )])];
+    let matches = search("mail", &screens, 0);
+    assert!(matches.windows.contains(&2));
+    assert_eq!(matches.best, Some((0, "1".into(), Some(2))));
+
+    let hidden = super::search(
+      "mail",
+      &screens,
+      0,
+      &OverviewSearch::default(),
+      OverviewMinimizedWindows::Hidden,
+    );
+    assert!(hidden.windows.is_empty());
+    assert_eq!(hidden.best, None);
   }
 }

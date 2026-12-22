@@ -80,6 +80,33 @@ pub(super) struct WindowLook {
 
   /// A tile of this color in place of its capture, if set.
   pub tile: Option<Color>,
+
+  /// How minimized windows look; `None` if they never show.
+  pub minimized: Option<MinimizedLook>,
+}
+
+impl WindowLook {
+  /// How a minimized window looks, which can't be captured: a tile with
+  /// its app's icon and title. `None` if minimized windows never show.
+  pub fn of_minimized(&self) -> Option<Self> {
+    let minimized = self.minimized.as_ref()?;
+    Some(Self {
+      badge: Some(minimized.badge.clone()),
+      tile: Some(minimized.tile),
+      minimized: None,
+      ..self.clone()
+    })
+  }
+}
+
+/// How minimized windows show on cards.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct MinimizedLook {
+  /// Whether they show only while a search finds them.
+  pub is_found_only: bool,
+
+  pub tile: Color,
+  pub badge: BadgeLook,
 }
 
 /// A window's visual on a card: a sprite and its border on each of its
@@ -350,6 +377,14 @@ impl WindowVisual {
     self.props.InsertScalar(h!("MissVeil"), veil)?;
     self.is_gone = is_miss && fade >= 1.0;
     self.miss.aim(if is_miss { 1.0 } else { 0.0 })
+  }
+
+  /// Hides it at once, as a search's miss with `Hide` misses.
+  pub fn hide(&mut self) -> crate::Result<()> {
+    self.props.InsertScalar(h!("MissFade"), 1.0)?;
+    self.props.InsertScalar(h!("MissVeil"), 0.0)?;
+    self.is_gone = true;
+    self.miss.set(1.0)
   }
 
   /// Whether a search hides it, so a click can't pick it.
@@ -934,6 +969,7 @@ mod tests {
       corner_radius: Some(12.0),
       badge: None,
       tile: None,
+      minimized: None,
     };
     let shape = Shape::new(&rect, 8.0, None, &look, 0.25);
     assert!((shape.shrink.0 - 0.9).abs() < 1e-6);

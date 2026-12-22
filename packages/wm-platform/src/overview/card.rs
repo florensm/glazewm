@@ -111,6 +111,9 @@ pub(super) struct Card {
 
   windows: Vec<WindowVisual>,
 
+  /// Its windows shown only as a search's hits, as minimized ones may be.
+  found_only: HashSet<isize>,
+
   /// How its workspace's content maps onto it.
   fit: ContentFit,
 
@@ -169,6 +172,7 @@ impl Card {
       outline_brush,
       shadow,
       windows: Vec::new(),
+      found_only: HashSet::new(),
       fit: ContentFit::default(),
       plus_text: TextPicture::new()?,
       label,
@@ -359,8 +363,9 @@ impl Card {
     })
   }
 
-  /// Shows the windows of `workspace` that are on screen there, keeping
-  /// the visuals of those it showed already.
+  /// Shows the windows of `workspace` that are on screen there, then its
+  /// minimized ones as `look` has them, over the rest; keeps the visuals
+  /// of those it showed already.
   fn show_windows(
     &mut self,
     workspace: &OverviewWorkspace,
@@ -382,16 +387,32 @@ impl Card {
       content.Children()?.RemoveAll()?;
     }
 
-    for window in workspace
+    let minimized_look = look.of_minimized();
+    let is_found_only = look
+      .minimized
+      .as_ref()
+      .is_some_and(|minimized| minimized.is_found_only);
+    let shown = workspace
       .windows
       .iter()
       .filter(|window| !window.is_minimized && !window.is_hidden_tab)
-    {
+      .map(|window| (window, look, false))
+      .chain(minimized_look.iter().flat_map(|minimized| {
+        workspace
+          .windows
+          .iter()
+          .filter(|window| window.is_minimized && !window.is_hidden_tab)
+          .map(move |window| (window, minimized, is_found_only))
+      }));
+
+    let was_found_only = std::mem::take(&mut self.found_only);
+    for (window, look, is_found_only) in shown {
       // A window shown live while windows show as tiles, or the other
       // way round, is shown anew.
       let reused = kept
         .remove(&window.hwnd)
         .filter(|visual| visual.feed().tile_color() == look.tile);
+      let is_new = reused.is_none();
       let mut visual = if let Some(visual) = reused {
         visual
       } else {
@@ -406,6 +427,16 @@ impl Card {
           thumbnail_on,
         )?
       };
+      // Hidden until a search finds it; an open search is applied again
+      // after each frame.
+      if is_found_only {
+        if is_new || !was_found_only.contains(&window.hwnd) {
+          visual.hide()?;
+        }
+        self.found_only.insert(window.hwnd);
+      } else if was_found_only.contains(&window.hwnd) {
+        visual.set_miss(false, (0.0, 0.0))?;
+      }
       visual.place(
         &self.fit.local(&window.rect),
         f32::from(window.opacity) / 255.0,
@@ -447,9 +478,15 @@ impl Card {
     let look = search.miss_look();
     let mut is_empty = matches.is_some();
     for window in &mut self.windows {
-      let is_miss = matches.is_some_and(|m| !m.contains(&window.hwnd()));
+      let is_hit = matches.is_some_and(|m| m.contains(&window.hwnd()));
+      let is_miss = matches.is_some() && !is_hit;
       is_empty &= is_miss;
-      window.set_miss(is_miss, look)?;
+      if self.found_only.contains(&window.hwnd()) {
+        // Gone at once without a search, faded out as one misses it.
+        window.set_miss(!is_hit, (1.0, 0.0))?;
+      } else {
+        window.set_miss(is_miss, look)?;
+      }
     }
     self.props.set_empty(if is_empty {
       search.clamped_empty_card_dim()

@@ -109,7 +109,11 @@ it, the overview's included. While the overview is open (`wm/src/overview/mod.rs
 
 Typing searches every window's title and app name, each word of the query matching somewhere,
 and the workspaces' names. Misses go grey and fade on their cards, which stay where they are;
-the best match is selected. A box at the top of the screen with the selection shows the query
+the best match is selected. Minimized windows are found too, unless `windows.minimized` is
+`hidden`: as `search` (default) has it, each is drawn on its card only while a search finds it,
+as a tile with its app's icon and title over the other windows, where it is restored to
+(`WindowVisual::set_found_only`); `always` draws them all the time. `Enter` or a click on one
+restores it as it is focused. A box at the top of the screen with the selection shows the query
 and the hit count. `Backspace` takes a character back, `Ctrl` + `Backspace` a word; the first
 `Escape` clears the search. A stack's hidden tabs aren't searched.
 

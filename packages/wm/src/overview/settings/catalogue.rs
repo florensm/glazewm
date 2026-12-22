@@ -385,6 +385,15 @@ pub(super) static SETTINGS: &[Setting<OverviewConfig>] = &[
      suit icons and titles.",
   ),
   setting(
+    "windows.minimized",
+    Group::Cards,
+    choice(&["\"search\"", "\"always\"", "\"hidden\""]),
+    field!(windows.minimized),
+    never,
+    "When minimized windows show on their cards, as tiles with their icon \
+     and title: while a search finds them, always, or never.",
+  ),
+  setting(
     "windows.gap",
     Group::Cards,
     number(0.0, 24.0, 2.0, Unit::Pixels),

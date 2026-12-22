@@ -580,6 +580,27 @@ pub struct OverviewCardWindows {
   /// the surface color, which its badge shows the app of, and nothing is
   /// captured.
   pub previews: bool,
+
+  /// When minimized windows show on their cards.
+  pub minimized: OverviewMinimizedWindows,
+}
+
+/// When minimized windows show on their cards: as tiles of the surface
+/// color with their app's icon and title, where they are restored to.
+#[derive(
+  Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum OverviewMinimizedWindows {
+  /// Only while a search finds them.
+  #[default]
+  Search,
+
+  /// Always, over the other windows.
+  Always,
+
+  /// Never, and a search doesn't find them.
+  Hidden,
 }
 
 impl Default for OverviewCardWindows {
@@ -592,6 +613,7 @@ impl Default for OverviewCardWindows {
       badge_size: 28.0,
       badge_position: OverviewBadgePosition::default(),
       previews: true,
+      minimized: OverviewMinimizedWindows::default(),
     }
   }
 }
