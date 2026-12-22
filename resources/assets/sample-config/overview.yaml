@@ -135,6 +135,12 @@ overview:
   #   empty_card_dim: 0
   #   # Gather the cards with hits in the middle, hiding the rest.
   #   gather: false
+  #   # The line round what it finds, 0 for none (its color unset for the
+  #   # accent), and the box's text, and shake, as it finds nothing.
+  #   hit_outline: 2
+  #   hit_color: "#a6e3a1"
+  #   no_match_color: "#f38ba8"
+  #   shake: true
 
   # How cards move from where the layout puts them: the selected and
   # hovered ones, the displayed one, empty ones, some by name, and while

@@ -21,6 +21,37 @@ pub(super) struct Matches {
   pub best: Option<(usize, String, Option<isize>)>,
 }
 
+/// What a query found, as the search box tells it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Found {
+  Windows(usize),
+
+  /// No window, but the workspace of this name.
+  Workspace(String),
+  Nothing,
+}
+
+impl Matches {
+  pub fn found(&self) -> Found {
+    match &self.best {
+      _ if !self.windows.is_empty() => Found::Windows(self.windows.len()),
+      Some((_, workspace, _)) => Found::Workspace(workspace.clone()),
+      None => Found::Nothing,
+    }
+  }
+}
+
+impl std::fmt::Display for Found {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    match self {
+      Self::Windows(1) => write!(f, "1 window"),
+      Self::Windows(count) => write!(f, "{count} windows"),
+      Self::Workspace(name) => write!(f, "Workspace {name}"),
+      Self::Nothing => write!(f, "No matches"),
+    }
+  }
+}
+
 /// What `query` matches among `screens`' windows, by title and process
 /// name, and their workspaces, by name, as far as `how` looks; minimized
 /// windows and stacks' hidden tabs as far as `shown` shows them. Windows
@@ -139,6 +170,7 @@ fn is_subsequence(term: &str, text: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+  use super::Found;
   use crate::{
     overview::style::{
       OverviewCardWindows, OverviewExpose, OverviewExposeStyle,
@@ -302,6 +334,20 @@ mod tests {
     );
     assert!(hidden.windows.is_empty());
     assert_eq!(hidden.best, None);
+  }
+
+  #[test]
+  fn what_is_found_is_told_apart_from_nothing() {
+    let screens = [screen(vec![
+      ("web", vec![window(1, "News", "firefox.exe")]),
+      ("mail", vec![]),
+    ])];
+    let found = |query| search(query, &screens, 0).found();
+    assert_eq!(found("news"), Found::Windows(1));
+    assert_eq!(found("mail"), Found::Workspace("mail".to_string()));
+    assert_eq!(found("nowhere"), Found::Nothing);
+    assert_eq!(Found::Windows(1).to_string(), "1 window");
+    assert_eq!(Found::Windows(2).to_string(), "2 windows");
   }
 
   #[test]

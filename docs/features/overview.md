@@ -131,7 +131,9 @@ as a tile with its app's icon and title over the other windows, where it is rest
 (`WindowVisual::set_found_only`); `always` draws them all the time. `Enter` or a click on one
 restores it as it is focused. A box at the top of the screen with the selection shows the query
 and the hit count. `Backspace` takes a character back, `Ctrl` + `Backspace` a word; the first
-`Escape` clears the search. A stack's hidden tabs are searched
+`Escape` clears the search. Hits have a ring (`search.hit_outline`) just inside their edge, its
+thickness an expression of the card's and window's scales, so it is as thick on every card.
+Finding nothing, the box shakes and says so, and no card gathers, as all would go. A stack's hidden tabs are searched
 only where an exposé shows them.
 
 ### Settings panel

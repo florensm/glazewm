@@ -38,6 +38,7 @@ use super::{
   motion::{size, CardTarget, Motion, Timing, Track},
   panel::{Panel, PanelLook},
   screen_proc,
+  search::Found,
   search_box::{SearchBox, SearchLook},
   settings_panel::SettingsPanel,
   shadow::ShadowLook,
@@ -874,8 +875,10 @@ impl Screen {
 
   /// Shows the windows `matches` lacks, and the cards with none of them,
   /// as `search` has them look, or brings every one back for `None`.
+  /// The cards with hits gather if `search` has them, unless there are
+  /// none on any screen: all would go.
   ///
-  /// Returns whether a state moves a card, for `restate` to show.
+  /// Returns whether a card moves, for `restate` to show.
   pub(super) fn set_misses(
     &mut self,
     matches: Option<&HashSet<isize>>,
@@ -889,15 +892,21 @@ impl Screen {
         hits.push(!is_empty);
       }
     }
-    let is_changed = self.hits != hits || self.gathers != search.gather;
+    let gathers =
+      search.gather && matches.is_some_and(|hits| !hits.is_empty());
+    let was_gathering = self.gathers;
+    let is_changed = self.hits != hits || was_gathering != gathers;
     self.hits = hits;
-    self.gathers = search.gather;
+    self.gathers = gathers;
     if is_changed {
       if let Some(room) = self.look.as_ref().map(|look| look.room) {
         self.regather(&room);
       }
     }
-    Ok(is_changed && (self.arrangement.states.moves() || self.gathers))
+    Ok(
+      is_changed
+        && (self.arrangement.states.moves() || was_gathering || gathers),
+    )
   }
 
   /// Card `index`'s pose in the overview, moved by every state it is in.
@@ -987,7 +996,7 @@ impl Screen {
   /// style puts it, or hides it for `None`.
   pub(super) fn show_search(
     &mut self,
-    search: Option<(&str, usize)>,
+    search: Option<(&str, Option<&Found>)>,
     style: &OverviewStyle,
     fonts: &mut Fonts,
   ) -> crate::Result<()> {
@@ -1013,6 +1022,8 @@ impl Screen {
       fill: style.surface,
       text: style.text,
       subtext: style.subtext,
+      no_match: how.no_match_color,
+      shakes: how.shake,
     };
     self.search.show(search, &search_look, fonts)
   }
@@ -1303,6 +1314,14 @@ fn window_look(
         badge: badge(true, true),
       }),
     },
+    hit: Some(style.search.clamped_hit_outline())
+      .filter(|width| *width > 0.0)
+      .map(|width| {
+        (
+          width * scale_factor,
+          style.search.hit_color.unwrap_or(style.accent),
+        )
+      }),
     expose: windows.expose.is_on().then(|| ExposeLook {
       style: windows.expose.style,
       gap: windows.expose.clamped_gap() * scale_factor,

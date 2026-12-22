@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::SpringParams;
+use crate::{Color, SpringParams};
 
 /// A card's place in the layout. Unset fields keep the place before it in
 /// the chain from the front card.
@@ -369,6 +369,19 @@ pub struct OverviewSearch {
   /// Whether the cards with hits gather, laid out as if alone, and the
   /// rest go.
   pub gather: bool,
+
+  /// Thickness of the line round each window it finds, in logical pixels,
+  /// from 0 (none) to 12.
+  pub hit_outline: f32,
+
+  /// Color of that line; `None` for the accent color.
+  pub hit_color: Option<Color>,
+
+  /// Color of the search box's text while it finds nothing.
+  pub no_match_color: Color,
+
+  /// Whether the box shakes as what is typed finds nothing.
+  pub shake: bool,
 }
 
 impl Default for OverviewSearch {
@@ -387,6 +400,15 @@ impl Default for OverviewSearch {
       fuzzy: false,
       empty_card_dim: 0.0,
       gather: false,
+      hit_outline: 2.0,
+      hit_color: None,
+      no_match_color: Color {
+        r: 0xf3,
+        g: 0x8b,
+        b: 0xa8,
+        a: 0xff,
+      },
+      shake: true,
     }
   }
 }
@@ -432,6 +454,11 @@ impl OverviewSearch {
   #[must_use]
   pub fn looks_in(&self, field: OverviewSearchField) -> bool {
     self.fields.contains(&field)
+  }
+
+  #[must_use]
+  pub fn clamped_hit_outline(&self) -> f32 {
+    clamped(self.hit_outline, (0.0, 12.0), 2.0)
   }
 
   #[must_use]

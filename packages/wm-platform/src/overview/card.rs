@@ -650,6 +650,7 @@ impl Card {
         .hits
         .as_ref()
         .is_some_and(|hits| hits.contains(&window.hwnd()));
+      window.set_hit(is_hit)?;
       if self.found_only.contains(&window.hwnd()) {
         // Gone without a search, faded out as one misses it.
         window.set_miss(!is_hit, (1.0, 0.0))?;

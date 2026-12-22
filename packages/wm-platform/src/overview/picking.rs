@@ -293,6 +293,7 @@ impl Overview {
       &frame.style.cards.windows,
     );
     let is_searching = !self.query.trim().is_empty();
+    let found = is_searching.then(|| matches.found());
 
     let style = frame.style.clone();
     let family = style.font_family.clone();
@@ -303,7 +304,7 @@ impl Overview {
     let mut moved = Vec::new();
     for (index, screen) in self.screens.iter_mut().enumerate() {
       let search = (index == self.keyboard && !self.query.is_empty())
-        .then_some((self.query.as_str(), matches.windows.len()));
+        .then_some((self.query.as_str(), found.as_ref()));
       let result = screen
         .set_misses(
           is_searching.then_some(&matches.windows),

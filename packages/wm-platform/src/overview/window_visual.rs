@@ -19,7 +19,7 @@ use super::{
   badge::{badge_place, Badge, BadgeLook},
   captures::Feed,
   layout::Area,
-  motion::{size, CardProps, Spring, SpringFeel},
+  motion::{size, CardProps, Spring, SpringFeel, PER_SCALE},
   style::{OverviewExposeKeys, OverviewExposeMotion, OverviewExposeStyle},
 };
 use crate::{
@@ -110,14 +110,48 @@ fn badge_offset_expression() -> String {
   )
 }
 
-/// A window's corners: `Card{name}` on its card, `Spread{name}` spread on
-/// it, and `{name}` on the desktop.
-fn corner_expression(name: &str) -> String {
+/// A corner radius of a window: `Card{name}` on its card, `Spread{name}`
+/// spread on it, and `{name}` on the desktop.
+fn corner_radius(name: &str) -> String {
   let on_card =
     format!("(s.Card{name} + (s.Spread{name} - s.Card{name}) * s.Spread)");
+  format!("(s.{name} + ({on_card} - s.{name}) * (1 - p.Real))")
+}
+
+fn corner_expression(name: &str) -> String {
+  format!("Vector2(1, 1) * {}", corner_radius(name))
+}
+
+/// How thick a hit's ring is, before its window's scale: `HitWidth` as
+/// wide on screen whatever that and its card's are.
+fn ring_width() -> String {
   format!(
-    "Vector2(1, 1) * (s.{name} + ({on_card} - s.{name}) * (1 - p.Real))"
+    "(s.HitWidth * {PER_SCALE} / Max({}, 0.01))",
+    scale_along('X')
   )
+}
+
+/// Its middle line's top-left, size and corners, just inside its window's
+/// edge.
+fn ring_line() -> [(&'static str, String); 3] {
+  let width = ring_width();
+  [
+    ("Offset", format!("Vector2({width} / 2, {width} / 2)")),
+    (
+      "Size",
+      format!(
+        "Vector2(Max(s.Extent.X - {width}, 0), \
+          Max(s.Extent.Y - {width}, 0))"
+      ),
+    ),
+    (
+      "CornerRadius",
+      format!(
+        "Vector2(1, 1) * Max({} - {width} / 2, 0)",
+        corner_radius("Radius")
+      ),
+    ),
+  ]
 }
 
 /// The opacity of a tile or a badge: as its window's, and gone on the
@@ -126,9 +160,14 @@ fn card_only_opacity() -> String {
   format!("{SHOWN} * (1 - p.Real)")
 }
 
+fn ring_opacity() -> String {
+  format!("s.Hit * {}", card_only_opacity())
+}
+
 /// A window's scalar properties and where they start. Those of its
 /// springs are added by them.
-const SCALARS: [(&str, f32); 14] = [
+const SCALARS: [(&str, f32); 15] = [
+  ("HitWidth", 0.0),
   ("BadgeSide", 0.0),
   ("Alpha", 1.0),
   ("Lift", 1.0),
@@ -174,6 +213,10 @@ pub(super) struct WindowLook {
 
   /// How they spread out; `None` if they don't.
   pub expose: Option<ExposeLook>,
+
+  /// The ring round a search's hits: its width and color; `None` for
+  /// none.
+  pub hit: Option<(f32, Color)>,
 }
 
 /// How an exposé looks, as `OverviewExpose` has it.
@@ -316,6 +359,10 @@ pub(super) struct WindowVisual {
 
   /// Whether it is a stack's hidden tab, which shows only while spread.
   is_tab: bool,
+
+  /// How far its ring shows, as a search finds it, and the ring's color.
+  hit: Spring,
+  hit_brush: CompositionColorBrush,
 }
 
 /// A window's sprite and border on one face, and the face's content they
@@ -327,6 +374,9 @@ struct WindowCopy {
   border: ShapeVisual,
   shape: CompositionSpriteShape,
   geometry: CompositionRoundedRectangleGeometry,
+
+  /// The ring it shows as a search's hit.
+  ring: ShapeVisual,
   badge: SpriteVisual,
   parent: ContainerVisual,
 }
@@ -343,6 +393,7 @@ struct Brushes {
   /// The window's own properties.
   props: CompositionPropertySet,
   border: CompositionColorBrush,
+  hit: CompositionColorBrush,
   card: CardProps,
 }
 
@@ -357,7 +408,7 @@ impl WindowVisual {
     parents: &[ContainerVisual],
     thumbnail_on: Option<HWND>,
   ) -> crate::Result<Self> {
-    let (props, miss, place, exposing, grow, border_brush) =
+    let (props, miss, hit, place, exposing, grow, brushes) =
       with_composition_thread(move |compositor, _| {
         let props = compositor.CreatePropertySet()?;
         for (name, value) in SCALARS {
@@ -381,9 +432,14 @@ impl WindowVisual {
         ];
         let exposing = spring("Spread", SPREAD_SPRING, 0.01)?;
         let grow = spring("Grow", MISS_SPRING, 0.001)?;
-        let border_brush = compositor.CreateColorBrush()?;
-        Ok((props, miss, place, exposing, grow, border_brush))
+        let hit = spring("Hit", MISS_SPRING, 0.01)?;
+        let brushes = (
+          compositor.CreateColorBrush()?,
+          compositor.CreateColorBrush()?,
+        );
+        Ok((props, miss, hit, place, exposing, grow, brushes))
       })?;
+    let (border_brush, hit_brush) = brushes;
 
     // Hidden until placed.
     let thumbnail =
@@ -417,6 +473,8 @@ impl WindowVisual {
       exposing,
       grow,
       is_tab: false,
+      hit,
+      hit_brush,
     };
     visual.set_parents(parents)?;
     Ok(visual)
@@ -435,6 +493,7 @@ impl WindowVisual {
       ready: self.feed.ready().clone(),
       props: self.props.clone(),
       border: self.border_brush.clone(),
+      hit: self.hit_brush.clone(),
       card: self.card.clone(),
     };
     let parents = parents.to_vec();
@@ -478,6 +537,12 @@ impl WindowVisual {
         self
           .props
           .InsertScalar(h!("MissShrink"), expose.miss_shrink)?;
+      }
+      if let Some((width, color)) = look.hit {
+        self
+          .props
+          .InsertScalar(h!("HitWidth"), width / self.fit_scale)?;
+        self.hit_brush.SetColor(to_ui_color(color))?;
       }
       self.redraw()?;
       self.grow()?;
@@ -669,6 +734,12 @@ impl WindowVisual {
     self.miss.set(1.0)
   }
 
+  /// Rings it as a search's hit, if its look has hits ringed.
+  pub fn set_hit(&self, is_hit: bool) -> crate::Result<()> {
+    let is_ringed = is_hit && self.look.hit.is_some();
+    self.hit.aim(if is_ringed { 1.0 } else { 0.0 })
+  }
+
   /// Whether it is out of sight, so a click can't pick it: hidden by a
   /// search, or a stack's hidden tab that isn't spread.
   pub fn is_gone(&self) -> bool {
@@ -689,6 +760,7 @@ impl WindowVisual {
     let (width, height) = (rect.width() as f32, rect.height() as f32);
     for copy in &self.copies {
       copy.sprite.SetSize(size(width, height))?;
+      copy.ring.SetSize(size(width, height))?;
     }
     self.props.InsertVector2(
       h!("Mid"),
@@ -755,11 +827,13 @@ impl WindowVisual {
       (self.rect.width() as f32, self.rect.height() as f32);
     for copy in &self.copies {
       copy.corners.SetSize(size(width, height))?;
-      copy.sprite.SetCenterPoint(Vector3 {
+      let middle = Vector3 {
         X: width / 2.0,
         Y: height / 2.0,
         Z: 0.0,
-      })?;
+      };
+      copy.sprite.SetCenterPoint(middle)?;
+      copy.ring.SetCenterPoint(middle)?;
     }
     self.place_spread(false)?;
     self.draw_border()
@@ -978,6 +1052,7 @@ impl WindowVisual {
       let children = copy.parent.Children()?;
       children.InsertAtTop(&copy.sprite)?;
       children.InsertAtTop(&copy.border)?;
+      children.InsertAtTop(&copy.ring)?;
       children.InsertAtTop(&copy.badge)?;
     }
     Ok(())
@@ -989,6 +1064,7 @@ impl WindowVisual {
       if let Ok(children) = copy.parent.Children() {
         let _ = children.Remove(&copy.sprite);
         let _ = children.Remove(&copy.border);
+        let _ = children.Remove(&copy.ring);
         let _ = children.Remove(&copy.badge);
       }
     }
@@ -1018,6 +1094,7 @@ fn copy(
     ready,
     props,
     border: border_brush,
+    hit: hit_brush,
     card,
   } = brushes;
   let fade = |visual: &windows::UI::Composition::Visual, shown: &str| {
@@ -1076,6 +1153,19 @@ fn copy(
   on_card(&corners.cast()?, "CornerRadius", &corner("Radius"))?;
   on_card(&geometry.cast()?, "CornerRadius", &corner("BorderRadius"))?;
 
+  let line = compositor.CreateRoundedRectangleGeometry()?;
+  for (property, expression) in ring_line() {
+    on_card(&line.cast()?, property, &expression)?;
+  }
+  let stroke = compositor.CreateSpriteShapeWithGeometry(&line)?;
+  stroke.SetStrokeBrush(hit_brush)?;
+  on_card(&stroke.cast()?, "StrokeThickness", &ring_width())?;
+  let ring = compositor.CreateShapeVisual()?;
+  ring.Shapes()?.Append(&stroke)?;
+  on_card(&ring.cast()?, "Scale", &scale)?;
+  on_card(&ring.cast()?, "Offset", &offset)?;
+  on_card(&ring.cast()?, "Opacity", &ring_opacity())?;
+
   let badge = compositor.CreateSpriteVisual()?;
   badge.SetIsVisible(false)?;
   on_card(&badge.cast()?, "Opacity", &card_only_opacity())?;
@@ -1087,6 +1177,7 @@ fn copy(
     border,
     shape,
     geometry,
+    ring,
     badge,
     parent,
   })
@@ -1236,14 +1327,15 @@ mod tests {
 
   use super::{
     badge_offset_expression, card_only_opacity, corner_expression,
-    offset_expression, scale_expression, BorderPlace, Shape, WindowLook,
-    SCALARS, VECTORS,
+    offset_expression, ring_line, ring_opacity, ring_width,
+    scale_expression, BorderPlace, Shape, WindowLook, SCALARS, VECTORS,
   };
   use crate::{Color, OverviewBorder, Rect};
 
   /// The properties the springs of `WindowVisual::create` add.
-  const SPRUNG: [&str; 7] = [
-    "Miss", "SpreadX", "SpreadY", "SpreadW", "SpreadH", "Spread", "Grow",
+  const SPRUNG: [&str; 8] = [
+    "Hit", "Miss", "SpreadX", "SpreadY", "SpreadW", "SpreadH", "Spread",
+    "Grow",
   ];
 
   fn border(
@@ -1373,7 +1465,12 @@ mod tests {
       corner_expression("Radius"),
       corner_expression("BorderRadius"),
       card_only_opacity(),
-    ] {
+      ring_width(),
+      ring_opacity(),
+    ]
+    .into_iter()
+    .chain(ring_line().map(|(_, expression)| expression))
+    {
       let count = |c| expression.matches(c).count();
       assert_eq!(count('('), count(')'), "{expression}");
       assert!(!expression.contains(['{', '}']), "{expression}");
