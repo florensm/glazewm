@@ -456,6 +456,8 @@ impl Card {
         )?
       };
       visual.set_tab(window.is_hidden_tab)?;
+      visual
+        .set_off_desktop(window.is_minimized || window.is_hidden_tab)?;
       // Hidden until a search finds it; an open search is applied again
       // after each frame.
       if is_found_only {

@@ -328,7 +328,7 @@ impl CardProps {
     shade: &CompositionObject,
   ) -> windows::core::Result<()> {
     let animation = compositor.CreateExpressionAnimationWithExpression(
-      h!("Max(p.Shade, p.Empty)"),
+      h!("Max(p.Shade, p.Empty * (1 - p.Real))"),
     )?;
     animation.SetReferenceParameter(h!("p"), &self.props)?;
     shade.StartAnimation(h!("Opacity"), &animation)

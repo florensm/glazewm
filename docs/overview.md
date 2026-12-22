@@ -97,6 +97,8 @@ Minimized windows are found too: each shows on its card as a tile with its app's
 where it is restored to, and picking it restores it. `windows.minimized` shows them always, or
 never (then a search doesn't find them either).
 
+Picking a match brings the other windows back as the overview zooms into its workspace.
+
 - `backspace` deletes a character, `ctrl+backspace` a word.
 - The first `escape` clears the search.
 
