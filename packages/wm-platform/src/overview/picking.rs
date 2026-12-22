@@ -290,7 +290,7 @@ impl Overview {
       &frame.screens,
       first,
       &frame.style.search,
-      frame.style.cards.windows.minimized,
+      &frame.style.cards.windows,
     );
     let is_searching = !self.query.trim().is_empty();
 
@@ -308,6 +308,7 @@ impl Overview {
         .set_misses(
           is_searching.then_some(&matches.windows),
           &style.search,
+          fonts,
         )
         .and_then(|is_moved| {
           if is_moved {
@@ -614,6 +615,7 @@ impl Overview {
 
   /// Selects the card beside the selected one in `direction`, or past a
   /// screen's left or right edge, the nearest of the screen beside it.
+  /// Where windows are spread, goes through them on the way.
   fn move_selection(&mut self, direction: Direction) {
     let Some(selection) = &self.selection else {
       return;
@@ -623,6 +625,18 @@ impl Overview {
       |screen: usize| self.screens.get(screen).map_or(1, Screen::columns);
     let cards = self.steppable(from);
     let index = self.card_index(from, &selection.workspace).unwrap_or(0);
+    let window_beside = |screen: usize, card: usize, window| {
+      let screen = self.screens.get(screen)?;
+      screen.window_beside(card, window, direction)
+    };
+    if let Some(window) = window_beside(from, index, selection.window) {
+      let selection = Selection {
+        window: Some(window),
+        ..selection.clone()
+      };
+      self.select(selection, true);
+      return;
+    }
     let at = cards.iter().position(|&card| card == index).unwrap_or(0);
     let columns = columns_of(from);
     let stepped = step_in_grid(at, cards.len(), columns, direction);
@@ -649,7 +663,12 @@ impl Overview {
       }
       None => (from, cards.get(stepped).copied()),
     };
+    // At the last card, the last window stays selected.
+    if (screen, card) == (from, Some(index)) {
+      return;
+    }
 
+    let window = card.and_then(|card| window_beside(screen, card, None));
     if let Some(workspace) =
       card.and_then(|card| self.workspace_name(screen, card))
     {
@@ -657,7 +676,7 @@ impl Overview {
         Selection {
           screen,
           workspace,
-          window: None,
+          window,
         },
         true,
       );

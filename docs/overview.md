@@ -25,6 +25,10 @@ show.
 [`transition`](config/Overview.md#transition) picks how it comes in and goes (`zoom`, `fade`,
 `rise` or `none`), and [`easing`](config/Overview.md#easing) the curve every motion follows.
 
+[`windows.expose`](config/Overview.md#exposé) spreads each card's windows out side by side, so
+none covers another: clustered about where they sit, in a grid or in rows, on every card or the
+selected one.
+
 [`look`](config/Overview.md#look) frames the cards: an [outline](config/Overview.md#outline)
 round the selected one, [shadows](config/Overview.md#shadow), the wallpaper blurred or a color
 behind them ([backdrop](config/Overview.md#backdrop)), and a [panel](config/Overview.md#panel)
@@ -56,7 +60,7 @@ Typing searches, so the overview's keys are ones that type nothing, and `alt` ch
 
 | Key | Does |
 | --- | --- |
-| Arrows | Select the card that way. Past a screen's edge, go on to the monitor beside it. |
+| Arrows | Select the card that way. Past a screen's edge, go on to the monitor beside it. Where windows are [spread](config/Overview.md#exposé), go through them on the way. |
 | `enter` | Go to what is selected: the window, else the workspace. |
 | `alt+1` … `alt+0` | Switch to that workspace and close. |
 | `f2` | Open the [settings](#settings). |
@@ -85,6 +89,9 @@ names. Windows it misses go grey and fade on their cards, which stay where they 
 match is selected, so `enter` goes to it. A box at the top of the screen shows the query and how
 many windows match. Where the box sits, what it matches and how misses and empty cards look are
 set under [`search`](config/Overview.md#search).
+
+On a card with its windows [spread](config/Overview.md#exposé), those it finds glide together
+and grow as you type, and the rest shrink away.
 
 Minimized windows are found too: each shows on its card as a tile with its app's icon and title,
 where it is restored to, and picking it restores it. `windows.minimized` shows them always, or
@@ -133,7 +140,8 @@ the other workspaces. Picking it, or one of its windows, summons it to that moni
 
 - Closing without a pick gives focus back to the window that had it.
 - Clicking another window closes the overview.
-- A stack's hidden tabs don't show on the cards, and minimized windows only while a search
+- A stack's hidden tabs show only on cards with their windows
+  [spread](config/Overview.md#exposé), and minimized windows only while a search
   finds them.
 - Windows opening, closing or moving show up right away.
 - Every window's live picture keeps running a few seconds after a close, so a quick reopen shows

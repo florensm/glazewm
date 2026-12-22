@@ -228,3 +228,27 @@ fn the_windows_example_gives_them_a_badge() {
   assert!(windows.icons && windows.titles);
   assert_eq!(windows.badge_position, OverviewBadgePosition::Middle);
 }
+
+#[test]
+fn the_expose_example_spreads_a_large_card_under_a_strip() {
+  use crate::overview::style::OverviewExposeCards;
+
+  let cards = under("### Exposé\n");
+  assert!(cards.windows.expose.is_on());
+  assert_eq!(cards.windows.expose.cards, OverviewExposeCards::Selected);
+
+  let poses = arrange(&cards, &ROOM, 7, 3).poses;
+  assert!(shown_on_screen(&poses));
+  let front = poses[3];
+  assert!(close(front.x, ROOM.center().0));
+  for (index, pose) in poses.iter().enumerate().filter(|(i, _)| *i != 3) {
+    assert!(pose.scale < 0.25 * front.scale, "{index}");
+    assert!(close(pose.y, poses[0].y), "{index}");
+    let card = ROOM.card.1 / 2.0;
+    assert!(
+      pose.y + pose.scale * card < front.y - front.scale * card,
+      "{index} is over the large card"
+    );
+  }
+  assert!(poses.windows(2).all(|pair| pair[1].x > pair[0].x));
+}
