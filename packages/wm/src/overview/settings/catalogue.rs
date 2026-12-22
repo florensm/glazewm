@@ -8,7 +8,9 @@
 
 use serde_json::Value;
 use wm_common::{HotCorner, OverviewConfig};
-use wm_platform::{Color, OverviewSearchMisses, OverviewTransition};
+use wm_platform::{
+  Color, OverviewExposeStyle, OverviewSearchMisses, OverviewTransition,
+};
 
 /// Reads a setting's value out of what has it.
 pub(super) type Get<T> = fn(&T) -> Value;
@@ -42,6 +44,7 @@ pub(super) struct Setting<T: 'static> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Group {
   Cards,
+  Expose,
   Motion,
   Overview,
   Search,
@@ -49,8 +52,9 @@ pub(super) enum Group {
 }
 
 impl Group {
-  pub const ALL: [Self; 5] = [
+  pub const ALL: [Self; 6] = [
     Self::Cards,
+    Self::Expose,
     Self::Motion,
     Self::Overview,
     Self::Search,
@@ -60,6 +64,7 @@ impl Group {
   pub fn title(self) -> &'static str {
     match self {
       Self::Cards => "Cards",
+      Self::Expose => "Exposé",
       Self::Motion => "Motion",
       Self::Overview => "Overview",
       Self::Search => "Search",
@@ -445,6 +450,97 @@ pub(super) static SETTINGS: &[Setting<OverviewConfig>] = &[
     field!(windows.badge_position),
     no_badge,
     "Where on its window the badge goes.",
+  ),
+  setting(
+    "windows.expose.style",
+    Group::Expose,
+    choice(&["\"off\"","\"cluster\"","\"grid\"","\"rows\""]),
+    field!(windows.expose.style),
+    never,
+    "Spreads a card's windows side by side: each about where it sits, in even cells, or in rows as tall as each other.",
+  ),
+  setting(
+    "windows.expose.cards",
+    Group::Expose,
+    choice(&["\"all\"","\"selected\""]),
+    field!(windows.expose.cards),
+    no_expose,
+    "Whether every card spreads its windows, or the selected one alone.",
+  ),
+  setting(
+    "windows.expose.gap",
+    Group::Expose,
+    number(0.0, 120.0, 4.0, Unit::Pixels),
+    field!(windows.expose.gap),
+    no_expose,
+    "Space between spread windows.",
+  ),
+  setting(
+    "windows.expose.max_size",
+    Group::Expose,
+    number(0.3, 1.0, 0.02, Unit::None),
+    field!(windows.expose.max_size),
+    no_expose,
+    "The part of its card the spread windows take at most.",
+  ),
+  setting(
+    "windows.expose.small_window_boost",
+    Group::Expose,
+    number(0.0, 0.6, 0.1, Unit::None),
+    field!(windows.expose.small_window_boost),
+    |overview| {
+      (overview.windows.expose.style != OverviewExposeStyle::Cluster)
+        .then_some("Only with windows.expose.style: cluster.")
+    },
+    "How much small windows grow against large ones; 0 for not at all.",
+  ),
+  setting(
+    "windows.expose.stack_tabs",
+    Group::Expose,
+    choice(&["false", "true"]),
+    field!(windows.expose.stack_tabs),
+    no_expose,
+    "Whether a stack's hidden tabs show too, each as a window.",
+  ),
+  setting(
+    "windows.expose.lift",
+    Group::Expose,
+    number(0.0, 0.3, 0.01, Unit::None),
+    field!(windows.expose.lift),
+    no_expose,
+    "How much the selected window grows; 0 for not at all.",
+  ),
+  setting(
+    "windows.expose.arrow_keys",
+    Group::Expose,
+    choice(&["\"windows\"","\"cards\""]),
+    field!(windows.expose.arrow_keys),
+    no_expose,
+    "Whether the arrow keys go through the spread windows, or only the cards.",
+  ),
+  setting(
+    "windows.expose.motion",
+    Group::Expose,
+    choice(&["\"smooth\"","\"snappy\"","\"bouncy\"","\"none\""]),
+    field!(windows.expose.motion),
+    no_expose,
+    "How windows move to their places as those change.",
+  ),
+  setting(
+    "windows.expose.search",
+    Group::Expose,
+    choice(&["\"gather\"","\"stay\""]),
+    field!(windows.expose.search),
+    no_expose,
+    "Whether the windows a search finds spread over the card anew, or stay where they are.",
+  ),
+  setting(
+    "windows.expose.miss_scale",
+    Group::Expose,
+    number(0.0, 1.0, 0.05, Unit::None),
+    field!(windows.expose.miss_scale),
+    no_expose,
+    "The size a search's misses shrink to as they fade; 1 for no change.",
   ),
   setting(
     "card_scale",
@@ -924,6 +1020,11 @@ fn no_shadow(overview: &OverviewConfig) -> Option<&'static str> {
 fn no_panel(overview: &OverviewConfig) -> Option<&'static str> {
   (overview.look.panel.color.is_none() && !overview.look.panel.header)
     .then_some("Only with look.panel.color or look.panel.header.")
+}
+
+fn no_expose(overview: &OverviewConfig) -> Option<&'static str> {
+  (!overview.windows.expose.is_on())
+    .then_some("Not with windows.expose.style: off.")
 }
 
 fn no_badge(overview: &OverviewConfig) -> Option<&'static str> {

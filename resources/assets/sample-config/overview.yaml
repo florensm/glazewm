@@ -55,6 +55,15 @@ overview:
   #   icons: true
   #   titles: true
   #   badge_position: "bottom"
+  #   # Spreads them out side by side: 'cluster', 'grid' or 'rows', on
+  #   # 'all' cards or the 'selected' one. 'smooth', 'snappy', 'bouncy' or
+  #   # 'none' motion; a search gathers what it finds, or has it 'stay'.
+  #   expose:
+  #     style: "cluster"
+  #     cards: "all"
+  #     gap: 32
+  #     motion: "bouncy"
+  #     search: "gather"
 
   # How it comes in and goes: 'zoom', 'fade', 'rise' or 'none'.
   transition: "zoom"

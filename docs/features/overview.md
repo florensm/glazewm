@@ -45,6 +45,21 @@ the card becomes the desktop and the zoom still ends on it exactly. Badges are d
 window into a composition surface every copy of it shows; icons come from the tab bars' icon
 cache (`window_icons`), which tells the screen's window as a slow app's icon arrives.
 
+## Exposé
+
+`overview.windows.expose` spreads a card's windows out side by side. `expose.rs` works out where
+each goes, pure, in the card's own pixels: `cluster` (pushed apart from where they sit), `grid`
+or `rows`. A window's middle, size and how far it is spread (`Spread`) are springs in its
+property set, and every copy's offset, scale, corners and badge are expressions of them and of
+the card's `Real`, so the zoom still ends on the desktop as it is and nothing is stepped per
+frame. With `cards: selected`, `Spread` springs as the selection changes; a screen the selection
+left keeps its last card spread.
+
+A stack's hidden tabs are drawn only as far as they are spread. A search on a spread card
+arranges its hits alone (`Card::is_gathering`), and `MissShrink` shrinks the misses as they fade.
+Clicks, drags and the arrow keys go by where windows are spread to; a drop on a spread window
+lands on the same point of it where it sits on the desktop, so the WM places it as ever.
+
 ## Transitions
 
 `transition` sets how the overview comes in and goes. `zoom` takes the desktop into its card
@@ -80,7 +95,8 @@ desktop as it looks. A fullscreen window's border is left out with
 ### Keyboard
 
 - Arrows: the card that way, in rows for `grid` and `curve`, along the row or ring otherwise.
-  Past a screen's left or right edge, the monitor beside.
+  Past a screen's left or right edge, the monitor beside. Where windows are spread, the nearest
+  window that way first (`expose::beside`), with `arrow_keys: windows`.
 - `Enter`: the selected window, else the selected workspace.
 - `Alt` + a digit: that workspace (`0` is `10`), also one inactive in the config with no card.
 - `Escape`: clears the search, else closes without a pick.
@@ -115,7 +131,8 @@ as a tile with its app's icon and title over the other windows, where it is rest
 (`WindowVisual::set_found_only`); `always` draws them all the time. `Enter` or a click on one
 restores it as it is focused. A box at the top of the screen with the selection shows the query
 and the hit count. `Backspace` takes a character back, `Ctrl` + `Backspace` a word; the first
-`Escape` clears the search. A stack's hidden tabs aren't searched.
+`Escape` clears the search. A stack's hidden tabs are searched
+only where an exposé shows them.
 
 ### Settings panel
 

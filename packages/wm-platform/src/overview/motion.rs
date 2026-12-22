@@ -534,6 +534,26 @@ impl CardProps {
     target.StartAnimation(&HSTRING::from(property), &animation)
   }
 
+  /// `bind_window`, for an `expression` that also reads `ready`, a
+  /// capture's, as `f`.
+  pub fn bind_window_ready(
+    &self,
+    compositor: &Compositor,
+    target: &CompositionObject,
+    property: &str,
+    expression: &str,
+    window: &CompositionPropertySet,
+    ready: &CompositionPropertySet,
+  ) -> windows::core::Result<()> {
+    let animation = compositor.CreateExpressionAnimationWithExpression(
+      &HSTRING::from(expression),
+    )?;
+    animation.SetReferenceParameter(h!("p"), &self.props)?;
+    animation.SetReferenceParameter(h!("s"), window)?;
+    animation.SetReferenceParameter(h!("f"), ready)?;
+    target.StartAnimation(&HSTRING::from(property), &animation)
+  }
+
   /// Maps a card's `content` onto it as `CONTENT_FIT` says. Must run on
   /// the composition thread.
   pub fn bind_content(
@@ -655,6 +675,13 @@ impl Spring {
       step,
       aimed: AtomicU32::new(0.0_f32.to_bits()),
     })
+  }
+
+  /// Has it spring by `feel` from its next aim on.
+  pub fn set_feel(&self, feel: SpringFeel) -> crate::Result<()> {
+    self.animation.SetDampingRatio(feel.damping)?;
+    self.animation.SetPeriod(feel.period.into())?;
+    Ok(())
   }
 
   /// Springs it toward `value`, unless that is too near where it is

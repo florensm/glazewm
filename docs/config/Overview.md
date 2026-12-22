@@ -52,6 +52,18 @@ overview:
     titles: false
     badge_size: 28
     badge_position: "bottom"
+    expose:
+      style: "off"
+      cards: "all"
+      gap: 32
+      max_size: 0.92
+      small_window_boost: 0
+      stack_tabs: true
+      lift: 0.03
+      arrow_keys: "windows"
+      motion: "smooth"
+      search: "gather"
+      miss_scale: 0.8
   transition: "zoom"
   easing: "smooth"
   duration_ms: 380
@@ -588,6 +600,67 @@ overview:
     titles: true
     badge_position: "middle"
 ```
+
+### Exposé
+
+Spreads the windows on a card out side by side, so none covers another, under
+`overview.windows.expose`. They glide between there and where they sit on the desktop as the
+overview opens and closes. It works with every layout, preset and dock; `style` turns it on.
+
+- `style`: how the windows are arranged, none larger than on screen:
+  - `"off"` (default): where they sit on the desktop.
+  - `"cluster"`: all shrunk alike, each about where it sits, pushed apart only as far as needed.
+    Many windows on one spot, as a stack's tabs, go in the grid instead when that shows them
+    much larger.
+  - `"grid"`: in even cells, in reading order.
+  - `"rows"`: in rows, all as tall as each other.
+- `cards`: `"all"` (default) spreads every card, `"selected"` only the one selected on each
+  screen, its windows moving apart as you select it.
+- `gap`: space between windows, in logical pixels on a card of full size, shrinking with the
+  card, `0` to `120`. Default: `32`. [`windows.gap`](#windows) adds to it.
+- `max_size`: the part of the card the windows take at most, `0.3` to `1`. Default: `0.92`.
+- `small_window_boost`: how much a `cluster` grows small windows against large ones, never past
+  their own size, `0` (default) to `0.6`.
+- `stack_tabs`: whether a stack's hidden tabs show too, each as a window, and a search finds
+  them. Default: `true`.
+- `lift`: how much the selected window grows, `0` to `0.3`. Default: `0.03`.
+- `arrow_keys`: `"windows"` (default) goes from window to window with the arrows, and past a
+  card's last one to the card beside it; `"cards"` only from card to card.
+- `motion`: how windows move to their places as those change (a window opens, a search gathers,
+  a card is selected): `"smooth"` (default), `"snappy"`, `"bouncy"` or `"none"`. Opening and
+  closing follow [`transition`](#transition) and [`easing`](#easing).
+- `search`: `"gather"` (default) spreads the windows a search finds over the card anew as you
+  type, larger as fewer are left, while the rest shrink and fade out; a card without any keeps
+  its windows. `"stay"` leaves every window where it is, misses looking as
+  [`search.misses`](#search) has it.
+- `miss_scale`: the size a search's misses shrink to on a spread card, `0` to `1`. Default:
+  `0.8`; `1` for no change.
+
+Dropping a window on a spread one puts it beside that window, as anywhere. In the `F2` panel.
+
+The selected workspace large, its windows spread, under a strip of the others:
+
+```yaml
+overview:
+  windows:
+    corner_radius: 10
+    icons: true
+    titles: true
+    expose:
+      style: "cluster"
+      cards: "selected"
+      small_window_boost: 0.3
+      motion: "bouncy"
+  layout:
+    card_size: [0.72, 0.72]
+    front: { y: 0.07 }
+    after:
+      - { x: 0.07, y: -0.4, scale: 0.18 }
+      - { x: 0.21 }
+```
+
+Or keep it beside your own as a [preset](#presets), with everything above under
+`overview.presets.expose`, and bind `toggle-overview --preset expose`.
 
 ## Motion
 

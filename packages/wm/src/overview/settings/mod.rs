@@ -930,7 +930,10 @@ mod tests {
       .iter()
       .map(|group| group.title.as_str())
       .collect::<Vec<_>>();
-    assert_eq!(titles, ["Cards", "Motion", "Overview", "Search", "Look"]);
+    assert_eq!(
+      titles,
+      ["Cards", "Exposé", "Motion", "Overview", "Search", "Look"]
+    );
     assert_eq!(shown.row_count(), SETTINGS.len());
     assert_eq!(row_value(&shown, "margin"), ("32 px".to_string(), false));
     assert_eq!(row_value(&shown, "lean").0, "6\u{b0}");
@@ -940,6 +943,9 @@ mod tests {
     assert!(inert(&shown, "hot_corner.delay_ms").is_some());
     // An order does nothing without a delay between cards.
     assert!(inert(&shown, "open.order").is_some());
+    // Nor an exposé's settings while it is off.
+    assert!(inert(&shown, "windows.expose.gap").is_some());
+    assert_eq!(inert(&shown, "windows.expose.style"), None);
     assert_eq!(inert(&shown, "card_scale"), None);
 
     let margin = id_of("margin");
