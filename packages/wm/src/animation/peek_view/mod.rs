@@ -474,17 +474,8 @@ impl Entry {
   /// (see [`may_land`](Self::may_land)), rather than uncovering the window
   /// as it is resized, blank until then.
   fn takes_deferred_size(&mut self) -> bool {
-    let is_done = has_landed(&self.motion, self.transit.as_ref());
-    let Some(stretch) = self
-      .stretch
-      .as_mut()
-      .filter(|stretch| is_done && stretch.deferred && !stretch.reached)
-    else {
-      return false;
-    };
-
-    stretch.deferred = false;
-    true
+    has_landed(&self.motion, self.transit.as_ref())
+      && self.stretch.as_mut().is_some_and(Stretch::end_deferral)
   }
 
   /// Whether a moving entry may land at `now`: its motion and transit
@@ -1002,8 +993,8 @@ impl PeekView {
     }
   }
 
-  /// Whether `id`'s window, filled on its peek, is to be sent its new
-  /// size only once its motion is done (see [`resizes_at_start`]).
+  /// Whether `id`'s window, filled on its peek, is to be shrunk to its
+  /// new size only once its motion is done (see [`resizes_at_start`]).
   pub fn defers_resize(&self, id: &Uuid) -> bool {
     self
       .entries
