@@ -952,9 +952,10 @@ fn preposition_cloaked(
   z_order: &WindowZOrder,
   target_rect: &Rect,
 ) {
-  // A window filled on its peek that shrinks keeps its size until its
+  // A window filled on its peek that shrinks isn't made smaller until its
   // motion is done (see `resizes_at_start` and `send_deferred_size`).
   if state.animation_manager.peeks.defers_resize(&window.id()) {
+    grow_deferred(state, window, target_rect);
     return;
   }
 
@@ -962,6 +963,59 @@ fn preposition_cloaked(
   let bits =
     wm_platform::discard_bits_if_resized(current.as_ref(), target_rect);
   post_cloaked_rect(state, window, z_order, target_rect, bits);
+}
+
+/// Grows a cloaked `window` headed for `target_rect`, but kept from
+/// shrinking while it moves, along the axis it grows on, if it does.
+///
+/// Its app then paints what that uncovers while the peek still moves, and
+/// is only left to shrink as it lands, which keeps its pixels. Sent both
+/// at once there, as when two tiles side by side are stacked, it was
+/// blank until it had repainted.
+fn grow_deferred(
+  state: &WmState,
+  window: &WindowContainer,
+  target_rect: &Rect,
+) {
+  // Headed for another monitor, it would be left straddling the two.
+  if state.animation_manager.peeks.has_trail(&window.id()) {
+    return;
+  }
+
+  let grown = window
+    .native()
+    .frame_with_shadows()
+    .ok()
+    .and_then(|current| grown_rect(&current, target_rect));
+  if let Some(grown) = grown {
+    post_cloaked_rect(
+      state,
+      window,
+      &WindowZOrder::Normal,
+      &grown,
+      wm_platform::SWP_NOCOPYBITS,
+    );
+  }
+}
+
+/// Where a window at `current` headed for `target` is as large as either
+/// on both axes, `None` if it already is.
+///
+/// Inside the bounds of the two, so on their monitor and, for two tiles,
+/// never past their workspace, which would read as its app going
+/// fullscreen (see `WindowGetters::should_fullscreen`).
+fn grown_rect(current: &Rect, target: &Rect) -> Option<Rect> {
+  let grows =
+    target.width() > current.width() || target.height() > current.height();
+
+  grows.then(|| {
+    Rect::from_xy(
+      current.x().min(target.x()),
+      current.y().min(target.y()),
+      current.width().max(target.width()),
+      current.height().max(target.height()),
+    )
+  })
 }
 
 /// Sends `window`, still cloaked behind its peek, the size kept from it
@@ -2192,10 +2246,12 @@ fn redraw_containers(
             z_order,
             target_rect: real_rect.clone(),
           });
-        } else if state.animation_manager.peeks.owns_window(&window.id())
-          && !state.animation_manager.peeks.defers_resize(&window.id())
-        {
-          follow_retargeted_column(window, &real_rect);
+        } else if state.animation_manager.peeks.owns_window(&window.id()) {
+          if state.animation_manager.peeks.defers_resize(&window.id()) {
+            grow_deferred(state, window, &real_rect);
+          } else {
+            follow_retargeted_column(window, &real_rect);
+          }
         }
       }
       AnimationPositionResult::Apply(ref apply_rect) => {
@@ -3162,7 +3218,32 @@ mod tests {
   use wm_common::DisplayState;
   use wm_platform::Rect;
 
-  use super::{is_unanimated_reveal, should_note_size, FrozenStep};
+  use super::{
+    grown_rect, is_unanimated_reveal, should_note_size, FrozenStep,
+  };
+
+  /// Two tiles side by side being stacked are grown inside the bounds of
+  /// where each comes from and goes, so never past their workspace.
+  #[test]
+  fn a_window_is_grown_within_where_it_moves() {
+    let whole = Rect::from_xy(10, 10, 1600, 900);
+    let (left, right) = (
+      Rect::from_xy(10, 10, 800, 900),
+      Rect::from_xy(810, 10, 800, 900),
+    );
+    let (top, bottom) = (
+      Rect::from_xy(10, 10, 1600, 450),
+      Rect::from_xy(10, 460, 1600, 450),
+    );
+
+    assert_eq!(grown_rect(&left, &top), Some(whole.clone()));
+    assert_eq!(grown_rect(&right, &bottom), Some(whole.clone()));
+    assert_eq!(grown_rect(&bottom, &right), Some(whole.clone()));
+
+    // As large already, e.g. grown before, or only to shrink.
+    assert_eq!(grown_rect(&whole, &top), None);
+    assert_eq!(grown_rect(&whole, &right), None);
+  }
 
   #[test]
   fn a_window_still_shown_is_taken_over() {

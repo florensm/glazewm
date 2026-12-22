@@ -28,8 +28,10 @@ const FILL_FADE: Duration = Duration::from_millis(100);
 /// Whether a window going from `from` to `target`, drawn filled, is sent
 /// its new size as its motion starts: only one growing on both axes,
 /// whose new content then arrives under the cut. One that shrinks on
-/// either axis keeps its size until its motion is done, cut at its tile,
-/// so its content never falls short of the drawn frame.
+/// either axis keeps that until its motion is done, cut at its tile, so
+/// its content never falls short of the drawn frame. One that also grows
+/// on the other is grown there as its motion starts (see
+/// `platform_sync`'s `grow_deferred`).
 pub(super) fn resizes_at_start(from: &Rect, target: &Rect) -> bool {
   target.width() >= from.width() && target.height() >= from.height()
 }
@@ -281,8 +283,9 @@ impl Stretch {
   }
 
   /// Notes at `now`, drawn at `rect`, whether the window has reached the
-  /// size of `target`, from when its cover settles and its fill, unless
-  /// `is_grabbed`, fades out.
+  /// size of `target`, from when its cover settles. Its fill, unless
+  /// `is_grabbed`, fades out from when it has painted all `target` shows
+  /// of it, though it may be larger until its motion is done.
   pub(super) fn note_target(
     &mut self,
     target: &Rect,
@@ -299,13 +302,24 @@ impl Stretch {
       .as_ref()
       .is_some_and(|reads| reads.is_painted(now));
 
+    // Around less than `target`, as it is around that where an easing
+    // overshoots it, which nothing painted covers.
+    let covers = |size: (i32, i32)| {
+      size.0 >= target.width() && size.1 >= target.height()
+    };
+    let has_painted_target = self
+      .reads
+      .as_ref()
+      .is_some_and(|reads| covers(reads.painted_at(now)));
+    if let Some(from) = self
+      .gap
+      .filter(|from| has_painted_target && !is_grabbed && !covers(*from))
+    {
+      self.fade = Some(FillFade { since: now, from });
+    }
+
     if !self.reached && self.has_size && is_painted {
       self.reached = true;
-      self.fade = self
-        .gap
-        .take()
-        .filter(|_| !is_grabbed)
-        .map(|from| FillFade { since: now, from });
       self.settle = Some(Settle {
         since: now,
         from: self.cover,
@@ -363,6 +377,17 @@ impl Stretch {
     {
       self.drawn_as = PeekResize::Stretch;
     }
+  }
+
+  /// Stops keeping its window from its new size, if it was. Returns
+  /// whether it did: it is to be sent it now, and yet to reach it.
+  pub(super) fn end_deferral(&mut self) -> bool {
+    if !std::mem::take(&mut self.deferred) {
+      return false;
+    }
+
+    self.reached = false;
+    true
   }
 
   /// Heads it for `target` instead of `from` at `now`: yet to reach it,
@@ -848,6 +873,67 @@ mod tests {
     let past = at_size(1020, 600);
     let fill = stretch.place_fill(&target, (1000, 600), &past, painted);
     assert_eq!((fill.around, fill.opacity), ((1000, 600), 1.0));
+
+    // Nor does it fade anew once back: nothing was left to paint there.
+    let gone = painted + FILL_FADE;
+    stretch.place_fill(&target, (1000, 600), &past, gone);
+    stretch.note_target(&target, &target, gone, false);
+    assert!(stretch.is_settled(gone, &target));
+  }
+
+  /// Growing on one axis and shrinking on the other, a window grown first
+  /// has its fill fade out as it moves, once it has painted what it is to
+  /// show, and lands only once it has shrunk too.
+  #[test]
+  fn a_window_grown_before_it_shrinks_fades_its_fill_as_it_moves() {
+    let t0 = Instant::now();
+    let target = at_size(1600, 300);
+    let halfway = at_size(1200, 450);
+    let mut stretch =
+      Stretch::at(Some(at_size(800, 600)), PeekResize::Fill, true);
+    let draw = |stretch: &mut Stretch, rect: &Rect, now| {
+      stretch.note_target(&target, rect, now, false);
+      let drawable = stretch.drawable(now, false).expect("was read");
+      let sampled = sampled_size(&drawable, rect, None);
+      stretch.place_fill(&drawable, sampled, rect, now)
+    };
+
+    draw(&mut stretch, &halfway, t0);
+    stretch.note_actual(at_size(1600, 600), t0);
+    assert_eq!(draw(&mut stretch, &halfway, t0).around, (800, 450));
+
+    let painted = t0 + PAINT_GRACE;
+    draw(&mut stretch, &halfway, painted);
+    let fading = draw(&mut stretch, &halfway, painted + FILL_FADE / 2);
+    assert_eq!(fading.around, (800, 450));
+    assert!(fading.opacity > 0.0 && fading.opacity < 1.0);
+    assert!(!stretch.reached);
+
+    // Done moving, it is sent the rest, shown on until it has painted.
+    let done = painted + FILL_FADE;
+    draw(&mut stretch, &target, done);
+    assert!(stretch.end_deferral() && !stretch.end_deferral());
+    assert!(!stretch.is_settled(done, &target));
+
+    stretch.note_actual(target.clone(), done);
+    let landed = done + PAINT_GRACE;
+    assert_eq!(draw(&mut stretch, &target, landed).around, (1600, 300));
+    assert!(stretch.is_settled(landed, &target));
+  }
+
+  /// Sent its new size, a window is waited for anew, even one that was its
+  /// target's size before: it may have been grown since.
+  #[test]
+  fn a_window_sent_its_size_is_yet_to_reach_it() {
+    let t0 = Instant::now();
+    let target = at_size(800, 600);
+    let mut stretch =
+      Stretch::at(Some(target.clone()), PeekResize::Fill, true);
+    stretch.note_target(&target, &target, t0, false);
+    assert!(stretch.reached);
+
+    assert!(stretch.end_deferral());
+    assert!(!stretch.reached);
   }
 
   /// Shrinking, a window with nothing to fill lands without a fade, once
