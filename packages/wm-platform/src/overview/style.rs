@@ -583,6 +583,187 @@ pub struct OverviewCardWindows {
 
   /// When minimized windows show on their cards.
   pub minimized: OverviewMinimizedWindows,
+
+  /// Spreading windows out side by side.
+  pub expose: OverviewExpose,
+}
+
+/// An exposé: a card's windows moved apart so each shows whole, in place
+/// of where they sit on the desktop.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(default, rename_all(serialize = "camelCase"))]
+pub struct OverviewExpose {
+  /// How the windows are arranged; `off` leaves them where they are.
+  pub style: OverviewExposeStyle,
+
+  /// The cards that spread their windows.
+  pub cards: OverviewExposeCards,
+
+  /// Space between windows, in logical pixels on the card, from 0 to 120.
+  pub gap: f32,
+
+  /// The part of the card the windows take at most, from 0.3 to 1.
+  pub max_size: f32,
+
+  /// How much a `cluster` grows small windows against large ones, from 0
+  /// to 0.6; never past their own size.
+  pub small_window_boost: f32,
+
+  /// Whether a stack's hidden tabs show too, each as a window.
+  pub stack_tabs: bool,
+
+  /// How much the selected window grows, from 0 to 0.3.
+  pub lift: f32,
+
+  /// What the arrow keys go through.
+  pub arrow_keys: OverviewExposeKeys,
+
+  /// How windows move to their places as those change.
+  pub motion: OverviewExposeMotion,
+
+  /// What a search does to the windows it finds.
+  pub search: OverviewExposeSearch,
+
+  /// The size a search's misses shrink to as they fade, from 0 to 1.
+  pub miss_scale: f32,
+}
+
+impl Default for OverviewExpose {
+  fn default() -> Self {
+    Self {
+      style: OverviewExposeStyle::default(),
+      cards: OverviewExposeCards::default(),
+      gap: 32.0,
+      max_size: 0.92,
+      small_window_boost: 0.0,
+      stack_tabs: true,
+      lift: 0.03,
+      arrow_keys: OverviewExposeKeys::default(),
+      motion: OverviewExposeMotion::default(),
+      search: OverviewExposeSearch::default(),
+      miss_scale: 0.8,
+    }
+  }
+}
+
+impl OverviewExpose {
+  #[must_use]
+  pub fn is_on(&self) -> bool {
+    self.style != OverviewExposeStyle::Off
+  }
+
+  /// Whether a stack's hidden tabs show, and a search finds them.
+  #[must_use]
+  pub fn shows_tabs(&self) -> bool {
+    self.is_on() && self.stack_tabs
+  }
+
+  #[must_use]
+  pub fn clamped_gap(&self) -> f32 {
+    clamped(self.gap, (0.0, 120.0), 32.0)
+  }
+
+  #[must_use]
+  pub fn clamped_max_size(&self) -> f32 {
+    clamped(self.max_size, (0.3, 1.0), 0.92)
+  }
+
+  #[must_use]
+  pub fn clamped_small_window_boost(&self) -> f32 {
+    clamped(self.small_window_boost, (0.0, 0.6), 0.0)
+  }
+
+  #[must_use]
+  pub fn clamped_lift(&self) -> f32 {
+    clamped(self.lift, (0.0, 0.3), 0.03)
+  }
+
+  #[must_use]
+  pub fn clamped_miss_scale(&self) -> f32 {
+    clamped(self.miss_scale, (0.0, 1.0), 0.8)
+  }
+}
+
+/// How an exposé arranges windows.
+#[derive(
+  Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum OverviewExposeStyle {
+  /// Not at all: they stay where they sit on the desktop.
+  #[default]
+  Off,
+
+  /// Shrunk together, each about where it sits on the desktop, pushed
+  /// apart only as far as needed.
+  Cluster,
+
+  /// In even cells, in reading order.
+  Grid,
+
+  /// In rows, all as tall as each other.
+  Rows,
+}
+
+/// The cards that spread their windows.
+#[derive(
+  Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum OverviewExposeCards {
+  #[default]
+  All,
+
+  /// Each screen's selected card, spreading as it is selected.
+  Selected,
+}
+
+/// What the arrow keys go through while windows are spread.
+#[derive(
+  Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum OverviewExposeKeys {
+  /// The windows, and past a card's last one, the card beside it.
+  #[default]
+  Windows,
+
+  /// Only the cards.
+  Cards,
+}
+
+/// How spread windows move to their places as those change.
+#[derive(
+  Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum OverviewExposeMotion {
+  /// Gliding, without overshoot.
+  #[default]
+  Smooth,
+
+  /// As `smooth`, in about half the time.
+  Snappy,
+
+  /// Overshooting a little, then settling.
+  Bouncy,
+
+  /// At once.
+  None,
+}
+
+/// What a search does to a spread card's windows.
+#[derive(
+  Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum OverviewExposeSearch {
+  /// Those it finds spread over the card anew, the rest going.
+  #[default]
+  Gather,
+
+  /// They stay where they are, misses looking as `search.misses` has it.
+  Stay,
 }
 
 /// When minimized windows show on their cards: as tiles of the surface
@@ -614,6 +795,7 @@ impl Default for OverviewCardWindows {
       badge_position: OverviewBadgePosition::default(),
       previews: true,
       minimized: OverviewMinimizedWindows::default(),
+      expose: OverviewExpose::default(),
     }
   }
 }
@@ -654,6 +836,18 @@ pub enum OverviewBadgePosition {
   Middle,
   #[default]
   Bottom,
+}
+
+impl OverviewBadgePosition {
+  /// The edge it goes by, from the window's middle: -1 the top, 1 the
+  /// bottom, 0 for neither.
+  pub(super) fn side(self) -> f32 {
+    match self {
+      Self::Top => -1.0,
+      Self::Middle => 0.0,
+      Self::Bottom => 1.0,
+    }
+  }
 }
 
 /// The longest cards' starts spread over, so many cards still come in

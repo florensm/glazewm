@@ -32,6 +32,7 @@ use super::{
   captures::{Feed, Feeds},
   card::{Card, CardLook},
   input,
+  input::Direction,
   layout::{self, Area, Arranged, CardState, Pose, Room},
   look::OverviewBackdrop,
   motion::{size, CardTarget, Motion, Timing, Track},
@@ -41,11 +42,11 @@ use super::{
   settings_panel::SettingsPanel,
   shadow::ShadowLook,
   style::{
-    OverviewCardWindows, OverviewCards, OverviewMinimizedWindows,
-    OverviewPose, OverviewSearch, OverviewSearchPosition,
-    OverviewTransition,
+    OverviewCardWindows, OverviewCards, OverviewExposeCards,
+    OverviewExposeSearch, OverviewMinimizedWindows, OverviewPose,
+    OverviewSearch, OverviewSearchPosition, OverviewTransition,
   },
-  window_visual::{MinimizedLook, WindowLook},
+  window_visual::{ExposeLook, MinimizedLook, WindowLook},
 };
 use crate::{
   overview::settings::{SettingsFocus, SettingsPart},
@@ -130,6 +131,10 @@ pub(super) struct Screen {
   /// The selected card, which `states.selected` moves.
   selected: Option<usize>,
 
+  /// The card last selected, whose windows stay spread as the selection
+  /// goes to another screen, or the overview closes.
+  last_selected: Option<usize>,
+
   /// The card under the cursor, which `states.hovered` moves.
   hovered: Option<usize>,
 
@@ -208,6 +213,7 @@ impl Screen {
         columns: 1,
       },
       selected: None,
+      last_selected: None,
       hits: Vec::new(),
       hovered: None,
       workspaces: Vec::new(),
@@ -303,6 +309,8 @@ impl Screen {
       .collect();
     let count = screen.workspaces.len();
     self.front = self.front.filter(|front| *front < count);
+    self.last_selected =
+      self.last_selected.filter(|selected| *selected < count);
     self.arrange(&look.room, count);
     let thumbnails = (stage == Stage::Real)
       .then_some(self.displayed)
@@ -789,15 +797,36 @@ impl Screen {
     window: Option<isize>,
   ) -> crate::Result<bool> {
     let dim = self.arrangement.clamped_selection_dim();
+    self.last_selected = selected.or(self.last_selected);
+    let exposed = self.exposed();
     for (index, card) in self.cards.iter_mut().enumerate() {
       let is_shaded = selected.is_some_and(|selected| selected != index);
       let is_outlined = selected == Some(index);
       card.mark(if is_shaded { dim } else { 0.0 }, is_outlined, window)?;
+      card.set_exposed(exposed.is_none_or(|exposed| exposed == index))?;
     }
     let is_changed = self.selected != selected;
     self.selected = selected;
     self.marked_window = window;
     Ok(is_changed && self.arrangement.states.moves())
+  }
+
+  /// The one card whose windows spread, or `None` for all.
+  fn exposed(&self) -> Option<usize> {
+    let cards = self.arrangement.windows.expose.cards;
+    (cards == OverviewExposeCards::Selected)
+      .then(|| self.last_selected.or(self.displayed).unwrap_or(0))
+  }
+
+  /// The window of card `index` the arrow key `direction` goes to from
+  /// window `from`, or coming onto the card, as `Card::window_beside`.
+  pub(super) fn window_beside(
+    &self,
+    index: usize,
+    from: Option<isize>,
+    direction: Direction,
+  ) -> Option<isize> {
+    self.cards.get(index)?.window_beside(from, direction)
   }
 
   /// Moves the cards along `timing` to where their states now put them.
@@ -851,10 +880,11 @@ impl Screen {
     &mut self,
     matches: Option<&HashSet<isize>>,
     search: &OverviewSearch,
+    fonts: &mut Fonts,
   ) -> crate::Result<bool> {
     let mut hits = Vec::with_capacity(self.cards.len());
     for card in &mut self.cards {
-      let is_empty = card.set_misses(matches, search)?;
+      let is_empty = card.set_misses(matches, search, fonts)?;
       if matches.is_some() {
         hits.push(!is_empty);
       }
@@ -1115,6 +1145,7 @@ impl Screen {
     }
     drop(old);
 
+    let exposed = self.exposed();
     for (index, (card, workspace)) in
       self.cards.iter_mut().zip(&screen.workspaces).enumerate()
     {
@@ -1124,7 +1155,10 @@ impl Screen {
       card.show(
         workspace,
         look,
-        self.arrangement.bends(),
+        (
+          self.arrangement.bends(),
+          exposed.is_none_or(|exposed| exposed == index),
+        ),
         feeds,
         fonts,
         thumbnail_on,
@@ -1179,6 +1213,7 @@ impl Screen {
     self.front = None;
     self.arranged.poses.clear();
     self.selected = None;
+    self.last_selected = None;
     self.hits.clear();
     self.gathered = None;
     self.marked_window = None;
@@ -1268,6 +1303,18 @@ fn window_look(
         badge: badge(true, true),
       }),
     },
+    expose: windows.expose.is_on().then(|| ExposeLook {
+      style: windows.expose.style,
+      gap: windows.expose.clamped_gap() * scale_factor,
+      max_size: windows.expose.clamped_max_size(),
+      small_window_boost: windows.expose.clamped_small_window_boost(),
+      shows_tabs: windows.expose.shows_tabs(),
+      lift: windows.expose.clamped_lift(),
+      arrow_keys: windows.expose.arrow_keys,
+      motion: windows.expose.motion,
+      gathers: windows.expose.search == OverviewExposeSearch::Gather,
+      miss_shrink: 1.0 - windows.expose.clamped_miss_scale(),
+    }),
   }
 }
 

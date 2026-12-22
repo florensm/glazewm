@@ -11,6 +11,7 @@ mod captures;
 mod card;
 pub(crate) mod dock;
 mod drag;
+mod expose;
 mod face;
 mod input;
 mod layout;

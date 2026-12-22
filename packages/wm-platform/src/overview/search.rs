@@ -4,7 +4,8 @@ use std::collections::HashSet;
 
 use crate::{
   overview::style::{
-    OverviewMinimizedWindows, OverviewSearch, OverviewSearchField,
+    OverviewCardWindows, OverviewMinimizedWindows, OverviewSearch,
+    OverviewSearchField,
   },
   OverviewScreen, OverviewWindow,
 };
@@ -22,14 +23,14 @@ pub(super) struct Matches {
 
 /// What `query` matches among `screens`' windows, by title and process
 /// name, and their workspaces, by name, as far as `how` looks; minimized
-/// windows unless `minimized` hides them. Windows of `first_screen` win
-/// ties.
+/// windows and stacks' hidden tabs as far as `shown` shows them. Windows
+/// of `first_screen` win ties.
 pub(super) fn search(
   query: &str,
   screens: &[OverviewScreen],
   first_screen: usize,
   how: &OverviewSearch,
-  minimized: OverviewMinimizedWindows,
+  shown: &OverviewCardWindows,
 ) -> Matches {
   let terms = terms(query);
   let mut matches = Matches::default();
@@ -47,9 +48,11 @@ pub(super) fn search(
     };
     for workspace in &screen.workspaces {
       let searched = workspace.windows.iter().filter(|window| {
-        !window.is_hidden_tab
-          && (!window.is_minimized
-            || minimized != OverviewMinimizedWindows::Hidden)
+        if window.is_minimized {
+          return !window.is_hidden_tab
+            && shown.minimized != OverviewMinimizedWindows::Hidden;
+        }
+        !window.is_hidden_tab || shown.expose.shows_tabs()
       });
       for window in searched {
         let Some(score) = window_score(&terms, window, how) else {
@@ -138,6 +141,7 @@ fn is_subsequence(term: &str, text: &str) -> bool {
 mod tests {
   use crate::{
     overview::style::{
+      OverviewCardWindows, OverviewExpose, OverviewExposeStyle,
       OverviewMinimizedWindows, OverviewSearch, OverviewSearchField,
     },
     OverviewScreen, OverviewWindow, OverviewWorkspace, Rect,
@@ -153,7 +157,7 @@ mod tests {
       screens,
       first,
       &OverviewSearch::default(),
-      OverviewMinimizedWindows::Search,
+      &OverviewCardWindows::default(),
     )
   }
 
@@ -162,7 +166,7 @@ mod tests {
     screens: &[OverviewScreen],
     how: &OverviewSearch,
   ) -> super::Matches {
-    super::search(query, screens, 0, how, OverviewMinimizedWindows::Search)
+    super::search(query, screens, 0, how, &OverviewCardWindows::default())
   }
 
   fn window(hwnd: isize, title: &str, process: &str) -> OverviewWindow {
@@ -291,9 +295,36 @@ mod tests {
       &screens,
       0,
       &OverviewSearch::default(),
-      OverviewMinimizedWindows::Hidden,
+      &OverviewCardWindows {
+        minimized: OverviewMinimizedWindows::Hidden,
+        ..OverviewCardWindows::default()
+      },
     );
     assert!(hidden.windows.is_empty());
     assert_eq!(hidden.best, None);
+  }
+
+  #[test]
+  fn hidden_tabs_are_found_only_where_an_expose_shows_them() {
+    let mut tab = window(2, "Mail", "outlook.exe");
+    tab.is_hidden_tab = true;
+    let screens = [screen(vec![("1", vec![tab])])];
+    assert!(search("mail", &screens, 0).windows.is_empty());
+
+    let expose = |stack_tabs| OverviewCardWindows {
+      expose: OverviewExpose {
+        style: OverviewExposeStyle::Grid,
+        stack_tabs,
+        ..OverviewExpose::default()
+      },
+      ..OverviewCardWindows::default()
+    };
+    let found = |shown: &OverviewCardWindows| {
+      super::search("mail", &screens, 0, &OverviewSearch::default(), shown)
+        .windows
+        .len()
+    };
+    assert_eq!(found(&expose(true)), 1);
+    assert_eq!(found(&expose(false)), 0);
   }
 }

@@ -24,13 +24,15 @@ use windows::{
 
 use super::{
   captures::{Feed, Feeds},
+  expose,
   face::Face,
+  input::Direction,
   layout::{strip_width, Area, Pose, Room, STRIPS},
   motion::{size, CardHandles, CardProps, Track},
   shadow::{CardShadow, ShadowLook},
-  style::{OverviewLabelPosition, OverviewSearch},
+  style::{OverviewExposeKeys, OverviewLabelPosition, OverviewSearch},
   text::TextPicture,
-  window_visual::{WindowLook, WindowVisual},
+  window_visual::{ExposeLook, WindowLook, WindowVisual},
 };
 use crate::{
   platform_impl::composition::{to_ui_color, with_composition_thread},
@@ -114,6 +116,18 @@ pub(super) struct Card {
   /// Its windows shown only as a search's hits, as minimized ones may be.
   found_only: HashSet<isize>,
 
+  /// How its windows spread, if they do, and whether this card's are.
+  expose: Option<ExposeLook>,
+  is_exposed: bool,
+
+  /// Its own size, in pixels at scale 1.
+  size: (f32, f32),
+
+  /// The windows a search finds, while searching, and how it fades and
+  /// greys the rest.
+  hits: Option<HashSet<isize>>,
+  miss_look: (f32, f32),
+
   /// How its workspace's content maps onto it.
   fit: ContentFit,
 
@@ -173,6 +187,11 @@ impl Card {
       shadow,
       windows: Vec::new(),
       found_only: HashSet::new(),
+      expose: None,
+      is_exposed: false,
+      size: (0.0, 0.0),
+      hits: None,
+      miss_look: (0.0, 0.0),
       fit: ContentFit::default(),
       plus_text: TextPicture::new()?,
       label,
@@ -187,14 +206,15 @@ impl Card {
     &self.name
   }
 
-  /// Shows `workspace` as `look` has it, bent into strips if `is_bent`.
+  /// Shows `workspace` as `look` has it, bent into strips if `is_bent`,
+  /// its windows spread if `is_exposed` and `look` has them spread.
   /// Windows it adds show by DWM thumbnails on `thumbnail_on`, if given,
   /// until their captures' first frames.
   pub fn show(
     &mut self,
     workspace: &OverviewWorkspace,
     look: &CardLook,
-    is_bent: bool,
+    (is_bent, is_exposed): (bool, bool),
     feeds: &mut Feeds,
     fonts: &mut Fonts,
     thumbnail_on: Option<HWND>,
@@ -224,6 +244,9 @@ impl Card {
     for face in &self.faces {
       face.size(look.room.card)?;
     }
+    self.size = look.room.card;
+    self.expose = look.windows.expose;
+    self.is_exposed = is_exposed;
     self.show_windows(
       workspace,
       &look.windows,
@@ -363,9 +386,10 @@ impl Card {
     })
   }
 
-  /// Shows the windows of `workspace` that are on screen there, then its
-  /// minimized ones as `look` has them, over the rest; keeps the visuals
-  /// of those it showed already.
+  /// Shows the windows of `workspace` that are on screen there, and the
+  /// stacks' hidden tabs if `look` spreads them, then its minimized ones
+  /// as `look` has them, over the rest; keeps the visuals of those it
+  /// showed already.
   fn show_windows(
     &mut self,
     workspace: &OverviewWorkspace,
@@ -392,10 +416,13 @@ impl Card {
       .minimized
       .as_ref()
       .is_some_and(|minimized| minimized.is_found_only);
+    let shows_tabs = look.expose.is_some_and(|look| look.shows_tabs);
     let shown = workspace
       .windows
       .iter()
-      .filter(|window| !window.is_minimized && !window.is_hidden_tab)
+      .filter(|window| {
+        !window.is_minimized && (!window.is_hidden_tab || shows_tabs)
+      })
       .map(|window| (window, look, false))
       .chain(minimized_look.iter().flat_map(|minimized| {
         workspace
@@ -424,9 +451,11 @@ impl Card {
           feed,
           &self.props,
           &contents,
-          thumbnail_on,
+          // A thumbnail would show it over its stack.
+          thumbnail_on.filter(|_| !window.is_hidden_tab),
         )?
       };
+      visual.set_tab(window.is_hidden_tab)?;
       // Hidden until a search finds it; an open search is applied again
       // after each frame.
       if is_found_only {
@@ -443,11 +472,123 @@ impl Card {
       )?;
       visual.set_borders(window.border, window.selected_border)?;
       visual.set_corner_radius(window.corner_radius)?;
-      visual.set_look(look, self.fit.scale, &window.title, fonts)?;
       visual.attach()?;
       self.windows.push(visual);
     }
+
+    self.spread_windows()?;
+    // Last, as badges fit their windows where they are spread to.
+    let titles = workspace
+      .windows
+      .iter()
+      .map(|window| (window.hwnd, window))
+      .collect::<HashMap<_, _>>();
+    for visual in &mut self.windows {
+      let Some(window) = titles.get(&visual.hwnd()) else {
+        continue;
+      };
+      let look = minimized_look
+        .as_ref()
+        .filter(|_| window.is_minimized)
+        .unwrap_or(look);
+      visual.set_look(look, self.fit.scale, &window.title, fonts)?;
+      visual.set_exposed(self.is_exposed && self.expose.is_some())?;
+    }
     Ok(())
+  }
+
+  /// Whether a search spreads what it finds here anew: only while it
+  /// finds something on a card that is spread.
+  fn is_gathering(&self) -> bool {
+    self.is_exposed
+      && self.expose.is_some_and(|expose| expose.gathers)
+      && self.hits.as_ref().is_some_and(|hits| {
+        self.windows.iter().any(|w| hits.contains(&w.hwnd()))
+      })
+  }
+
+  /// Works out where its windows go spread, whether they are now or not:
+  /// all but those only a search shows, or those a search gathers.
+  #[allow(clippy::cast_precision_loss)]
+  fn spread_windows(&mut self) -> crate::Result<()> {
+    let Some(expose) = self.expose else {
+      return Ok(());
+    };
+    let is_gathering = self.is_gathering();
+    let (found_only, hits) = (&self.found_only, &self.hits);
+    let mut windows = self
+      .windows
+      .iter_mut()
+      .filter(|window| {
+        let hwnd = window.hwnd();
+        if is_gathering {
+          hits.as_ref().is_some_and(|hits| hits.contains(&hwnd))
+        } else {
+          !found_only.contains(&hwnd)
+        }
+      })
+      .collect::<Vec<_>>();
+    let on_screen = windows
+      .iter()
+      .map(|window| {
+        let rect = window.rect();
+        (
+          rect.x() as f32,
+          rect.y() as f32,
+          rect.width() as f32,
+          rect.height() as f32,
+        )
+      })
+      .collect::<Vec<_>>();
+    let areas = expose::arrange(&on_screen, self.size, &expose);
+    for (window, area) in windows.iter_mut().zip(areas) {
+      window.spread_to(self.fit.content_area(area))?;
+    }
+    Ok(())
+  }
+
+  /// Spreads its windows, if its look has them spread, or puts them back
+  /// where they sit on the desktop.
+  pub fn set_exposed(&mut self, is_exposed: bool) -> crate::Result<()> {
+    if is_exposed == self.is_exposed {
+      return Ok(());
+    }
+    self.is_exposed = is_exposed;
+    self.spread_windows()?;
+    let is_spread = is_exposed && self.expose.is_some();
+    for window in &mut self.windows {
+      window.set_exposed(is_spread)?;
+    }
+    self.show_misses()
+  }
+
+  /// The window the arrow key `direction` goes to from window `from`, or
+  /// coming onto the card; `None` past its last, or if the keys go
+  /// through cards alone.
+  pub fn window_beside(
+    &self,
+    from: Option<isize>,
+    direction: Direction,
+  ) -> Option<isize> {
+    let expose = self.expose?;
+    if expose.arrow_keys != OverviewExposeKeys::Windows {
+      return None;
+    }
+    let is_gathering = self.is_gathering();
+    let windows = self
+      .windows
+      .iter()
+      .filter(|window| match &self.hits {
+        Some(hits) if is_gathering => hits.contains(&window.hwnd()),
+        _ => !self.found_only.contains(&window.hwnd()),
+      })
+      .filter_map(|window| Some((window.hwnd(), window.spread()?)))
+      .collect::<Vec<_>>();
+    let at = from
+      .and_then(|from| windows.iter().position(|(hwnd, _)| *hwnd == from));
+    let areas = windows.iter().map(|(_, area)| *area).collect::<Vec<_>>();
+    let index = expose::beside(&areas, at, direction)?;
+    Some(windows[index].0)
   }
 
   /// Dims it by `shade`, from 0 to 1, as while another card is selected,
@@ -474,20 +615,20 @@ impl Card {
     &mut self,
     matches: Option<&HashSet<isize>>,
     search: &OverviewSearch,
+    fonts: &mut Fonts,
   ) -> crate::Result<bool> {
-    let look = search.miss_look();
-    let mut is_empty = matches.is_some();
-    for window in &mut self.windows {
-      let is_hit = matches.is_some_and(|m| m.contains(&window.hwnd()));
-      let is_miss = matches.is_some() && !is_hit;
-      is_empty &= is_miss;
-      if self.found_only.contains(&window.hwnd()) {
-        // Gone at once without a search, faded out as one misses it.
-        window.set_miss(!is_hit, (1.0, 0.0))?;
-      } else {
-        window.set_miss(is_miss, look)?;
+    self.miss_look = search.miss_look();
+    if self.hits.as_ref() != matches {
+      self.hits = matches.cloned();
+      self.spread_windows()?;
+      for window in &mut self.windows {
+        window.show_badge(fonts)?;
       }
     }
+    self.show_misses()?;
+    let is_empty = matches.is_some_and(|matches| {
+      !self.windows.iter().any(|w| matches.contains(&w.hwnd()))
+    });
     self.props.set_empty(if is_empty {
       search.clamped_empty_card_dim()
     } else {
@@ -496,18 +637,40 @@ impl Card {
     Ok(is_empty)
   }
 
+  /// Fades its windows a search misses, or brings them back.
+  fn show_misses(&mut self) -> crate::Result<()> {
+    // The hits take the misses' places.
+    let look = if self.is_gathering() {
+      (1.0, 0.0)
+    } else {
+      self.miss_look
+    };
+    for window in &mut self.windows {
+      let is_hit = self
+        .hits
+        .as_ref()
+        .is_some_and(|hits| hits.contains(&window.hwnd()));
+      if self.found_only.contains(&window.hwnd()) {
+        // Gone without a search, faded out as one misses it.
+        window.set_miss(!is_hit, (1.0, 0.0))?;
+      } else {
+        window.set_miss(self.hits.is_some() && !is_hit, look)?;
+      }
+    }
+    Ok(())
+  }
+
   /// Window `hwnd`'s rect on the card, in its own pixels (x, y, width,
   /// height), and its capture.
-  #[allow(clippy::cast_precision_loss)]
   pub fn window_on_card(&self, hwnd: isize) -> Option<(Area, Rc<Feed>)> {
     let window = self.windows.iter().find(|w| w.hwnd() == hwnd)?;
-    let (rect, fit) = (window.rect(), &self.fit);
+    let ((x, y, width, height), fit) = (window.shown_area(), &self.fit);
     Some((
       (
-        fit.offset.0 + rect.x() as f32 * fit.scale,
-        fit.offset.1 + rect.y() as f32 * fit.scale,
-        rect.width() as f32 * fit.scale,
-        rect.height() as f32 * fit.scale,
+        fit.offset.0 + x * fit.scale,
+        fit.offset.1 + y * fit.scale,
+        width * fit.scale,
+        height * fit.scale,
       ),
       window.feed().clone(),
     ))
@@ -536,33 +699,47 @@ impl Card {
   }
 
   /// Where `point`, in the card's own pixels, is on its workspace, in the
-  /// screen coordinates its windows sit at.
-  #[allow(clippy::cast_possible_truncation)]
+  /// screen coordinates its windows sit at. On a spread window, that is
+  /// the same point of it where it sits on the desktop.
+  #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
   pub fn workspace_point(&self, point: (f32, f32)) -> crate::Point {
     let fit = &self.fit;
-    let scale = fit.scale.max(0.01);
+    let (mut x, mut y) = fit.content_point(point);
+    if let Some(window) = self.window_under(point) {
+      let ((left, top, width, height), rect) =
+        (window.shown_area(), window.rect());
+      let part = |at: f32, from: f32, length: f32| {
+        ((at - from) / length.max(1.0)).clamp(0.0, 1.0)
+      };
+      x = rect.x() as f32 + part(x, left, width) * rect.width() as f32;
+      y = rect.y() as f32 + part(y, top, height) * rect.height() as f32;
+    }
     crate::Point {
-      x: fit.origin.0 + ((point.0 - fit.offset.0) / scale).round() as i32,
-      y: fit.origin.1 + ((point.1 - fit.offset.1) / scale).round() as i32,
+      x: fit.origin.0 + x.round() as i32,
+      y: fit.origin.1 + y.round() as i32,
     }
   }
 
   /// The top-most window at `point`, in the card's own pixels.
-  #[allow(clippy::cast_possible_truncation)]
   pub fn window_at(&self, point: (f32, f32)) -> Option<isize> {
-    let fit = &self.fit;
-    if fit.scale <= 0.0 {
+    self.window_under(point).map(WindowVisual::hwnd)
+  }
+
+  fn window_under(&self, point: (f32, f32)) -> Option<&WindowVisual> {
+    if self.fit.scale <= 0.0 {
       return None;
     }
-    let x = ((point.0 - fit.offset.0) / fit.scale).round() as i32;
-    let y = ((point.1 - fit.offset.1) / fit.scale).round() as i32;
+    let (x, y) = self.fit.content_point(point);
     self
       .windows
       .iter()
       .rev()
       .filter(|window| !window.is_gone())
-      .find(|window| window.rect().contains_point(&crate::Point { x, y }))
-      .map(WindowVisual::hwnd)
+      .find(|window| {
+        let (left, top, width, height) = window.shown_area();
+        (left..left + width).contains(&x)
+          && (top..top + height).contains(&y)
+      })
   }
 
   /// Leans it toward the cursor, `about_x` and `about_y` degrees.
@@ -615,6 +792,7 @@ impl Card {
         is_flat.then_some(&to_screen as &dyn Fn(f32, f32) -> (f32, f32)),
         &card,
         pose.opacity,
+        pose.real,
       );
     }
     is_left
@@ -719,6 +897,22 @@ impl ContentFit {
     )
   }
 
+  /// `point`, in the card's own pixels, in the content's.
+  fn content_point(&self, point: (f32, f32)) -> (f32, f32) {
+    let scale = self.scale.max(0.01);
+    (
+      (point.0 - self.offset.0) / scale,
+      (point.1 - self.offset.1) / scale,
+    )
+  }
+
+  /// `area`, in the card's own pixels, in the content's.
+  fn content_area(&self, (x, y, width, height): Area) -> Area {
+    let (x, y) = self.content_point((x, y));
+    let scale = self.scale.max(0.01);
+    (x, y, width / scale, height / scale)
+  }
+
   /// `rect`, in screen coordinates, in the content's own pixels.
   fn local(&self, rect: &Rect) -> Rect {
     Rect::from_xy(
@@ -758,5 +952,10 @@ mod tests {
     // At full size, the strip's part left of the monitor is off the card.
     assert_eq!(fit.at(1.0), (1.0, (-1000.0, 0.0)));
     assert_eq!(fit.at(0.0), (0.5, (0.0, 250.0)));
+    // The whole card holds the strip, and room above and below it.
+    assert_eq!(
+      fit.content_area((0.0, 0.0, 2000.0, 1000.0)),
+      (0.0, -500.0, 4000.0, 2000.0)
+    );
   }
 }

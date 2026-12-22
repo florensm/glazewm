@@ -87,6 +87,8 @@ pub use overview::{
     OverviewBadgePosition, OverviewCardStates, OverviewCardWindows,
     OverviewCards, OverviewCardsClose, OverviewCardsMoves,
     OverviewCardsOpen, OverviewEasing, OverviewEasingPreset,
+    OverviewExpose, OverviewExposeCards, OverviewExposeKeys,
+    OverviewExposeMotion, OverviewExposeSearch, OverviewExposeStyle,
     OverviewLabelPosition, OverviewLayout, OverviewLayoutRule,
     OverviewMinimizedWindows, OverviewPose, OverviewSearch,
     OverviewSearchField, OverviewSearchMisses, OverviewSearchPosition,
