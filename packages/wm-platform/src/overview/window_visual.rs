@@ -60,9 +60,16 @@ const SPREAD_STEP: f32 = 0.25;
 /// not at all on the desktop.
 const SPREAD: &str = "(s.Spread * (1 - p.Real))";
 
+/// How far a window a search misses is let go: whole on its card, and not
+/// at all on the desktop, so it comes back as its card zooms there. One
+/// not on the desktop (`Off`) stays gone.
+const MISSED: &str = "(s.Miss * (1 - p.Real * (1 - s.Off)))";
+
 /// How opaque a window is: `Alpha`, faint while dragged, fading as a
 /// miss, and for a stack's hidden tab, only as far as it is spread.
-const SHOWN: &str = "(s.Alpha * s.Lift * (1 - s.Miss * s.MissFade) \
+const SHOWN: &str = "(s.Alpha * s.Lift \
+  * (1 - s.Miss * (1 - p.Real * (1 - s.Off)) * s.MissFade) \
+  * (1 - s.Off * p.Real) \
   * (1 - s.Tab * (1 - s.Spread * (1 - p.Real))))";
 
 /// A window's scale along `axis`, `X` or `Y`: `Shrink` on its card, or its
@@ -160,13 +167,19 @@ fn card_only_opacity() -> String {
   format!("{SHOWN} * (1 - p.Real)")
 }
 
+/// The grey over a miss.
+fn veil_opacity() -> String {
+  format!("{MISSED} * s.MissVeil")
+}
+
 fn ring_opacity() -> String {
   format!("s.Hit * {}", card_only_opacity())
 }
 
 /// A window's scalar properties and where they start. Those of its
 /// springs are added by them.
-const SCALARS: [(&str, f32); 15] = [
+const SCALARS: [(&str, f32); 16] = [
+  ("Off", 0.0),
   ("HitWidth", 0.0),
   ("BadgeSide", 0.0),
   ("Alpha", 1.0),
@@ -599,6 +612,14 @@ impl WindowVisual {
   fn grow(&self) -> crate::Result<()> {
     let lift = self.look.expose.as_ref().map_or(0.0, |look| look.lift);
     self.grow.aim(if self.is_selected { lift } else { 0.0 })
+  }
+
+  /// Takes it as a window the desktop doesn't show, e.g. a minimized one,
+  /// which is gone once its card is the desktop.
+  pub fn set_off_desktop(&self, is_off: bool) -> crate::Result<()> {
+    let off = if is_off { 1.0 } else { 0.0 };
+    self.props.InsertScalar(h!("Off"), off)?;
+    Ok(())
   }
 
   /// Takes it as a stack's hidden tab, which shows only while spread, or
@@ -1122,10 +1143,13 @@ fn copy(
   veil.SetRelativeSizeAdjustment(Vector2 { X: 1.0, Y: 1.0 })?;
   veil
     .SetBrush(&compositor.CreateColorBrushWithColor(to_ui_color(VEIL))?)?;
-  let wash = compositor
-    .CreateExpressionAnimationWithExpression(h!("s.Miss * s.MissVeil"))?;
-  wash.SetReferenceParameter(h!("s"), props)?;
-  veil.StartAnimation(h!("Opacity"), &wash)?;
+  card.bind_window(
+    compositor,
+    &veil.cast()?,
+    "Opacity",
+    &veil_opacity(),
+    props,
+  )?;
   sprite.Children()?.InsertAtTop(&veil)?;
 
   let geometry = compositor.CreateRoundedRectangleGeometry()?;
@@ -1328,7 +1352,8 @@ mod tests {
   use super::{
     badge_offset_expression, card_only_opacity, corner_expression,
     offset_expression, ring_line, ring_opacity, ring_width,
-    scale_expression, BorderPlace, Shape, WindowLook, SCALARS, VECTORS,
+    scale_expression, veil_opacity, BorderPlace, Shape, WindowLook,
+    SCALARS, VECTORS,
   };
   use crate::{Color, OverviewBorder, Rect};
 
@@ -1467,6 +1492,7 @@ mod tests {
       card_only_opacity(),
       ring_width(),
       ring_opacity(),
+      veil_opacity(),
     ]
     .into_iter()
     .chain(ring_line().map(|(_, expression)| expression))

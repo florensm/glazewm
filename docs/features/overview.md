@@ -133,6 +133,7 @@ restores it as it is focused. A box at the top of the screen with the selection 
 and the hit count. `Backspace` takes a character back, `Ctrl` + `Backspace` a word; the first
 `Escape` clears the search. Hits have a ring (`search.hit_outline`) just inside their edge, its
 thickness an expression of the card's and window's scales, so it is as thick on every card.
+A miss fades by its card's `Real` too, so the others are back as a pick's zoom ends.
 Finding nothing, the box shakes and says so, and no card gathers, as all would go. A stack's hidden tabs are searched
 only where an exposé shows them.
 
