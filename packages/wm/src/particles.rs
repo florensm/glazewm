@@ -353,7 +353,7 @@ impl Thrower<'_> {
   ) -> Option<ParticleBurst> {
     let properties = monitor.native_properties();
     let source = if windows.is_empty() {
-      let (x, y) = center(&properties.working_area);
+      let (x, y) = center(&monitor.working_area());
       ParticleSource::Point(x, y)
     } else {
       ParticleSource::Rects(

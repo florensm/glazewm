@@ -7,12 +7,8 @@
 //! a value the config wouldn't load.
 
 use serde_json::Value;
-use wm_common::OverviewConfig;
-use wm_platform::{
-  Color, OverviewExposeArrange, OverviewExposeSearch,
-  OverviewExposeSearchScope, OverviewLayout, OverviewWallpaperStyle,
-  OverviewWindowHighlightStyle, OverviewWindows, OverviewWorkspaces,
-};
+use wm_common::{HotCorner, OverviewConfig};
+use wm_platform::{Color, OverviewSearchMisses, OverviewTransition};
 
 /// Reads a setting's value out of what has it.
 pub(super) type Get<T> = fn(&T) -> Value;
@@ -23,10 +19,7 @@ pub(super) type Set<T> = fn(&mut T, Value) -> anyhow::Result<()>;
 /// Why a setting does nothing with what has it as it is, if it doesn't.
 pub(super) type Inert<T> = fn(&T) -> Option<&'static str>;
 
-/// What an unset number shows as, and what it takes then.
-pub(super) type Unset<T> = (&'static str, fn(&T) -> f64);
-
-/// A setting the panel lists, of `T`: a layout's or the overview's.
+/// A setting the panel lists, of `T`.
 pub(super) struct Setting<T: 'static> {
   /// Its keys within `T`, joined with dots, e.g. `look.corner_radius`.
   pub key: &'static str,
@@ -36,64 +29,56 @@ pub(super) struct Setting<T: 'static> {
   /// Settings listed under the same title.
   pub group: Group,
 
-  pub kind: Kind<T>,
+  pub kind: Kind,
   pub get: Get<T>,
   pub set: Set<T>,
 
-  /// Why it does nothing with `T` as it is, if it doesn't, e.g. `zoom`
-  /// without the workspaces in a list. The panel dims it and says why.
+  /// Why it does nothing with `T` as it is, if it doesn't, e.g. columns
+  /// without rows. The panel dims it and says why.
   pub inert: Inert<T>,
 }
 
 /// What a setting is about, which the panel lists it under.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Group {
-  Layout,
+  Cards,
+  Motion,
   Overview,
+  Search,
   Look,
-  Wallpaper,
-  Animation,
-  Effects,
 }
 
 impl Group {
-  pub const GENERAL: [Self; 5] = [
+  pub const ALL: [Self; 5] = [
+    Self::Cards,
+    Self::Motion,
     Self::Overview,
+    Self::Search,
     Self::Look,
-    Self::Wallpaper,
-    Self::Animation,
-    Self::Effects,
   ];
 
   pub fn title(self) -> &'static str {
     match self {
-      Self::Layout => "Layout",
+      Self::Cards => "Cards",
+      Self::Motion => "Motion",
       Self::Overview => "Overview",
+      Self::Search => "Search",
       Self::Look => "Look",
-      Self::Wallpaper => "Wallpaper",
-      Self::Animation => "Animation",
-      Self::Effects => "Effects",
     }
   }
 }
 
 /// How a setting's value steps.
-pub(super) enum Kind<T: 'static> {
-  /// On or off.
-  Toggle,
-
+pub(super) enum Kind {
   /// A number from `min` to `max` on a grid of `step`, shown in `unit`.
-  /// With `unset`, `null` is a value too, below `min`, shown as that;
-  /// stepping up from it starts at `fallback`.
   Number {
     min: f64,
     max: f64,
     step: f64,
     unit: Unit,
-    unset: Option<Unset<T>>,
   },
 
-  /// One of `options`, written as JSON, e.g. `"zoom"` or `null`; `null`
+  /// One of `options`, written as JSON, e.g. `"grid"` or `null`; `null`
   /// shows as `unset`. Values written otherwise in the config still show,
   /// as they are.
   Choice {
@@ -108,16 +93,12 @@ pub(super) enum Kind<T: 'static> {
     unset: &'static str,
     live: Option<Live>,
   },
-
-  /// One of the overview's layouts, by name.
-  LayoutName,
 }
 
 /// A color the open overview resolved from its setting.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Live {
   Accent,
-  Frame,
 }
 
 /// What a number counts.
@@ -125,6 +106,7 @@ pub(super) enum Live {
 pub(super) enum Unit {
   Pixels,
   Milliseconds,
+  Degrees,
   None,
 }
 
@@ -133,6 +115,7 @@ impl Unit {
     match self {
       Self::Pixels => " px",
       Self::Milliseconds => " ms",
+      Self::Degrees => "\u{b0}",
       Self::None => "",
     }
   }
@@ -164,11 +147,25 @@ macro_rules! color_field {
   };
 }
 
+/// Reads and writes `$field`, an optional `Color`, as the hex the config
+/// writes, or `null`.
+macro_rules! optional_color_field {
+  ($($field:ident).+) => {
+    (
+      |of| of.$($field).+.map_or(Value::Null, |color| Value::String(hex(color))),
+      |of, value| {
+        of.$($field).+ = serde_json::from_value::<Option<Color>>(value)?;
+        Ok(())
+      },
+    )
+  };
+}
+
 /// A setting of `T`, read and written by `access`.
 const fn setting<T>(
   key: &'static str,
   group: Group,
-  kind: Kind<T>,
+  kind: Kind,
   access: (Get<T>, Set<T>),
   inert: Inert<T>,
   help: &'static str,
@@ -184,17 +181,16 @@ const fn setting<T>(
   }
 }
 
-const fn number<T>(min: f64, max: f64, step: f64, unit: Unit) -> Kind<T> {
+const fn number(min: f64, max: f64, step: f64, unit: Unit) -> Kind {
   Kind::Number {
     min,
     max,
     step,
     unit,
-    unset: None,
   }
 }
 
-const fn choice<T>(options: &'static [&'static str]) -> Kind<T> {
+const fn choice(options: &'static [&'static str]) -> Kind {
   Kind::Choice { options, unset: "" }
 }
 
@@ -210,341 +206,270 @@ pub(super) fn hex(color: Color) -> String {
   )
 }
 
-fn needs_edge(layout: &OverviewLayout) -> Option<&'static str> {
-  (layout.workspaces.is_list()
-    || layout.workspaces == OverviewWorkspaces::Hidden)
-    .then_some("Only with the workspaces along an edge.")
-}
-
-fn needs_list(layout: &OverviewLayout) -> Option<&'static str> {
-  (!layout.workspaces.is_list()).then_some(
-    "Only with the workspaces in a vertical or horizontal list.",
-  )
-}
-
-/// Inert while the selected workspace's windows stay on its card: in a
-/// list, unless they spread.
-fn needs_scene(layout: &OverviewLayout) -> Option<&'static str> {
-  (layout.workspaces.is_list()
-    && layout.windows == OverviewWindows::Normal)
-    .then_some("In a list, only with windows: spread.")
-}
-
-/// Inert unless windows spread: by the layout, or by a search that
-/// spreads its matches or gathers every workspace's.
-fn needs_spreading(layout: &OverviewLayout) -> Option<&'static str> {
-  needs_scene(layout).or_else(|| {
-    let spreads = layout.windows == OverviewWindows::Spread
-      || layout.search_style == OverviewExposeSearch::Spread
-      || layout.search_scope == OverviewExposeSearchScope::All;
-    (!spreads).then_some(
-      "Only while windows spread: windows: spread, or a search_style: \
-       spread search.",
-    )
-  })
-}
-
-/// Inert unless the selected workspace shows large, as laid out.
-fn needs_normal_scene(layout: &OverviewLayout) -> Option<&'static str> {
-  if layout.workspaces.is_list() {
-    Some("Not in a list, which shows each strip whole.")
-  } else {
-    (layout.windows == OverviewWindows::Spread)
-      .then_some("Only with windows: normal.")
-  }
-}
-
-/// Easings offered for the open, close and search.
-const EASINGS: &[&str] = &[
-  "\"spring(1, 1400)\"",
-  "\"spring(1, 1200)\"",
-  "\"spring(1, 800)\"",
-  "\"spring(0.85, 900)\"",
-  "\"spring(0.7, 700)\"",
-  "\"snappy\"",
-  "\"ease_out_cubic\"",
-  "\"ease_in_out_cubic\"",
-  "\"ease_out\"",
-  "\"linear\"",
-];
-
-/// The same, with `null` first: unset, taking another's.
-const EASINGS_OR_UNSET: &[&str] = &[
-  "null",
-  "\"spring(1, 1400)\"",
-  "\"spring(1, 1200)\"",
-  "\"spring(1, 800)\"",
-  "\"spring(0.85, 900)\"",
-  "\"spring(0.7, 700)\"",
-  "\"snappy\"",
-  "\"ease_out_cubic\"",
-  "\"ease_in_out_cubic\"",
-  "\"ease_out\"",
-  "\"linear\"",
-];
-
-const PARTICLES: &[&str] = &[
-  "\"none\"",
-  "\"sparks\"",
-  "\"dust\"",
-  "\"embers\"",
-  "\"confetti\"",
-  "\"glints\"",
-  "\"bubbles\"",
-];
-
-/// Settings of a layout, as `overview.layouts.<name>` has them.
-pub(super) static LAYOUT: &[Setting<OverviewLayout>] = &[
-  setting(
-    "workspaces",
-    Group::Layout,
-    choice(&[
-      "\"top\"",
-      "\"bottom\"",
-      "\"left\"",
-      "\"right\"",
-      "\"hidden\"",
-      "\"vertical\"",
-      "\"horizontal\"",
-    ]),
-    field!(workspaces),
-    never,
-    "Where the workspaces go: previews along an edge, hidden, or a \
-     vertical or horizontal list of them all at one size.",
-  ),
-  setting(
-    "windows",
-    Group::Layout,
-    choice(&["\"spread\"", "\"normal\""]),
-    field!(windows),
-    never,
-    "spread: side by side at one scale, every tab and minimized window \
-     included; in a list, lifted off the selected card. normal: as laid \
-     out on screen.",
-  ),
+/// The overview's settings, as `overview` has them.
+pub(super) static SETTINGS: &[Setting<OverviewConfig>] = &[
   setting(
     "margin",
-    Group::Layout,
-    number(8.0, 120.0, 4.0, Unit::Pixels),
+    Group::Cards,
+    number(0.0, 300.0, 8.0, Unit::Pixels),
     field!(margin),
     never,
     "Space kept free along the screen's edges.",
   ),
   setting(
-    "open_style",
-    Group::Layout,
+    "dim",
+    Group::Cards,
+    number(0.0, 1.0, 0.05, Unit::None),
+    field!(dim),
+    never,
+    "How dark the wallpaper behind the cards turns.",
+  ),
+  setting(
+    "selection_dim",
+    Group::Cards,
+    number(0.0, 0.8, 0.02, Unit::None),
+    field!(selection_dim),
+    never,
+    "How dark the other cards turn while one is selected; 0 for not at \
+     all.",
+  ),
+  setting(
+    "transition",
+    Group::Motion,
+    choice(&["\"zoom\"", "\"fade\"", "\"rise\"", "\"none\""]),
+    field!(transition),
+    never,
+    "How the overview comes in and goes: the desktop zooming into its \
+     card, the cards fading in or rising from below, or at once.",
+  ),
+  setting(
+    "open.stagger_ms",
+    Group::Motion,
+    number(0.0, 200.0, 5.0, Unit::Milliseconds),
+    field!(open.stagger_ms),
+    no_transition,
+    "Between one card's start and the next's as the overview opens.",
+  ),
+  setting(
+    "open.order",
+    Group::Motion,
+    choice(STAGGER_ORDERS),
+    field!(open.order),
+    unstaggered_open,
+    "The order cards come in, one after another.",
+  ),
+  setting(
+    "close.stagger_ms",
+    Group::Motion,
+    number(0.0, 200.0, 5.0, Unit::Milliseconds),
+    field!(close.stagger_ms),
+    no_transition,
+    "Between one card's start and the next's as the overview closes.",
+  ),
+  setting(
+    "close.order",
+    Group::Motion,
+    choice(STAGGER_ORDERS),
+    field!(close.order),
+    unstaggered_close,
+    "The order cards go, one after another.",
+  ),
+  setting(
+    "easing",
+    Group::Motion,
+    choice(EASINGS),
+    field!(easing),
+    never,
+    "The curve motions ease along: a soft start and long settle, most of \
+     the way at once, slow at both ends, even, a spring that settles \
+     without overshooting, or one that bounces. The config also takes a \
+     curve's [x1, y1, x2, y2] or any spring(damping_ratio, stiffness, \
+     epsilon).",
+  ),
+  setting(
+    "duration_ms",
+    Group::Motion,
+    number(0.0, 1500.0, 20.0, Unit::Milliseconds),
+    field!(duration_ms),
+    never,
+    "Length of the overview's motions, unless open, close or moves take \
+     their own; 0 for none. A spring takes as long as it settles in.",
+  ),
+  setting(
+    "open.duration_ms",
+    Group::Motion,
+    STAGE_DURATIONS,
+    field!(open.duration_ms),
+    never,
+    "Length of the opening, in milliseconds; unset for duration_ms.",
+  ),
+  setting(
+    "open.easing",
+    Group::Motion,
+    STAGE_EASINGS,
+    field!(open.easing),
+    never,
+    "The curve the opening eases along; unset for easing.",
+  ),
+  setting(
+    "close.duration_ms",
+    Group::Motion,
+    STAGE_DURATIONS,
+    field!(close.duration_ms),
+    never,
+    "Length of the closing, in milliseconds; unset for duration_ms.",
+  ),
+  setting(
+    "close.easing",
+    Group::Motion,
+    STAGE_EASINGS,
+    field!(close.easing),
+    never,
+    "The curve the closing eases along; unset for easing.",
+  ),
+  setting(
+    "moves.duration_ms",
+    Group::Motion,
+    STAGE_DURATIONS,
+    field!(moves.duration_ms),
+    never,
+    "Length of moves within the open overview, as cards are selected, \
+     hovered or searched; unset for duration_ms.",
+  ),
+  setting(
+    "moves.easing",
+    Group::Motion,
+    STAGE_EASINGS,
+    field!(moves.easing),
+    never,
+    "The curve moves within the open overview ease along; unset for \
+     easing.",
+  ),
+  setting(
+    "show_labels",
+    Group::Cards,
+    choice(&["true", "false"]),
+    field!(show_labels),
+    never,
+    "Whether each card has its workspace's name under it.",
+  ),
+  setting(
+    "label_size",
+    Group::Cards,
+    number(8.0, 40.0, 1.0, Unit::Pixels),
+    field!(label_size),
+    |overview| (!overview.show_labels).then_some("Only with show_labels."),
+    "Height of a workspace's name under its card.",
+  ),
+  setting(
+    "label_position",
+    Group::Cards,
     choice(&[
-      "\"inherit\"",
-      "\"zoom\"",
-      "\"fade\"",
-      "\"none\"",
-      "\"cascade\"",
+      "\"below\"",
+      "\"above\"",
+      "\"inside_top\"",
+      "\"inside_bottom\"",
     ]),
-    field!(open_style),
+    field!(label_position),
+    |overview| (!overview.show_labels).then_some("Only with show_labels."),
+    "Where a workspace's name goes: under or over its card, or on it, \
+     along its top or bottom.",
+  ),
+  setting(
+    "windows.previews",
+    Group::Cards,
+    choice(&["true", "false"]),
+    field!(windows.previews),
     never,
-    "This layout's own open and close; inherit takes animation.style. \
-     cascade brings the workspaces in one after another. Close and \
-     reopen to see it.",
+    "Whether windows on a card show what they show, or plain tiles; tiles \
+     suit icons and titles.",
   ),
   setting(
-    "workspace_size",
-    Group::Layout,
-    choice(&["\"small\"", "\"large\""]),
-    field!(workspace_size),
-    needs_edge,
-    "Size of the previews along the edge: a slim strip, or large.",
+    "windows.minimized",
+    Group::Cards,
+    choice(&["\"search\"", "\"always\"", "\"hidden\""]),
+    field!(windows.minimized),
+    never,
+    "When minimized windows show on their cards, as tiles with their icon \
+     and title: while a search finds them, always, or never.",
   ),
   setting(
-    "scrolling_strip",
-    Group::Layout,
-    choice(&["\"visible\"", "\"whole\""]),
-    field!(scrolling_strip),
-    needs_normal_scene,
-    "How much of a scrolling workspace shows large: the columns on \
-     screen, or the whole strip scaled to fit.",
+    "windows.gap",
+    Group::Cards,
+    number(0.0, 24.0, 2.0, Unit::Pixels),
+    field!(windows.gap),
+    never,
+    "Space each window on a card gives up all round, so windows that touch \
+     on the desktop stand apart.",
   ),
   setting(
-    "zoom",
-    Group::Layout,
-    number(0.2, 0.9, 0.05, Unit::None),
-    field!(zoom),
-    needs_list,
-    "How large the selected workspace shows, as a part of the screen's \
-     width.",
-  ),
-  setting(
-    "workspace_gap",
-    Group::Layout,
-    number(0.0, 200.0, 4.0, Unit::Pixels),
-    field!(workspace_gap),
-    needs_list,
-    "Space between the workspaces in the list.",
-  ),
-  setting(
-    "workspace_names",
-    Group::Layout,
-    choice(&["\"beside\"", "\"above\"", "\"below\"", "\"hidden\""]),
-    field!(workspace_names),
-    needs_list,
-    "Where each workspace's name goes.",
-  ),
-  setting(
-    "unselected_opacity",
-    Group::Layout,
-    number(0.2, 1.0, 0.05, Unit::None),
-    field!(unselected_opacity),
-    needs_list,
-    "Opacity of the workspaces but the selected one.",
-  ),
-  setting(
-    "unselected_scale",
-    Group::Layout,
-    number(0.7, 1.0, 0.02, Unit::None),
-    field!(unselected_scale),
-    needs_list,
-    "Size of the workspaces but the selected one, against it.",
-  ),
-  setting(
-    "arrange",
-    Group::Layout,
-    choice(&["\"cluster\"", "\"grid\"", "\"rows\""]),
-    field!(arrange),
-    needs_spreading,
-    "cluster: one group, each window about where it sits. grid: even \
-     cells in reading order. rows: as GNOME's overview has them.",
-  ),
-  setting(
-    "window_gap",
-    Group::Layout,
-    number(0.0, 96.0, 4.0, Unit::Pixels),
-    field!(window_gap),
-    needs_spreading,
-    "Least space between the windows.",
-  ),
-  setting(
-    "max_size",
-    Group::Layout,
-    number(0.6, 1.0, 0.02, Unit::None),
-    field!(max_size),
-    needs_spreading,
-    "Most of the room's width and height the windows take together.",
-  ),
-  setting(
-    "grow_small_windows",
-    Group::Layout,
-    number(0.0, 0.6, 0.05, Unit::None),
-    field!(grow_small_windows),
-    |layout| {
-      needs_spreading(layout).or_else(|| {
-        (layout.arrange != OverviewExposeArrange::Cluster)
-          .then_some("Only with arrange: cluster.")
-      })
+    "windows.corner_radius",
+    Group::Cards,
+    Kind::Choice {
+      options: &["null", "0", "4", "8", "12", "16", "24"],
+      unset: "as Windows",
     },
-    "How much the cluster grows small windows against large ones.",
-  ),
-  setting(
-    "rows_below",
-    Group::Layout,
-    number(0.0, 0.7, 0.05, Unit::None),
-    field!(rows_below),
-    |layout| {
-      needs_spreading(layout).or_else(|| {
-        (layout.arrange == OverviewExposeArrange::Rows)
-          .then_some("Not with arrange: rows, which always has rows.")
-      })
-    },
-    "Window scale under which a crowded workspace switches to rows; 0 \
-     never does.",
-  ),
-  setting(
-    "window_titles",
-    Group::Layout,
-    choice(&["\"hover\"", "\"always\""]),
-    field!(window_titles),
-    needs_scene,
-    "Title of the picked window only, or of every window.",
-  ),
-  setting(
-    "app_icons",
-    Group::Layout,
-    Kind::Toggle,
-    field!(app_icons),
-    needs_scene,
-    "Each window's app icon, large in its middle.",
-  ),
-  setting(
-    "minimized_windows",
-    Group::Layout,
-    choice(&["\"inline\"", "\"shelf\""]),
-    field!(minimized_windows),
-    needs_scene,
-    "Minimized windows with spread windows (laid-out ones leave them \
-     out), or on a shelf of small previews along the bottom.",
-  ),
-  setting(
-    "search_style",
-    Group::Layout,
-    choice(&["\"spread\"", "\"dim\"", "\"shelf\""]),
-    field!(search_style),
-    needs_scene,
-    "How a search shows: the matches spread out alone, the rest dimmed, \
-     or the rest on a shelf. Type a search before opening this panel.",
-  ),
-  setting(
-    "search_scope",
-    Group::Layout,
-    choice(&["\"workspace\"", "\"all\""]),
-    field!(search_scope),
-    needs_scene,
-    "Search the selected workspace's windows, or gather every \
-     workspace's matches on the monitor, spread, in its room.",
-  ),
-  setting(
-    "letter_hints",
-    Group::Layout,
-    choice(&["\"off\"", "\"alt\""]),
-    field!(letter_hints),
-    needs_scene,
-    "alt shows a letter on each window while Alt is held; Alt and the \
-     letter picks it.",
-  ),
-  setting(
-    "enlarge_key",
-    Group::Layout,
-    choice(&["\"none\"", "\"ctrl\""]),
-    field!(enlarge_key),
-    needs_scene,
-    "ctrl enlarges the picked window while Ctrl is held.",
-  ),
-  setting(
-    "pick_on_release",
-    Group::Layout,
-    Kind::Toggle,
-    field!(pick_on_release),
+    field!(windows.corner_radius),
     never,
-    "Letting go of the modifier of the keybinding that opened the \
-     overview picks the selected window, as Alt+Tab does.",
+    "Radius of the windows' corners on a card; unset as Windows rounds \
+     them.",
   ),
-];
-
-/// Settings of the whole overview, as `overview` has them.
-pub(super) static GENERAL: &[Setting<OverviewConfig>] = &[
   setting(
-    "layout",
+    "windows.icons",
+    Group::Cards,
+    choice(&["false", "true"]),
+    field!(windows.icons),
+    never,
+    "Whether each window on a card shows its app's icon.",
+  ),
+  setting(
+    "windows.titles",
+    Group::Cards,
+    choice(&["false", "true"]),
+    field!(windows.titles),
+    never,
+    "Whether each window on a card shows its title.",
+  ),
+  setting(
+    "windows.badge_size",
+    Group::Cards,
+    number(16.0, 64.0, 2.0, Unit::Pixels),
+    field!(windows.badge_size),
+    no_badge,
+    "Height of a window's icon and title badge.",
+  ),
+  setting(
+    "windows.badge_position",
+    Group::Cards,
+    choice(&["\"bottom\"", "\"middle\"", "\"top\""]),
+    field!(windows.badge_position),
+    no_badge,
+    "Where on its window the badge goes.",
+  ),
+  setting(
+    "card_scale",
+    Group::Cards,
+    number(0.5, 2.0, 0.05, Unit::None),
+    field!(card_scale),
+    never,
+    "How large the cards are, times the layout's card_size.",
+  ),
+  setting(
+    "lean",
+    Group::Cards,
+    number(0.0, 15.0, 1.0, Unit::Degrees),
+    field!(lean),
+    never,
+    "How far the card under the cursor leans toward it; 0 for not at all.",
+  ),
+  setting(
+    "area",
     Group::Overview,
-    Kind::LayoutName,
-    field!(layout),
+    choice(&["\"monitor\"", "\"work_area\""]),
+    field!(area),
     never,
-    "The layout toggle-overview opens on.",
-  ),
-  setting(
-    "search_hint",
-    Group::Overview,
-    Kind::Toggle,
-    field!(search_hint),
-    never,
-    "The \"Type to search\" field along the bottom. Typing searches \
-     either way.",
+    "What it covers of each monitor: all of it, or the working area the \
+     windows tile in, leaving app bars, the taskbar and a dock on show.",
   ),
   setting(
     "hot_corner.corner",
@@ -567,10 +492,102 @@ pub(super) static GENERAL: &[Setting<OverviewConfig>] = &[
     number(0.0, 2000.0, 50.0, Unit::Milliseconds),
     field!(hot_corner.delay_ms),
     |overview| {
-      (overview.hot_corner.corner == wm_common::HotCorner::None)
+      (overview.hot_corner.corner == HotCorner::None)
         .then_some("Only with a hot corner.")
     },
     "How long the cursor rests in the corner first.",
+  ),
+  setting(
+    "search.position",
+    Group::Search,
+    choice(&["\"top\"", "\"middle\"", "\"bottom\""]),
+    field!(search.position),
+    never,
+    "Where the search box sits: above the cards, over their middle, or \
+     below them.",
+  ),
+  setting(
+    "search.text_size",
+    Group::Search,
+    Kind::Choice {
+      options: &["null", "12", "15", "18", "22", "28", "36"],
+      unset: "as labels",
+    },
+    field!(search.text_size),
+    never,
+    "Height of the search box's text; unset for the cards' label_size.",
+  ),
+  setting(
+    "search.corner_radius",
+    Group::Search,
+    Kind::Choice {
+      options: &["null", "0", "4", "8", "12"],
+      unset: "round",
+    },
+    field!(search.corner_radius),
+    never,
+    "Rounding of the search box; unset for round ends.",
+  ),
+  setting(
+    "search.match",
+    Group::Search,
+    choice(&[
+      "[\"title\",\"app\",\"workspace\"]",
+      "[\"title\",\"app\"]",
+      "[\"title\"]",
+      "[\"app\"]",
+      "[\"workspace\"]",
+    ]),
+    field!(search.fields),
+    never,
+    "What typing looks through: window titles, app names and workspace \
+     names.",
+  ),
+  setting(
+    "search.gather",
+    Group::Search,
+    choice(&["false", "true"]),
+    field!(search.gather),
+    never,
+    "Whether the cards with hits close up, laid out as if alone, and \
+     the rest go.",
+  ),
+  setting(
+    "search.fuzzy",
+    Group::Search,
+    choice(&["false", "true"]),
+    field!(search.fuzzy),
+    never,
+    "Whether a word also matches its letters in order with others between, \
+     e.g. vsc in Visual Studio Code.",
+  ),
+  setting(
+    "search.misses",
+    Group::Search,
+    choice(&["\"dim\"", "\"hide\"", "\"none\""]),
+    field!(search.misses),
+    never,
+    "How the windows a search misses look: greyed and faded, gone, or as \
+     they are.",
+  ),
+  setting(
+    "search.miss_opacity",
+    Group::Search,
+    number(0.0, 1.0, 0.05, Unit::None),
+    field!(search.miss_opacity),
+    |overview| {
+      (overview.search.misses != OverviewSearchMisses::Dim)
+        .then_some("Only with misses: dim.")
+    },
+    "How opaque a dimmed miss stays.",
+  ),
+  setting(
+    "search.empty_card_dim",
+    Group::Search,
+    number(0.0, 0.9, 0.05, Unit::None),
+    field!(search.empty_card_dim),
+    never,
+    "How dark a card with no matching window turns.",
   ),
   setting(
     "look.corner_radius",
@@ -578,8 +595,7 @@ pub(super) static GENERAL: &[Setting<OverviewConfig>] = &[
     number(0.0, 40.0, 1.0, Unit::Pixels),
     field!(look.corner_radius),
     never,
-    "Rounding of the cards and the framed wallpaper's panel; 0 for \
-     square.",
+    "Rounding of the cards; 0 for square.",
   ),
   setting(
     "look.font_family",
@@ -619,8 +635,8 @@ pub(super) static GENERAL: &[Setting<OverviewConfig>] = &[
     },
     field!(look.colors.accent),
     never,
-    "Rings and highlights: the focused window's border color, the \
-     Windows accent color, or any color.",
+    "Highlights of the settings panel and search: the focused window's \
+     border color, the Windows accent color, or any color.",
   ),
   setting(
     "look.colors.card",
@@ -639,7 +655,7 @@ pub(super) static GENERAL: &[Setting<OverviewConfig>] = &[
     },
     color_field!(look.colors.card),
     never,
-    "Workspace cards.",
+    "The settings panel.",
   ),
   setting(
     "look.colors.surface",
@@ -657,25 +673,7 @@ pub(super) static GENERAL: &[Setting<OverviewConfig>] = &[
     },
     color_field!(look.colors.surface),
     never,
-    "Hovered cards, and windows without a preview.",
-  ),
-  setting(
-    "look.colors.caption",
-    Group::Look,
-    Kind::Color {
-      options: &[
-        "\"#141418c7\"",
-        "\"#11111be6\"",
-        "\"#1e1e2ecc\"",
-        "\"#000000a6\"",
-        "\"#00000000\"",
-      ],
-      unset: "",
-      live: None,
-    },
-    color_field!(look.colors.caption),
-    never,
-    "The strip under a window's title.",
+    "Behind a window without a picture yet, and the search box.",
   ),
   setting(
     "look.colors.text",
@@ -712,365 +710,230 @@ pub(super) static GENERAL: &[Setting<OverviewConfig>] = &[
     "Secondary text, e.g. the search's hit count.",
   ),
   setting(
-    "look.colors.search",
+    "look.colors.label",
     Group::Look,
     Kind::Color {
-      options: &[
-        "\"#89b4faff\"",
-        "\"#f9e2afff\"",
-        "\"#a6e3a1ff\"",
-        "\"#f5c2e7ff\"",
-        "\"#fab387ff\"",
-      ],
-      unset: "",
+      options: &["null", "\"#ffffffff\"", "\"#ffffffb3\"", "\"#cdd6f4ff\""],
+      unset: "as text",
       live: None,
     },
-    color_field!(look.colors.search),
+    optional_color_field!(look.colors.label),
     never,
-    "What matched, in the search results.",
+    "The cards' names; unset for text.",
   ),
   setting(
-    "look.window_highlight.style",
+    "look.outline.width",
     Group::Look,
-    choice(&["\"ring\"", "\"glow\"", "\"none\""]),
-    field!(look.window_highlight.style),
+    number(0.0, 12.0, 1.0, Unit::Pixels),
+    field!(look.outline.width),
     never,
-    "What marks the picked window: a ring, a glow fading out from its \
-     edge, or only its title.",
+    "Thickness of the line round the selected card; 0 for none.",
   ),
   setting(
-    "look.window_highlight.width",
+    "look.outline.color",
     Group::Look,
-    number(0.0, 24.0, 1.0, Unit::Pixels),
-    field!(look.window_highlight.width),
-    needs_highlight,
-    "The ring's thickness, or the glow's reach.",
-  ),
-  setting(
-    "look.window_highlight.gap",
-    Group::Look,
-    number(0.0, 24.0, 1.0, Unit::Pixels),
-    field!(look.window_highlight.gap),
-    needs_highlight,
-    "Space between the window and its ring or glow.",
-  ),
-  setting(
-    "wallpaper.style",
-    Group::Wallpaper,
-    choice(&["\"framed\"", "\"blurred\""]),
-    field!(wallpaper.style),
-    never,
-    "framed: the desktop shrinks onto a rounded panel of sharp \
-     wallpaper. blurred: the wallpaper blurred and tinted over the whole \
-     screen.",
-  ),
-  setting(
-    "wallpaper.color",
-    Group::Wallpaper,
     Kind::Color {
       options: &[
-        "\"#141416ff\"",
-        "\"accent\"",
-        "\"#000000ff\"",
+        "null",
+        "\"#ffffffff\"",
+        "\"#89b4faff\"",
+        "\"#cba6f7ff\"",
+        "\"#a6e3a1ff\"",
+        "\"#f38ba8ff\"",
+      ],
+      unset: "accent",
+      live: None,
+    },
+    optional_color_field!(look.outline.color),
+    |overview| {
+      (overview.look.outline.clamped_width() <= 0.0)
+        .then_some("Only with look.outline.width above 0.")
+    },
+    "Color of the selected card's line; unset for colors.accent.",
+  ),
+  setting(
+    "look.shadow.opacity",
+    Group::Look,
+    number(0.0, 1.0, 0.05, Unit::None),
+    field!(look.shadow.opacity),
+    never,
+    "How dark the shadow under each card is; 0 for none.",
+  ),
+  setting(
+    "look.shadow.blur",
+    Group::Look,
+    number(0.0, 80.0, 4.0, Unit::Pixels),
+    field!(look.shadow.blur),
+    no_shadow,
+    "How far the shadow spreads.",
+  ),
+  setting(
+    "look.backdrop.blur",
+    Group::Look,
+    number(0.0, 100.0, 5.0, Unit::Pixels),
+    field!(look.backdrop.blur),
+    |overview| {
+      overview
+        .look
+        .backdrop
+        .color
+        .is_some()
+        .then_some("Not with look.backdrop.color.")
+    },
+    "How much the wallpaper behind the cards blurs; 0 for sharp.",
+  ),
+  setting(
+    "look.backdrop.color",
+    Group::Look,
+    Kind::Color {
+      options: &[
+        "null",
         "\"#11111bff\"",
         "\"#1e1e2eff\"",
-        "\"#2a2a30ff\"",
+        "\"#000000ff\"",
+        "\"#303446ff\"",
       ],
-      unset: "",
-      live: Some(Live::Frame),
-    },
-    field!(wallpaper.color),
-    needs_framed,
-    "Around the framed panel.",
-  ),
-  setting(
-    "wallpaper.padding",
-    Group::Wallpaper,
-    number(0.0, 64.0, 2.0, Unit::Pixels),
-    field!(wallpaper.padding),
-    needs_framed,
-    "Wallpaper showing around the windows on the panel.",
-  ),
-  setting(
-    "wallpaper.shadow",
-    Group::Wallpaper,
-    Kind::Toggle,
-    field!(wallpaper.shadow),
-    needs_framed,
-    "Whether the panel casts a shadow.",
-  ),
-  setting(
-    "wallpaper.blur",
-    Group::Wallpaper,
-    number(0.0, 120.0, 5.0, Unit::None),
-    field!(wallpaper.blur),
-    needs_blurred,
-    "How blurred the wallpaper is.",
-  ),
-  setting(
-    "wallpaper.tint",
-    Group::Wallpaper,
-    Kind::Color {
-      options: &[
-        "\"#00000066\"",
-        "\"#00000000\"",
-        "\"#00000033\"",
-        "\"#00000099\"",
-        "\"#000000cc\"",
-        "\"#1e1e2e99\"",
-      ],
-      unset: "",
+      unset: "wallpaper",
       live: None,
     },
-    color_field!(wallpaper.tint),
-    needs_blurred,
-    "A color over the blur; its alpha sets how dark.",
-  ),
-  setting(
-    "animation.style",
-    Group::Animation,
-    choice(&["\"zoom\"", "\"fade\"", "\"none\""]),
-    field!(animation.style),
+    optional_color_field!(look.backdrop.color),
     never,
-    "How it opens and closes: zooming out of the workspace on screen, \
-     fading, or at once. Close and reopen to see it.",
+    "A color behind the cards in place of the wallpaper; unset for the \
+     wallpaper.",
   ),
   setting(
-    "animation.open_easing",
-    Group::Animation,
-    Kind::Choice {
-      options: EASINGS_OR_UNSET,
-      unset: "as easing",
+    "look.panel.color",
+    Group::Look,
+    Kind::Color {
+      options: &[
+        "null",
+        "\"#1c1c20b3\"",
+        "\"#11111bcc\"",
+        "\"#ffffff1a\"",
+        "\"#00000080\"",
+      ],
+      unset: "none",
+      live: None,
     },
-    field!(animation.open_easing),
+    optional_color_field!(look.panel.color),
     never,
-    "Pace of the open alone; unset opens at easing's.",
+    "A rounded panel under the cards, round them all; unset for none.",
   ),
   setting(
-    "animation.easing",
-    Group::Animation,
-    choice(EASINGS),
-    field!(animation.easing),
-    never,
-    "Pace of the open and close. A spring ignores the durations below.",
+    "look.panel.padding",
+    Group::Look,
+    number(0.0, 120.0, 4.0, Unit::Pixels),
+    field!(look.panel.padding),
+    no_panel,
+    "Space between the panel's edges and the cards.",
   ),
   setting(
-    "animation.open_ms",
-    Group::Animation,
-    number(0.0, 1000.0, 20.0, Unit::Milliseconds),
-    field!(animation.open_ms),
-    never,
-    "Length of the open, for a curve; 0 is instant.",
-  ),
-  setting(
-    "animation.close_ms",
-    Group::Animation,
-    number(0.0, 1000.0, 20.0, Unit::Milliseconds),
-    field!(animation.close_ms),
-    never,
-    "Length of the close, for a curve; 0 is instant.",
-  ),
-  setting(
-    "animation.chrome_from",
-    Group::Animation,
-    number(0.0, 0.95, 0.05, Unit::None),
-    field!(animation.chrome_from),
-    never,
-    "How far open the zoom is when names and highlights start to fade \
-     in.",
-  ),
-  setting(
-    "animation.switch",
-    Group::Animation,
-    choice(&["\"slide\"", "\"fade\"", "\"miniature\""]),
-    field!(animation.switch),
-    never,
-    "How the workspace shown large changes, with the workspaces on an \
-     edge: sliding in, fading, or flying out of its preview. A list's \
-     spread windows always fly out of their card.",
-  ),
-  setting(
-    "animation.switch_ms",
-    Group::Animation,
-    number(0.0, 1000.0, 20.0, Unit::Milliseconds),
-    field!(animation.switch_ms),
-    never,
-    "About how long cards and windows take to move to a new selection \
-     or layout.",
-  ),
-  setting(
-    "animation.highlight_ms",
-    Group::Animation,
-    number(0.0, 600.0, 20.0, Unit::Milliseconds),
-    field!(animation.highlight_ms),
-    never,
-    "How long highlights take to settle on what they mark next.",
-  ),
-  setting(
-    "animation.bounce",
-    Group::Animation,
-    number(0.0, 0.8, 0.05, Unit::None),
-    field!(animation.bounce),
-    never,
-    "How far cards and windows overshoot before settling.",
-  ),
-  setting(
-    "animation.search_easing",
-    Group::Animation,
-    Kind::Choice {
-      options: EASINGS_OR_UNSET,
-      unset: "as a switch",
-    },
-    field!(animation.search_easing),
-    never,
-    "Pace of what a search moves as you type; unset moves it as a \
-     switch does.",
-  ),
-  setting(
-    "animation.search_ms",
-    Group::Animation,
-    Kind::Number {
-      min: 0.0,
-      max: 1000.0,
-      step: 20.0,
-      unit: Unit::Milliseconds,
-      unset: Some(("as switch_ms", |overview| {
-        f64::from(overview.animation.switch_ms)
-      })),
-    },
-    field!(animation.search_ms),
-    never,
-    "Length of what a search moves; unset takes switch_ms.",
-  ),
-  setting(
-    "effects.window_lift",
-    Group::Effects,
-    number(0.0, 0.15, 0.01, Unit::None),
-    field!(effects.window_lift),
-    never,
-    "How much the picked window grows.",
-  ),
-  setting(
-    "effects.dim",
-    Group::Effects,
-    number(0.0, 1.0, 0.04, Unit::None),
-    field!(effects.dim),
-    never,
-    "How much other cards dim while one is hovered.",
-  ),
-  setting(
-    "effects.stagger_ms",
-    Group::Effects,
-    number(0.0, 200.0, 5.0, Unit::Milliseconds),
-    field!(effects.stagger_ms),
-    never,
-    "Delay between cards popping in as it opens; 0 brings them in as \
-     one.",
-  ),
-  setting(
-    "effects.glow",
-    Group::Effects,
-    Kind::Toggle,
-    field!(effects.glow),
-    never,
-    "Accent glow around the selected workspace.",
-  ),
-  setting(
-    "effects.pulse",
-    Group::Effects,
-    Kind::Toggle,
-    field!(effects.pulse),
+    "look.panel.corner_radius",
+    Group::Look,
+    number(0.0, 64.0, 2.0, Unit::Pixels),
+    field!(look.panel.corner_radius),
     |overview| {
-      (!overview.effects.glow).then_some("Only with effects.glow on.")
+      overview
+        .look
+        .panel
+        .color
+        .is_none()
+        .then_some("Only with look.panel.color.")
     },
-    "The glow slowly breathes; keeps the overview drawing every frame.",
+    "Rounding of the panel.",
   ),
   setting(
-    "effects.ripples",
-    Group::Effects,
-    Kind::Toggle,
-    field!(effects.ripples),
+    "look.panel.header",
+    Group::Look,
+    choice(&["false", "true"]),
+    field!(look.panel.header),
     never,
-    "Rings out of a clicked card or one a window lands on.",
+    "Whether the panel's top shows the selected window's title, or the \
+     selected workspace's name.",
   ),
   setting(
-    "effects.jelly",
-    Group::Effects,
-    Kind::Toggle,
-    field!(effects.jelly),
-    never,
-    "A card wobbles as a window lands on it.",
-  ),
-  setting(
-    "effects.lean",
-    Group::Effects,
-    number(0.0, 24.0, 1.0, Unit::Pixels),
-    field!(effects.lean),
-    never,
-    "How far a hovered card leans toward the cursor.",
-  ),
-  setting(
-    "effects.squash",
-    Group::Effects,
-    number(0.0, 1.0, 0.1, Unit::None),
-    field!(effects.squash),
-    never,
-    "How much a dragged window stretches with its speed.",
-  ),
-  setting(
-    "effects.trail",
-    Group::Effects,
-    number(0.0, 8.0, 1.0, Unit::None),
-    field!(effects.trail),
-    never,
-    "Fading outlines trailing a dragged window.",
-  ),
-  setting(
-    "effects.drop_particles",
-    Group::Effects,
-    choice(PARTICLES),
-    field!(effects.drop_particles),
-    never,
-    "A burst where a dropped window lands.",
-  ),
-  setting(
-    "effects.close_particles",
-    Group::Effects,
-    choice(PARTICLES),
-    field!(effects.close_particles),
-    never,
-    "A burst off a window closed in the overview.",
-  ),
-  setting(
-    "effects.open_particles",
-    Group::Effects,
-    choice(PARTICLES),
-    field!(effects.open_particles),
-    never,
-    "A burst off the shown workspace as it opens.",
-  ),
-  setting(
-    "effects.exit_particles",
-    Group::Effects,
-    choice(PARTICLES),
-    field!(effects.exit_particles),
-    never,
-    "A burst off the windows zoomed into as it closes.",
+    "look.panel.header_size",
+    Group::Look,
+    number(8.0, 40.0, 1.0, Unit::Pixels),
+    field!(look.panel.header_size),
+    |overview| {
+      (!overview.look.panel.header).then_some("Only with look.panel.header.")
+    },
+    "Height of the header's text.",
   ),
 ];
 
-fn needs_highlight(overview: &OverviewConfig) -> Option<&'static str> {
-  (overview.look.window_highlight.style
-    == OverviewWindowHighlightStyle::None)
-    .then_some("Only with a ring or a glow.")
+/// The orders cards can open and close in, as the config writes them.
+/// The easings F2 goes round: four curves and two springs.
+const EASINGS: &[&str] = &[
+  "\"smooth\"",
+  "\"snappy\"",
+  "\"gentle\"",
+  "\"linear\"",
+  "\"spring\"",
+  "\"spring(0.6, 300, 0.001)\"",
+];
+
+/// A stage's own length, unset for the cards' `duration_ms`.
+const STAGE_DURATIONS: Kind = Kind::Choice {
+  options: &["null", "120", "200", "280", "380", "500", "700"],
+  unset: "as duration_ms",
+};
+
+/// A stage's own easing, unset for the cards' `easing`.
+const STAGE_EASINGS: Kind = Kind::Choice {
+  options: &[
+    "null",
+    "\"smooth\"",
+    "\"snappy\"",
+    "\"gentle\"",
+    "\"linear\"",
+    "\"spring\"",
+    "\"spring(0.6, 300, 0.001)\"",
+  ],
+  unset: "as easing",
+};
+
+const STAGGER_ORDERS: &[&str] = &[
+  "\"from_selected\"",
+  "\"to_selected\"",
+  "\"left_to_right\"",
+  "\"right_to_left\"",
+  "\"top_to_bottom\"",
+  "\"bottom_to_top\"",
+  "\"random\"",
+];
+
+fn no_transition(overview: &OverviewConfig) -> Option<&'static str> {
+  (overview.transition == OverviewTransition::None)
+    .then_some("Not with transition: none.")
 }
 
-fn needs_framed(overview: &OverviewConfig) -> Option<&'static str> {
-  (overview.wallpaper.style != OverviewWallpaperStyle::Framed)
-    .then_some("Only with wallpaper.style: framed.")
+fn unstaggered_open(overview: &OverviewConfig) -> Option<&'static str> {
+  no_transition(overview).or_else(|| {
+    (overview.open.stagger_ms == 0)
+      .then_some("Only with open.stagger_ms above 0.")
+  })
 }
 
-fn needs_blurred(overview: &OverviewConfig) -> Option<&'static str> {
-  (overview.wallpaper.style != OverviewWallpaperStyle::Blurred)
-    .then_some("Only with wallpaper.style: blurred.")
+fn no_shadow(overview: &OverviewConfig) -> Option<&'static str> {
+  (overview.look.shadow.clamped_opacity() <= 0.0)
+    .then_some("Only with look.shadow.opacity above 0.")
+}
+
+fn no_panel(overview: &OverviewConfig) -> Option<&'static str> {
+  (overview.look.panel.color.is_none() && !overview.look.panel.header)
+    .then_some("Only with look.panel.color or look.panel.header.")
+}
+
+fn no_badge(overview: &OverviewConfig) -> Option<&'static str> {
+  (!overview.windows.has_badge())
+    .then_some("Only with windows.icons or windows.titles.")
+}
+
+fn unstaggered_close(overview: &OverviewConfig) -> Option<&'static str> {
+  no_transition(overview).or_else(|| {
+    (overview.close.stagger_ms == 0)
+      .then_some("Only with close.stagger_ms above 0.")
+  })
 }

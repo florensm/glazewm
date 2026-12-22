@@ -10,6 +10,9 @@
 //!   another monitor (`scroll_view`).
 //! - *Peek surface* (`PeekSurface`): one window per monitor that moving
 //!   tiles' peeks draw on together.
+//! - *Turned stand-in* (`TurnedStandIn`): a window drawn turned in 3D for
+//!   the `flip`, `door` and `spin` styles, from a capture of it, over its
+//!   peek (`peek_view::turn`).
 //! - *Surrogate* (`WorkspaceSurrogate`): a window's stand-in in a
 //!   workspace switch (`manager::workspace_switch`). `NativeSurrogate` is
 //!   the thumbnail window both peeks and surrogates draw with.

@@ -1,4 +1,5 @@
-//! The Direct3D/Direct2D device stack backing the wallpaper backdrop.
+//! The Direct3D/Direct2D device stack backing the wallpaper backdrop and
+//! the captures turned windows are drawn from (see `window_capture`).
 //!
 //! `Windows.UI.Composition` can only hand out a drawable surface through a
 //! `CompositionGraphicsDevice`, and that in turn only wraps a real D2D
@@ -18,6 +19,7 @@ use std::cell::RefCell;
 use windows::{
   core::ComInterface,
   Foundation::TypedEventHandler,
+  Graphics::DirectX::Direct3D11::IDirect3DDevice,
   Win32::{
     Foundation::E_FAIL,
     Graphics::{
@@ -26,15 +28,18 @@ use windows::{
         D3D_DRIVER_TYPE, D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP,
       },
       Direct3D11::{
-        D3D11CreateDevice, ID3D11Device, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-        D3D11_SDK_VERSION,
+        D3D11CreateDevice, ID3D11Device, ID3D11Multithread,
+        D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION,
       },
       Dxgi::{IDXGIDevice, DXGI_ADAPTER_DESC},
       Imaging::{CLSID_WICImagingFactory, IWICImagingFactory},
     },
     System::{
       Com::{CoCreateInstance, CLSCTX_INPROC_SERVER},
-      WinRT::Composition::ICompositorInterop,
+      WinRT::{
+        Composition::ICompositorInterop,
+        Direct3D11::CreateDirect3D11DeviceFromDXGIDevice,
+      },
     },
   },
   UI::Composition::{CompositionGraphicsDevice, Compositor},
@@ -42,12 +47,12 @@ use windows::{
 
 /// The rendering stack a baked wallpaper surface is drawn with.
 pub(crate) struct GraphicsDevice {
-  /// Root of the stack. Never called into directly -- both `_d2d` and
-  /// `composition` are built on it and would be invalidated by its loss,
-  /// so it's held for its lifetime alone.
-  _d3d: ID3D11Device,
+  /// Root of the stack: `_d2d` and `composition` are built on it and
+  /// would be invalidated by its loss. Captured frames are made on it
+  /// too, so they draw into its surfaces without a copy across devices.
+  d3d: ID3D11Device,
 
-  /// Held for the same reason as `_d3d`: `composition` wraps it, and
+  /// Held for the same reason as `d3d`: `composition` wraps it, and
   /// drawing goes through the device context `BeginDraw` hands back
   /// rather than one created here.
   _d2d: ID2D1Device,
@@ -61,8 +66,23 @@ pub(crate) struct GraphicsDevice {
 }
 
 impl GraphicsDevice {
+  /// The device's DXGI side, which, unlike its `WinRT` one (see
+  /// [`direct3d_of`]), can go to another thread.
+  pub(crate) fn dxgi(&self) -> windows::core::Result<IDXGIDevice> {
+    self.d3d.cast()
+  }
+
   fn create(compositor: &Compositor) -> windows::core::Result<Self> {
     let d3d = create_d3d_device()?;
+    // Free-threaded capture frame pools copy frames in on their own
+    // threads, with this device's context, while this thread draws.
+    // SAFETY: Every D3D11 device of Windows 10 or later implements
+    // `ID3D11Multithread`.
+    unsafe {
+      d3d
+        .cast::<ID3D11Multithread>()?
+        .SetMultithreadProtected(true);
+    }
 
     // SAFETY: Every D3D11 device implements `IDXGIDevice`.
     let dxgi: IDXGIDevice = d3d.cast()?;
@@ -97,12 +117,20 @@ impl GraphicsDevice {
     };
 
     Ok(Self {
-      _d3d: d3d,
+      d3d,
       _d2d: d2d,
       composition,
       imaging,
     })
   }
+}
+
+/// The `WinRT` Direct3D device of `dxgi`, e.g. for a capture frame pool.
+pub(crate) fn direct3d_of(
+  dxgi: &IDXGIDevice,
+) -> windows::core::Result<IDirect3DDevice> {
+  // SAFETY: `dxgi` is the DXGI side of a live device.
+  unsafe { CreateDirect3D11DeviceFromDXGIDevice(dxgi)? }.cast()
 }
 
 /// Creates a BGRA-capable D3D11 device, preferring the GPU and falling

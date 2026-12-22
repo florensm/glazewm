@@ -11,10 +11,13 @@ mod keyboard_hook;
 mod mouse_hook;
 mod mouse_listener;
 mod native_window;
+pub(crate) mod painting;
 mod single_instance;
+pub(crate) mod turned_visual;
 pub(crate) mod wallpaper;
 pub(crate) mod wallpaper_surface;
 mod wheel_hook;
+pub(crate) mod window_capture;
 mod window_enabler;
 mod window_listener;
 

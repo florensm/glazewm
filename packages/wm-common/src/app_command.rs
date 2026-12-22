@@ -250,10 +250,14 @@ pub enum InvokeCommand {
   /// Opens the overview of every monitor's workspaces, or closes it if
   /// open.
   ToggleOverview {
-    /// Name of the layout to open on (one of `overview.layouts`), rather
-    /// than `overview.layout`; while open, switches to it instead of
-    /// closing.
+    /// The preset of `overview.presets` to show, in place of
+    /// `overview.preset`.
     #[clap(long)]
+    preset: Option<String>,
+
+    /// Named a layout of the old overview. Ignored, but still parsed so
+    /// that configs with it load.
+    #[clap(long, hide = true)]
     layout: Option<String>,
   },
   ToggleTiling,
@@ -647,7 +651,7 @@ mod tests {
   }
 
   #[test]
-  fn parses_overview_layouts() {
+  fn parses_toggle_overview() {
     let parse = |args: &[&str]| {
       InvokeCommand::try_parse_from(
         std::iter::once("").chain(args.iter().copied()),
@@ -655,15 +659,21 @@ mod tests {
     };
 
     assert_eq!(
-      parse(&["toggle-overview", "--layout", "activities"]).unwrap(),
+      parse(&["toggle-overview"]).unwrap(),
       InvokeCommand::ToggleOverview {
-        layout: Some("activities".to_string()),
+        preset: None,
+        layout: None
       }
     );
     assert_eq!(
-      parse(&["toggle-overview"]).unwrap(),
-      InvokeCommand::ToggleOverview { layout: None }
+      parse(&["toggle-overview", "--preset", "shelf"]).unwrap(),
+      InvokeCommand::ToggleOverview {
+        preset: Some("shelf".to_string()),
+        layout: None
+      }
     );
+    // Keybindings of the old overview still parse.
+    assert!(parse(&["toggle-overview", "--layout", "activities"]).is_ok());
   }
 
   #[test]

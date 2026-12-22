@@ -6,13 +6,12 @@ mod catalogue;
 
 use std::sync::Arc;
 
-use catalogue::{Group, Kind, Live, Setting, GENERAL, LAYOUT};
+use catalogue::{Group, Kind, Live, Setting, SETTINGS};
 use serde_json::Value;
 use wm_common::OverviewConfig;
 use wm_platform::{
-  Color, OverviewLayout, OverviewSettingGroup, OverviewSettingId,
-  OverviewSettingRow, OverviewSettings, OverviewSettingsAction,
-  OverviewSettingsNote,
+  Color, OverviewSettingGroup, OverviewSettingId, OverviewSettingRow,
+  OverviewSettings, OverviewSettingsAction, OverviewSettingsNote,
 };
 
 use super::OpenOverview;
@@ -22,16 +21,11 @@ use crate::{
   user_config::UserConfig,
 };
 
-/// Ids of the overview's own settings start here; a layout's take their
-/// index in `LAYOUT`.
-const GENERAL_BASE: u32 = 1 << 16;
-
 /// The settings panel's state, across the overview's opens.
 #[derive(Debug, Default)]
 pub struct SettingsSession {
-  /// Index of the layout whose settings the panel lists, while it is
-  /// open.
-  layout: Option<usize>,
+  /// Whether the panel is open.
+  is_open: bool,
 
   /// The overview's settings as the config files have them, taken at the
   /// first change since they were loaded or saved.
@@ -40,20 +34,15 @@ pub struct SettingsSession {
   note: Option<OverviewSettingsNote>,
 }
 
-/// A setting, by whose it is.
-#[derive(Clone, Copy)]
-enum Target {
-  Layout(&'static Setting<OverviewLayout>),
-  General(&'static Setting<OverviewConfig>),
-}
+/// The row choosing which of `overview.presets` the panel shows and
+/// changes, past every setting's id.
+const PRESET_ROW: OverviewSettingId = OverviewSettingId(u32::MAX);
 
-impl Target {
-  fn of(id: OverviewSettingId) -> Option<Self> {
-    match id.0.checked_sub(GENERAL_BASE) {
-      Some(index) => GENERAL.get(index as usize).map(Self::General),
-      None => LAYOUT.get(id.0 as usize).map(Self::Layout),
-    }
-  }
+/// The setting of `id`, its index in `SETTINGS`.
+fn setting_of(
+  id: OverviewSettingId,
+) -> Option<&'static Setting<OverviewConfig>> {
+  SETTINGS.get(usize::try_from(id.0).ok()?)
 }
 
 impl SettingsSession {
@@ -63,70 +52,70 @@ impl SettingsSession {
     config: &UserConfig,
     open: &OpenOverview,
   ) -> Option<Arc<OverviewSettings>> {
-    let layout = self.layout?;
-    let overview = &config.value.overview;
-    let named = overview.layouts.0.get(layout)?;
+    if !self.is_open {
+      return None;
+    }
+    let preset = open.preset.as_deref();
+    let overview = config.value.overview.preset(preset);
     let saved = self.saved.as_ref();
-    let saved_layout = saved
-      .and_then(|saved| saved.layouts.0.get(layout))
-      .map(|n| &n.layout);
-    let layout_rows = LAYOUT
-      .iter()
-      .zip(0..)
-      .map(|(setting, index)| {
-        row(
-          setting,
-          OverviewSettingId(index),
-          &named.layout,
-          saved_layout,
-          open,
-        )
-      })
+    let presets = preset_row(&config.value.overview, preset).map(|row| {
+      OverviewSettingGroup {
+        title: "Preset".to_string(),
+        rows: vec![row],
+      }
+    });
+    let groups = presets
+      .into_iter()
+      .chain(Group::ALL.into_iter().map(|group| {
+        OverviewSettingGroup {
+          title: group.title().to_string(),
+          rows: SETTINGS
+            .iter()
+            .zip(0..)
+            .filter(|(setting, _)| setting.group == group)
+            .map(|(setting, id)| {
+              row(setting, OverviewSettingId(id), overview, saved, open)
+            })
+            .collect(),
+        }
+      }))
+      .filter(|group| !group.rows.is_empty())
       .collect();
 
-    let mut groups = vec![OverviewSettingGroup {
-      title: format!("{} · {}", Group::Layout.title(), named.name),
-      rows: layout_rows,
-    }];
-
-    for group in Group::GENERAL {
-      let rows = GENERAL
-        .iter()
-        .zip(GENERAL_BASE..)
-        .filter(|(setting, _)| setting.group == group)
-        .map(|(setting, id)| {
-          row(setting, OverviewSettingId(id), overview, saved, open)
-        })
-        .collect::<Vec<_>>();
-
-      if !rows.is_empty() {
-        groups.push(OverviewSettingGroup {
-          title: group.title().to_string(),
-          rows,
-        });
-      }
-    }
-
     Some(Arc::new(OverviewSettings {
-      layout,
       groups,
-      unsaved: self.changes(overview).len(),
+      unsaved: self.changes(overview, preset).len(),
       note: self.note.clone(),
     }))
   }
 
-  /// Carries out `action`. Returns whether the overview's settings
-  /// changed.
+  /// Whether `overview`'s preset `preset`, the one it changes, has
+  /// changes not saved.
+  pub fn has_changes(
+    &self,
+    overview: &OverviewConfig,
+    preset: Option<&str>,
+  ) -> bool {
+    !self.changes(overview.preset(preset), preset).is_empty()
+  }
+
+  /// Carries out `action` on `preset`, the preset of `overview.presets`
+  /// the overview shows, which the panel can switch. Returns whether the
+  /// overview's settings, or its preset, changed.
   pub fn act(
     &mut self,
     action: OverviewSettingsAction,
     config: &mut UserConfig,
+    preset: &mut Option<String>,
   ) -> bool {
     self.note = None;
 
     match action {
-      OverviewSettingsAction::Show { layout } => {
-        self.layout = Some(layout);
+      OverviewSettingsAction::Step { id, steps } if id == PRESET_ROW => {
+        self.step_preset(&config.value.overview, preset, steps)
+      }
+      OverviewSettingsAction::Show => {
+        self.is_open = true;
         false
       }
       OverviewSettingsAction::Close => {
@@ -134,20 +123,22 @@ impl SettingsSession {
         false
       }
       OverviewSettingsAction::Step { id, steps } => {
-        self.step(id, steps, &mut config.value.overview)
+        let preset = preset.as_deref();
+        self.step(id, steps, config.value.overview.preset_mut(preset))
       }
       OverviewSettingsAction::Revert(id) => {
-        self.revert(id, &mut config.value.overview)
+        let preset = preset.as_deref();
+        self.revert(id, config.value.overview.preset_mut(preset))
       }
       OverviewSettingsAction::RevertAll => match self.saved.take() {
         Some(saved) => {
-          config.value.overview = saved;
+          *config.value.overview.preset_mut(preset.as_deref()) = saved;
           true
         }
         None => false,
       },
       OverviewSettingsAction::Save => {
-        self.note = Some(match self.save(config) {
+        self.note = Some(match self.save(config, preset.as_deref()) {
           Ok(note) => note,
           Err(err) => {
             tracing::warn!("Failed to save overview settings: {err:#}");
@@ -165,7 +156,7 @@ impl SettingsSession {
   /// Takes in that the panel closed, with the overview or on its own.
   /// Unsaved changes stay, as the overview shows them.
   pub fn close(&mut self) {
-    self.layout = None;
+    self.is_open = false;
     self.note = None;
   }
 
@@ -176,34 +167,64 @@ impl SettingsSession {
     self.note = None;
   }
 
-  /// Steps setting `id` of the shown layout or the overview, on to the
-  /// first value that leaves the overview's settings usable.
+  /// Switches `preset` by `steps` through the overview's own settings and
+  /// its presets, unless that would leave changes not saved behind.
+  fn step_preset(
+    &mut self,
+    overview: &OverviewConfig,
+    preset: &mut Option<String>,
+    steps: i32,
+  ) -> bool {
+    if !self.is_open {
+      return false;
+    }
+    if self.has_changes(overview, preset.as_deref()) {
+      self.note = Some(OverviewSettingsNote {
+        text: "Save or revert the changes before switching presets."
+          .to_string(),
+        is_error: true,
+      });
+      return false;
+    }
+
+    // A dock's preset opens as the dock, never in this overview.
+    let docks = |name: &String| overview.preset(Some(name)).dock.is_some();
+    let choices = std::iter::once(None)
+      .chain(
+        overview
+          .resolved_presets
+          .keys()
+          .filter(|name| !docks(name))
+          .cloned()
+          .map(Some),
+      )
+      .collect::<Vec<_>>();
+    let at = choices.iter().position(|choice| choice == preset);
+    let Some(next) = stepped_choice(&choices, at, steps) else {
+      return false;
+    };
+    let is_changed = next != preset;
+    preset.clone_from(next);
+    // Any changes were undone again; the next preset's start afresh.
+    self.saved = None;
+    is_changed
+  }
+
+  /// Steps setting `id` on to the first value that leaves the overview's
+  /// settings usable.
   fn step(
     &mut self,
     id: OverviewSettingId,
     steps: i32,
     overview: &mut OverviewConfig,
   ) -> bool {
-    let (Some(target), Some(layout)) = (Target::of(id), self.layout)
-    else {
+    let Some(setting) = setting_of(id).filter(|_| self.is_open) else {
       return false;
-    };
-    let layouts = layout_names(overview);
-    let candidates = match target {
-      Target::Layout(setting) => {
-        let Some(named) = overview.layouts.0.get(layout) else {
-          return false;
-        };
-        candidates(setting, &named.layout, steps, &layouts)
-      }
-      Target::General(setting) => {
-        candidates(setting, overview, steps, &layouts)
-      }
     };
 
     let mut first_problem = None;
-    for value in candidates {
-      match with_value(overview, layout, target, value) {
+    for value in candidates(setting, overview, steps) {
+      match with_value(overview, setting, value) {
         Ok(changed) => {
           self.change(overview, changed);
           return true;
@@ -221,27 +242,19 @@ impl SettingsSession {
     false
   }
 
-  /// Puts setting `id` of the shown layout or the overview back as the
-  /// config files have it.
+  /// Puts setting `id` back as the config files have it.
   fn revert(
     &mut self,
     id: OverviewSettingId,
     overview: &mut OverviewConfig,
   ) -> bool {
-    let (Some(target), Some(layout), Some(saved)) =
-      (Target::of(id), self.layout, self.saved.as_ref())
+    let (Some(setting), Some(saved)) =
+      (setting_of(id), self.saved.as_ref())
     else {
       return false;
     };
-    let value = match target {
-      Target::Layout(setting) => match saved.layouts.0.get(layout) {
-        Some(named) => (setting.get)(&named.layout),
-        None => return false,
-      },
-      Target::General(setting) => (setting.get)(saved),
-    };
 
-    match with_value(overview, layout, target, value) {
+    match with_value(overview, setting, (setting.get)(saved)) {
       Ok(changed) => {
         *overview = changed;
         true
@@ -267,37 +280,28 @@ impl SettingsSession {
     self.saved.get_or_insert(previous);
   }
 
-  /// The settings that differ from what the config files have, as edits
-  /// writing them in.
-  fn changes(&self, overview: &OverviewConfig) -> Vec<SettingEdit> {
+  /// The settings of `overview`, preset `preset`'s if given, that differ
+  /// from what the config files have, as edits writing them in.
+  fn changes(
+    &self,
+    overview: &OverviewConfig,
+    preset: Option<&str>,
+  ) -> Vec<SettingEdit> {
     let Some(saved) = &self.saved else {
       return Vec::new();
     };
-    let mut edits = Vec::new();
-
-    for (named, saved_named) in
-      overview.layouts.0.iter().zip(&saved.layouts.0)
-    {
-      for setting in LAYOUT {
-        if let Some(value) =
-          changed_text(setting, &named.layout, &saved_named.layout)
-        {
-          edits.push(edit(
-            ["overview", "layouts", named.name.as_str()],
-            setting.key,
-            value,
-          ));
-        }
-      }
-    }
-
-    for setting in GENERAL {
-      if let Some(value) = changed_text(setting, overview, saved) {
-        edits.push(edit(["overview"], setting.key, value));
-      }
-    }
-
-    edits
+    SETTINGS
+      .iter()
+      .filter_map(|setting| {
+        let value = changed_text(setting, overview, saved)?;
+        Some(match preset {
+          Some(name) => {
+            edit(["overview", "presets", name], setting.key, value)
+          }
+          None => edit(["overview"], setting.key, value),
+        })
+      })
+      .collect()
   }
 
   /// Writes the changed settings into the config files, once sure that
@@ -305,8 +309,10 @@ impl SettingsSession {
   fn save(
     &mut self,
     config: &mut UserConfig,
+    preset: Option<&str>,
   ) -> anyhow::Result<OverviewSettingsNote> {
-    let edits = self.changes(&config.value.overview);
+    let shown = config.value.overview.preset(preset);
+    let edits = self.changes(shown, preset);
     let Some(saved) = self.saved.as_ref().filter(|_| !edits.is_empty())
     else {
       self.saved = None;
@@ -317,7 +323,8 @@ impl SettingsSession {
     };
 
     let files = config_files::read_files(&config.path)?;
-    if !is_same(&config_files::combine(&files)?.value.overview, saved)? {
+    let loaded = config_files::combine(&files)?.value.overview;
+    if !is_same(loaded.preset(preset), saved)? {
       anyhow::bail!(
         "The config files changed since they were loaded; reload the \
          config first."
@@ -326,7 +333,8 @@ impl SettingsSession {
 
     let edited = config_edit::edited_files(&files, &edits)?;
     let loaded = config_files::combine(&with_edited(&files, &edited))?;
-    if !is_same(&loaded.value.overview, &config.value.overview)? {
+    let overview = &loaded.value.overview;
+    if !is_same(overview.preset(preset), shown)? {
       anyhow::bail!(
         "The edited config files wouldn't load as shown; nothing was \
          written."
@@ -346,6 +354,8 @@ impl SettingsSession {
     tracing::info!("Saved {} overview settings.", edits.len());
     self.saved = None;
     config.value_str = loaded.value_str;
+    // Its presets follow the overview's own settings as saved.
+    config.value.overview = loaded.value.overview;
 
     let names = edited
       .iter()
@@ -357,6 +367,44 @@ impl SettingsSession {
       is_error: false,
     })
   }
+}
+
+/// The row switching between the overview's own settings and its
+/// presets, if it has any.
+fn preset_row(
+  overview: &OverviewConfig,
+  preset: Option<&str>,
+) -> Option<OverviewSettingRow> {
+  if overview.resolved_presets.is_empty() {
+    return None;
+  }
+  Some(OverviewSettingRow {
+    id: PRESET_ROW,
+    label: "preset".to_string(),
+    value: preset.unwrap_or("none").to_string(),
+    swatch: None,
+    is_changed: false,
+    help: "Which of overview.presets the overview shows, and this panel \
+           changes and saves into; none for the overview's own settings. \
+           overview.preset sets the one it opens with."
+      .to_string(),
+    inert: None,
+  })
+}
+
+/// The choice `steps` from `at` in `choices`, going round; the first
+/// for none yet.
+fn stepped_choice<T>(
+  choices: &[T],
+  at: Option<usize>,
+  steps: i32,
+) -> Option<&T> {
+  let count = i64::try_from(choices.len())
+    .ok()
+    .filter(|count| *count > 0)?;
+  let at =
+    at.map_or(0, |at| i64::try_from(at).unwrap_or(0) + i64::from(steps));
+  choices.get(usize::try_from(at.rem_euclid(count)).ok()?)
 }
 
 /// `files`, those of `edited` in place of their own.
@@ -376,30 +424,15 @@ fn with_edited(
     .collect()
 }
 
-/// `overview` with `value` set on `target`, of layout `layout` for a
-/// layout's setting; or why it can't be.
+/// `overview` with `value` set on `setting`; or why it can't be.
 fn with_value(
   overview: &OverviewConfig,
-  layout: usize,
-  target: Target,
+  setting: &Setting<OverviewConfig>,
   value: Value,
 ) -> Result<OverviewConfig, String> {
   let mut changed = overview.clone();
-  let is_set = match target {
-    Target::Layout(setting) => match changed.layouts.0.get_mut(layout) {
-      Some(named) => (setting.set)(&mut named.layout, value),
-      None => return Err("No such layout.".to_string()),
-    },
-    Target::General(setting) => (setting.set)(&mut changed, value),
-  };
-
-  if let Err(err) = is_set {
-    return Err(format!("{err:#}"));
-  }
-  match changed.problem() {
-    Some(problem) => Err(problem),
-    None => Ok(changed),
-  }
+  (setting.set)(&mut changed, value).map_err(|err| format!("{err:#}"))?;
+  Ok(changed)
 }
 
 /// The row listing `setting` of `of`.
@@ -412,17 +445,10 @@ fn row<T: Clone>(
 ) -> OverviewSettingRow {
   let value = (setting.get)(of);
   let shown = match &setting.kind {
-    Kind::Toggle | Kind::LayoutName => shown(&value, ""),
-    Kind::Number {
-      step, unit, unset, ..
-    } => match value.as_f64() {
-      Some(number) => {
-        format!("{}{}", number_text(number, *step), unit.suffix())
-      }
-      None => {
-        unset.map_or_else(String::new, |(label, _)| label.to_string())
-      }
-    },
+    Kind::Number { step, unit, .. } => value.as_f64().map_or_else(
+      || shown(&value, ""),
+      |number| format!("{}{}", number_text(number, *step), unit.suffix()),
+    ),
     Kind::Choice { options, unset }
     | Kind::Color { options, unset, .. } => {
       matched_option(setting, of, options).map_or_else(
@@ -435,7 +461,6 @@ fn row<T: Clone>(
   let swatch = match &setting.kind {
     Kind::Color { live, .. } => match live {
       Some(Live::Accent) => Some(open.accent),
-      Some(Live::Frame) => Some(open.frame_color),
       None => value.as_str().and_then(|hex| hex.parse::<Color>().ok()),
     },
     _ => None,
@@ -457,24 +482,12 @@ fn candidates<T: Clone>(
   setting: &Setting<T>,
   of: &T,
   steps: i32,
-  names: &[String],
 ) -> Vec<Value> {
-  let value = (setting.get)(of);
   match &setting.kind {
-    Kind::Toggle => value
-      .as_bool()
-      .map_or_else(Vec::new, |is_on| vec![Value::Bool(!is_on)]),
-    Kind::Number {
-      min,
-      max,
-      step,
-      unset,
-      ..
-    } => stepped_number(
-      value.as_f64(),
+    Kind::Number { min, max, step, .. } => stepped_number(
+      (setting.get)(of).as_f64(),
       steps,
       (*min, *max, *step),
-      unset.map(|(_, fallback)| fallback(of)),
     )
     .into_iter()
     .collect(),
@@ -483,14 +496,6 @@ fn candidates<T: Clone>(
       let at = options
         .iter()
         .position(|option| is_same_option(setting, of, option));
-      cycled(&options, at, steps)
-    }
-    Kind::LayoutName => {
-      let options = names
-        .iter()
-        .map(|name| Value::String(name.clone()))
-        .collect::<Vec<_>>();
-      let at = options.iter().position(|option| *option == value);
       cycled(&options, at, steps)
     }
   }
@@ -526,23 +531,16 @@ fn cycled(options: &[Value], at: Option<usize>, steps: i32) -> Vec<Value> {
 }
 
 /// The number `steps` on from `current` on the grid of `step`, within
-/// `min` and `max`; `null` below `min` for a setting that can be unset,
-/// which steps up to `fallback`. `None` when it can't go further.
-#[allow(clippy::cast_precision_loss)]
+/// `min` and `max`. `None` when it can't go further.
 fn stepped_number(
   current: Option<f64>,
   steps: i32,
   (min, max, step): (f64, f64, f64),
-  fallback: Option<f64>,
 ) -> Option<Value> {
   // Room for floats that land a hair off the grid, e.g. an `f32`'s 0.35.
   const SLACK: f64 = 1e-6;
 
-  let Some(current) = current else {
-    return fallback
-      .filter(|_| steps > 0)
-      .map(|fallback| number_value(fallback.clamp(min, max), step));
-  };
+  let current = current?;
 
   let at = current / step;
   let next = if steps > 0 {
@@ -551,14 +549,7 @@ fn stepped_number(
     (at - SLACK).ceil() + f64::from(steps)
   } * step;
 
-  let next = if next < min - SLACK * step {
-    if fallback.is_some() {
-      return Some(Value::Null);
-    }
-    min
-  } else {
-    next.min(max)
-  };
+  let next = next.clamp(min, max);
 
   ((next - current).abs() > SLACK * step).then(|| number_value(next, step))
 }
@@ -657,7 +648,6 @@ fn changed_text<T: Clone>(
     return None;
   }
   match &setting.kind {
-    Kind::Toggle | Kind::LayoutName => serde_json::to_string(&value).ok(),
     Kind::Number { step, .. } => Some(value.as_f64().map_or_else(
       || "null".to_string(),
       |number| number_text(number, *step),
@@ -716,15 +706,6 @@ fn is_same(
   Ok(serde_json::to_value(a)? == serde_json::to_value(b)?)
 }
 
-fn layout_names(overview: &OverviewConfig) -> Vec<String> {
-  overview
-    .layouts
-    .0
-    .iter()
-    .map(|named| named.name.clone())
-    .collect()
-}
-
 fn file_name(path: &std::path::Path) -> String {
   path.file_name().map_or_else(
     || path.display().to_string(),
@@ -738,14 +719,14 @@ mod tests {
 
   use wm_common::{OverviewConfig, ParsedConfig};
   use wm_platform::{
-    Color, OverviewLayout, OverviewSettingId, OverviewSettings,
-    OverviewSettingsAction,
+    Color, OverviewSettingId, OverviewSettings, OverviewSettingsAction,
+    OverviewTransition,
   };
 
   use super::{
-    candidates, catalogue::Kind, layout_names, number_text,
-    stepped_number, with_edited, OpenOverview, SettingsSession, Target,
-    GENERAL, GENERAL_BASE, LAYOUT,
+    catalogue::{Kind, SETTINGS},
+    number_text, stepped_number, with_edited, OpenOverview,
+    SettingsSession,
   };
   use crate::{
     config_edit,
@@ -753,22 +734,20 @@ mod tests {
     user_config::UserConfig,
   };
 
-  /// A main config file with every layout named, but little else set.
-  const MAIN: &str = "overview:\n  layout: \"expose\"\n  layouts:\n    \
-                      activities:\n      windows: \"normal\"\n    stack:\n      \
-                      workspaces: \"vertical\"\n      windows: \"normal\"\n    \
-                      expose:\n      margin: 32\n";
+  /// A main config file with a few settings of the overview set.
+  const MAIN: &str =
+    "overview:\n  transition: \"rise\"\n  margin: 32\n  look:\n    \
+     corner_radius: 10\n";
 
   fn open() -> OpenOverview {
-    let color = Color {
-      r: 1,
-      g: 2,
-      b: 3,
-      a: 255,
-    };
     OpenOverview {
-      accent: color,
-      frame_color: color,
+      preset: None,
+      accent: Color {
+        r: 1,
+        g: 2,
+        b: 3,
+        a: 255,
+      },
     }
   }
 
@@ -787,17 +766,15 @@ mod tests {
 
   /// Every setting's id.
   fn ids() -> impl Iterator<Item = OverviewSettingId> {
-    (0..LAYOUT.len())
-      .map(|index| OverviewSettingId(u32::try_from(index).unwrap_or(0)))
-      .chain((0..GENERAL.len()).map(|index| {
-        OverviewSettingId(GENERAL_BASE + u32::try_from(index).unwrap_or(0))
-      }))
+    (0..SETTINGS.len()).map(|index| {
+      OverviewSettingId(u32::try_from(index).unwrap_or(u32::MAX))
+    })
   }
 
-  fn session_on(layout: usize) -> SettingsSession {
+  fn shown_session() -> SettingsSession {
     let mut session = SettingsSession::default();
     let mut config = UserConfig::from_parsed(ParsedConfig::default());
-    session.act(OverviewSettingsAction::Show { layout }, &mut config);
+    session.act(OverviewSettingsAction::Show, &mut config, &mut None);
     session
   }
 
@@ -818,20 +795,24 @@ mod tests {
     )
   }
 
+  fn inert(panel: &OverviewSettings, label: &str) -> Option<String> {
+    panel
+      .rows()
+      .find(|row| row.label == label)
+      .and_then(|row| row.inert.clone())
+  }
+
   fn id_of(key: &str) -> OverviewSettingId {
     ids()
-      .find(|id| match Target::of(*id) {
-        Some(Target::Layout(setting)) => setting.key == key,
-        Some(Target::General(setting)) => setting.key == key,
-        None => false,
-      })
-      .unwrap_or_else(|| panic!("no setting {key}"))
+      .zip(SETTINGS)
+      .find(|(_, setting)| setting.key == key)
+      .map_or_else(|| panic!("no setting {key}"), |(id, _)| id)
   }
 
   #[test]
   fn every_option_is_one_its_setting_takes() {
     let overview = OverviewConfig::default();
-    for setting in GENERAL {
+    for setting in SETTINGS {
       if let Kind::Choice { options, .. } | Kind::Color { options, .. } =
         &setting.kind
       {
@@ -846,48 +827,32 @@ mod tests {
         }
       }
     }
-    for setting in LAYOUT {
-      if let Kind::Choice { options, .. } | Kind::Color { options, .. } =
-        &setting.kind
-      {
-        for option in *options {
-          let value = serde_json::from_str(option).expect("JSON");
-          let mut changed = OverviewLayout::default();
-          assert!(
-            (setting.set)(&mut changed, value).is_ok(),
-            "{}: {option}",
-            setting.key
-          );
-        }
-      }
-    }
   }
 
-  /// Each setting, stepped either way on each layout, saves into the
-  /// files as the overview shows it, with no key the config ignores.
+  /// Each setting, stepped either way, saves into the files as the
+  /// overview shows it, with no key the config ignores.
   #[test]
   fn every_step_saves_as_shown() {
     let files = vec![main_file(MAIN)];
-    let base = config_of(&files);
+    for id in ids() {
+      for steps in [1, -1, 5] {
+        let mut config = config_of(&files);
+        let mut session = shown_session();
+        session.act(
+          OverviewSettingsAction::Step { id, steps },
+          &mut config,
+          &mut None,
+        );
 
-    for layout in 0..base.value.overview.layouts.0.len() {
-      for id in ids() {
-        for steps in [1, -1, 5] {
-          let mut config = config_of(&files);
-          let mut session = session_on(layout);
-          session
-            .act(OverviewSettingsAction::Step { id, steps }, &mut config);
-
-          let edits = session.changes(&config.value.overview);
-          let edited =
-            config_edit::edited_files(&files, &edits).expect("edits");
-          let saved = config_of(&with_edited(&files, &edited));
-          assert!(
-            super::is_same(&saved.value.overview, &config.value.overview)
-              .unwrap_or(false),
-            "layout {layout}, {id:?} by {steps}: {edits:?}"
-          );
-        }
+        let edits = session.changes(&config.value.overview, None);
+        let edited =
+          config_edit::edited_files(&files, &edits).expect("edits");
+        let saved = config_of(&with_edited(&files, &edited));
+        assert!(
+          super::is_same(&saved.value.overview, &config.value.overview)
+            .unwrap_or(false),
+          "{id:?} by {steps}: {edits:?}"
+        );
       }
     }
   }
@@ -899,116 +864,83 @@ mod tests {
       value.and_then(|value| value.as_f64())
     };
 
-    assert_eq!(
-      number(stepped_number(Some(30.0), 1, grid, None)),
-      Some(32.0)
-    );
-    assert_eq!(
-      number(stepped_number(Some(30.0), -1, grid, None)),
-      Some(28.0)
-    );
-    assert_eq!(
-      number(stepped_number(Some(32.0), 5, grid, None)),
-      Some(52.0)
-    );
-    assert_eq!(
-      number(stepped_number(Some(10.0), -5, grid, None)),
-      Some(8.0)
-    );
-    assert_eq!(stepped_number(Some(120.0), 1, grid, None), None);
-    assert_eq!(stepped_number(Some(8.0), -1, grid, None), None);
+    assert_eq!(number(stepped_number(Some(30.0), 1, grid)), Some(32.0));
+    assert_eq!(number(stepped_number(Some(30.0), -1, grid)), Some(28.0));
+    assert_eq!(number(stepped_number(Some(32.0), 5, grid)), Some(52.0));
+    assert_eq!(number(stepped_number(Some(10.0), -5, grid)), Some(8.0));
+    assert_eq!(stepped_number(Some(120.0), 1, grid), None);
+    assert_eq!(stepped_number(Some(8.0), -1, grid), None);
+    assert_eq!(stepped_number(None, 1, grid), None);
 
     // As an `f32` field reads 0.35.
-    let fraction = (0.0, 0.8, 0.05);
-    let bounce = f64::from(0.35_f32);
-    assert_eq!(
-      number(stepped_number(Some(bounce), 1, fraction, None)),
-      Some(0.4)
-    );
-    assert_eq!(
-      number(stepped_number(Some(bounce), -1, fraction, None)),
-      Some(0.3)
-    );
+    let fraction = (0.0, 1.0, 0.05);
+    let dim = f64::from(0.35_f32);
+    assert_eq!(number(stepped_number(Some(dim), 1, fraction)), Some(0.4));
+    assert_eq!(number(stepped_number(Some(dim), -1, fraction)), Some(0.3));
 
-    // One that can be unset goes below its least to `null`, and back up
-    // to what it then takes.
-    let ms = (0.0, 1000.0, 20.0);
-    assert_eq!(
-      stepped_number(Some(0.0), -1, ms, Some(260.0)),
-      Some(serde_json::Value::Null)
-    );
-    assert_eq!(
-      number(stepped_number(None, 1, ms, Some(260.0))),
-      Some(260.0)
-    );
-    assert_eq!(stepped_number(None, -1, ms, Some(260.0)), None);
-
-    assert_eq!(number_text(bounce, 0.05), "0.35");
+    assert_eq!(number_text(dim, 0.05), "0.35");
     assert_eq!(number_text(48.0, 4.0), "48");
     assert_eq!(number_text(0.0, 0.05), "0");
     assert_eq!(number_text(0.125, 0.05), "0.125");
   }
 
   #[test]
-  fn choices_go_round_and_combine_with_every_other() {
+  fn choices_go_round() {
     let mut config = config_of(&[main_file(MAIN)]);
-    let expose = 2;
-    let mut session = session_on(expose);
-    let workspaces = id_of("workspaces");
+    let mut session = shown_session();
+    let transition = id_of("transition");
 
-    // From `top` back round to the lists, keeping the spread windows.
     session.act(
       OverviewSettingsAction::Step {
-        id: workspaces,
-        steps: -1,
-      },
-      &mut config,
-    );
-    let shown = panel(&session, &config);
-    assert_eq!(row_value(&shown, "workspaces").0, "horizontal");
-    assert_eq!(row_value(&shown, "windows").0, "spread");
-    assert!(shown.note.is_none());
-
-    // A list's windows spread too, over the selected workspace's card.
-    let stack = 1;
-    let mut session = session_on(stack);
-    session.act(
-      OverviewSettingsAction::Step {
-        id: id_of("windows"),
+        id: transition,
         steps: 1,
       },
       &mut config,
+      &mut None,
     );
-    let shown = panel(&session, &config);
-    assert_eq!(row_value(&shown, "windows").0, "spread");
-    assert!(shown.note.is_none());
-    let letter_hints =
-      shown.rows().find(|row| row.label == "letter_hints");
-    assert!(letter_hints.is_some_and(|row| row.inert.is_none()));
+    assert_eq!(config.value.overview.transition, OverviewTransition::None);
+    session.act(
+      OverviewSettingsAction::Step {
+        id: transition,
+        steps: 1,
+      },
+      &mut config,
+      &mut None,
+    );
+    assert_eq!(config.value.overview.transition, OverviewTransition::Zoom);
+    session.act(
+      OverviewSettingsAction::Step {
+        id: transition,
+        steps: -1,
+      },
+      &mut config,
+      &mut None,
+    );
+    assert_eq!(config.value.overview.transition, OverviewTransition::None);
   }
 
   #[test]
   fn the_panel_lists_every_setting_and_marks_changes() {
     let mut config = config_of(&[main_file(MAIN)]);
-    let expose = 2;
-    let mut session = session_on(expose);
+    let mut session = shown_session();
 
     let shown = panel(&session, &config);
-    assert_eq!(shown.groups[0].title, "Layout · expose");
+    let titles = shown
+      .groups
+      .iter()
+      .map(|group| group.title.as_str())
+      .collect::<Vec<_>>();
+    assert_eq!(titles, ["Cards", "Motion", "Overview", "Search", "Look"]);
+    assert_eq!(shown.row_count(), SETTINGS.len());
     assert_eq!(row_value(&shown, "margin"), ("32 px".to_string(), false));
-    // Every setting, those doing nothing as things are dimmed, with why.
-    assert_eq!(shown.row_count(), LAYOUT.len() + GENERAL.len());
-    let inert = |shown: &OverviewSettings, label: &str| {
-      shown
-        .rows()
-        .find(|row| row.label == label)
-        .and_then(|row| row.inert.clone())
-    };
-    assert!(inert(&shown, "zoom").is_some_and(|why| why.contains("list")));
-    assert_eq!(inert(&shown, "window_gap"), None);
-    assert!(inert(&shown, "wallpaper.blur").is_some());
+    assert_eq!(row_value(&shown, "lean").0, "6\u{b0}");
     // The accent is the border color's until set.
     assert_eq!(row_value(&shown, "look.colors.accent").0, "border color");
+    // A delay does nothing without a corner.
+    assert!(inert(&shown, "hot_corner.delay_ms").is_some());
+    // An order does nothing without a delay between cards.
+    assert!(inert(&shown, "open.order").is_some());
+    assert_eq!(inert(&shown, "card_scale"), None);
 
     let margin = id_of("margin");
     let radius = id_of("look.corner_radius");
@@ -1018,6 +950,7 @@ mod tests {
         steps: 1,
       },
       &mut config,
+      &mut None,
     );
     session.act(
       OverviewSettingsAction::Step {
@@ -1025,79 +958,33 @@ mod tests {
         steps: -5,
       },
       &mut config,
+      &mut None,
     );
     let shown = panel(&session, &config);
-    assert_eq!(row_value(&shown, "margin"), ("36 px".to_string(), true));
+    assert_eq!(row_value(&shown, "margin"), ("40 px".to_string(), true));
     assert_eq!(
       row_value(&shown, "look.corner_radius"),
-      ("9 px".to_string(), true)
+      ("5 px".to_string(), true)
     );
     assert_eq!(shown.unsaved, 2);
 
-    session.act(OverviewSettingsAction::Revert(margin), &mut config);
+    session.act(
+      OverviewSettingsAction::Revert(margin),
+      &mut config,
+      &mut None,
+    );
     let shown = panel(&session, &config);
     assert_eq!(row_value(&shown, "margin"), ("32 px".to_string(), false));
     assert_eq!(shown.unsaved, 1);
 
-    session.act(OverviewSettingsAction::RevertAll, &mut config);
+    session.act(OverviewSettingsAction::RevertAll, &mut config, &mut None);
     assert_eq!(panel(&session, &config).unsaved, 0);
     assert!(
-      (config.value.overview.look.corner_radius - 14.0).abs() < 1e-6
+      (config.value.overview.look.corner_radius - 10.0).abs() < 1e-6
     );
 
-    // Gone once closed, and once loaded again.
-    session.act(OverviewSettingsAction::Close, &mut config);
+    session.act(OverviewSettingsAction::Close, &mut config, &mut None);
     assert!(session.panel(&config, &open()).is_none());
-  }
-
-  /// Window features work on laid-out windows; on a list's cards only
-  /// picking on release does.
-  #[test]
-  fn window_features_are_live_wherever_a_scene_shows_them() {
-    let config = config_of(&[main_file(MAIN)]);
-    let inert = |layout: usize, label: &str| {
-      panel(&session_on(layout), &config)
-        .rows()
-        .find(|row| row.label == label)
-        .and_then(|row| row.inert.clone())
-    };
-    let (activities, stack) = (0, 1);
-    for label in ["window_titles", "letter_hints", "minimized_windows"] {
-      assert_eq!(inert(activities, label), None, "{label}");
-      assert!(inert(stack, label).is_some(), "{label}");
-    }
-    assert_eq!(inert(stack, "pick_on_release"), None);
-    // A search spreads laid-out windows as `arrange` has them.
-    assert_eq!(inert(activities, "arrange"), None);
-  }
-
-  #[test]
-  fn layout_names_step_through_the_layouts() {
-    let mut config = config_of(&[main_file(MAIN)]);
-    let mut session = session_on(0);
-    assert_eq!(
-      layout_names(&config.value.overview),
-      ["activities", "stack", "expose"]
-    );
-
-    session.act(
-      OverviewSettingsAction::Step {
-        id: id_of("layout"),
-        steps: 1,
-      },
-      &mut config,
-    );
-    assert_eq!(config.value.overview.layout, "activities");
-    assert!(candidates(
-      match Target::of(id_of("layout")) {
-        Some(Target::General(setting)) => setting,
-        _ => panic!("a setting of the overview"),
-      },
-      &config.value.overview,
-      0,
-      &layout_names(&config.value.overview),
-    )
-    .is_empty());
   }
 
   /// A folder of its own for test `name`, with the sample config in it.
@@ -1120,20 +1007,12 @@ mod tests {
     let (folder, mut config) = sample_folder("save");
     let overview_file = folder.join("overview.yaml");
     let before = read(&overview_file);
-    let expose = config
-      .value
-      .overview
-      .layouts
-      .0
-      .iter()
-      .position(|named| named.name == "expose")
-      .expect("the expose layout");
-    let mut session = session_on(expose);
+    let mut session = shown_session();
 
     for (key, steps) in [
       ("margin", 1),
       ("look.corner_radius", -2),
-      ("animation.bounce", 3),
+      ("hot_corner.delay_ms", 2),
     ] {
       session.act(
         OverviewSettingsAction::Step {
@@ -1141,9 +1020,10 @@ mod tests {
           steps,
         },
         &mut config,
+        &mut None,
       );
     }
-    session.act(OverviewSettingsAction::Save, &mut config);
+    session.act(OverviewSettingsAction::Save, &mut config, &mut None);
     let shown = panel(&session, &config);
     assert_eq!(
       shown.note.as_ref().map(|note| note.text.as_str()),
@@ -1151,23 +1031,18 @@ mod tests {
     );
     assert_eq!(shown.unsaved, 0);
 
-    // `bounce` isn't in the sample, so goes after the animation's last
-    // setting, before its closing comments.
+    // `hot_corner` is only commented in the sample, so it is added as a
+    // block of its own; the rest change in place.
     let after = read(&overview_file);
-    let lines = after.lines().collect::<Vec<_>>();
-    let bounce = lines
-      .iter()
-      .position(|line| *line == "    bounce: 0.15")
-      .expect("bounce written");
-    assert_eq!(lines[bounce - 1], "    chrome_from: 0.3");
+    assert!(after.contains("delay_ms: 400"), "{after}");
     let changed = before
       .lines()
-      .zip(lines.iter().enumerate().filter(|(at, _)| *at != bounce))
-      .filter(|(before, (_, after))| before != *after)
-      .map(|(_, (_, after))| after.trim())
+      .zip(after.lines())
+      .filter(|(before, after)| before != after)
+      .map(|(_, after)| after.trim())
+      .take(2)
       .collect::<Vec<_>>();
-    assert_eq!(changed, ["margin: 36", "corner_radius: 12"]);
-    assert_eq!(lines.len(), before.lines().count() + 1);
+    assert_eq!(changed, ["margin: 72", "corner_radius: 12"]);
 
     let reloaded =
       UserConfig::new(Some(folder.join("config.yaml"))).expect("a config");
@@ -1184,20 +1059,76 @@ mod tests {
         steps: 1,
       },
       &mut config,
+      &mut None,
     );
-    std::fs::write(
-      &overview_file,
-      after.replace("window_gap: 24", "window_gap: 20"),
-    )
-    .expect("a write");
-    session.act(OverviewSettingsAction::Save, &mut config);
+    let changed = after.replace("lean: 6", "lean: 8");
+    assert_ne!(changed, after);
+    std::fs::write(&overview_file, changed).expect("a write");
+    session.act(OverviewSettingsAction::Save, &mut config, &mut None);
     let note = panel(&session, &config).note.expect("a note");
     assert!(
       note.is_error && note.text.contains("reload"),
       "{}",
       note.text
     );
-    assert!(read(&overview_file).contains("margin: 36"));
+    assert!(read(&overview_file).contains("margin: 72"));
+
+    let _ = std::fs::remove_dir_all(&folder);
+  }
+
+  #[test]
+  fn the_panel_switches_presets_and_saves_into_the_one_shown() {
+    let (folder, _) = sample_folder("presets");
+    let overview_file = folder.join("overview.yaml");
+    let mut contents = read(&overview_file);
+    contents.push_str("  presets:\n    fast:\n      duration_ms: 200\n");
+    std::fs::write(&overview_file, contents).expect("a write");
+    let mut config =
+      UserConfig::new(Some(folder.join("config.yaml"))).expect("a config");
+    let margin = config.value.overview.margin;
+    let mut session = shown_session();
+
+    let mut preset = None;
+    let switched = session.act(
+      OverviewSettingsAction::Step {
+        id: super::PRESET_ROW,
+        steps: 1,
+      },
+      &mut config,
+      &mut preset,
+    );
+    assert!(switched);
+    assert_eq!(preset.as_deref(), Some("fast"));
+
+    session.act(
+      OverviewSettingsAction::Step {
+        id: id_of("margin"),
+        steps: 1,
+      },
+      &mut config,
+      &mut preset,
+    );
+    // Not switched away from with changes unsaved.
+    let mut other = preset.clone();
+    session.act(
+      OverviewSettingsAction::Step {
+        id: super::PRESET_ROW,
+        steps: 1,
+      },
+      &mut config,
+      &mut other,
+    );
+    assert_eq!(other, preset);
+
+    session.act(OverviewSettingsAction::Save, &mut config, &mut preset);
+    let after = read(&overview_file);
+    assert!(after.contains("      margin: 72"), "{after}");
+    let reloaded =
+      UserConfig::new(Some(folder.join("config.yaml"))).expect("a config");
+    let overview = &reloaded.value.overview;
+    assert!((overview.margin - margin).abs() < f32::EPSILON);
+    assert!((overview.preset(Some("fast")).margin - 72.0).abs() < 1e-3);
+    assert_eq!(overview.preset(Some("fast")).duration_ms, 200);
 
     let _ = std::fs::remove_dir_all(&folder);
   }

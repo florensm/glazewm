@@ -711,7 +711,7 @@ fn displayed_scrolling_workspaces(
       workspace.layout() == Layout::Scrolling && workspace.is_displayed()
     })
     .filter_map(|workspace| {
-      let clip = workspace.monitor()?.native_properties().working_area;
+      let clip = workspace.monitor()?.working_area();
       Some((workspace, clip))
     })
     .collect()

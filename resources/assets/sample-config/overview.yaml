@@ -1,41 +1,142 @@
-# Opened by `toggle-overview`. As set here, it is a calm, OS-like exposé:
-# the desktop zooms out onto a rounded slab of wallpaper, the windows gather
-# in the middle, and a slim strip of the other workspaces sits along the top.
-# Every option, colors and timings included, is in docs/config/Overview.md.
+# Opened by `toggle-overview`: every workspace as a card of live windows,
+# zoomed out of the desktop. Every option is in docs/config/Overview.md.
 # F2 in the open overview changes them while you watch, and saves them here.
 overview:
-  # Layout it opens on, one of `layouts` below. Tab goes through them
-  # while open; `toggle-overview --layout <name>` opens a given one.
-  layout: "expose"
+  # Where each card goes: the front one, then each after it, the last
+  # steps repeating. Cards before it mirror those after, unless `before`
+  # is set. Unset, cards sit in rows of three. docs/config/Overview.md has
+  # every option, and examples: a curved wall, a carousel, a coverflow, a
+  # stack and a fan. This one is a stack.
+  # layout:
+  #   card_size: [0.5, 0.55]
+  #   after:
+  #     - { x: 0.03, y: -0.045, z: -0.16, opacity: 0.88 }
+  #   before:
+  #     - { z: 0.16, opacity: 0 }
+  #     - { z: 0.32 }
+  #     - { z: 0.48 }
+  #     - { z: 0.48 }
+  #   # Each card strays from its place by up to this, the same each time.
+  #   wobble: { roll: 3 }
+  # Other layouts for some monitors (numbered from 0, left to right) or
+  # workspace counts; the first rule that applies wins.
+  # layout_rules:
+  #   - monitor: 1
+  #     layout:
+  #       follow_selection: false
+  #       center: true
+  #       card_size: [0.4, 0.2]
+  #       columns: 1
+  #       after: [{ y: 0.24 }]
+  # Times the layout's card_size, from 0.5 to 2.
+  card_scale: 1
+  margin: 64
+  # How dark the wallpaper turns, from 0 to 1, and the other cards while
+  # one is selected.
+  dim: 0.45
+  selection_dim: 0.28
+  show_labels: true
+  label_size: 15
+  # Where the names go: 'below' or 'above' the cards, or on them,
+  # 'inside_top' or 'inside_bottom'.
+  # label_position: "below"
+  # How far the card under the cursor leans toward it, in degrees.
+  lean: 6
 
-  # Your layouts, by name. Each says where the workspaces go and how the
-  # selected one's windows show; everything else is optional. Add as many
-  # as you like. Every setting is in docs/config/Overview.md.
-  layouts:
-    # The windows gathered in the middle, every stack tab and minimized
-    # window included, under a slim strip of every workspace.
-    expose:
-      # 'top', 'bottom', 'left' or 'right': small previews along that
-      # edge. 'hidden': none. 'vertical' or 'horizontal': every
-      # workspace the same size, scrolled through.
-      workspaces: "top"
-      # 'spread' (side by side, to find one) or 'normal' (as on screen).
-      windows: "spread"
-      # 'small' or 'large' previews.
-      workspace_size: "small"
-      # Most of the room the windows take together (up to 1), the space
-      # kept free along the screen's edges, and between windows, in
-      # pixels.
-      max_size: 0.94
-      margin: 32
-      window_gap: 24
+  # How windows look on a card: plain tiles in place of previews, when
+  # minimized ones show ('search' while a search finds them, 'always' or
+  # 'hidden'), space around each, their corners, and a badge with their
+  # app's icon and title ('top', 'middle' or 'bottom').
+  # windows:
+  #   previews: false
+  #   minimized: "search"
+  #   gap: 6
+  #   corner_radius: 10
+  #   icons: true
+  #   titles: true
+  #   badge_position: "bottom"
 
-    # Another one, e.g. every workspace the same size, top to bottom, its
-    # size a part of the screen's width:
-    # stack:
-    #   workspaces: "vertical"
-    #   windows: "normal"
-    #   zoom: 0.5
+  # How it comes in and goes: 'zoom', 'fade', 'rise' or 'none'.
+  transition: "zoom"
+  # 'smooth', 'snappy', 'gentle', 'linear', a curve's [x1, y1, x2, y2], or
+  # a spring: 'spring' or 'spring(damping_ratio, stiffness, epsilon)'.
+  easing: "smooth"
+  # Length of its motions; 0 is instant. A spring takes its own time.
+  duration_ms: 380
+  # Moves within the open overview, as cards are selected, hovered or
+  # searched; open and close take duration_ms and easing the same way.
+  # moves:
+  #   duration_ms: 300
+  #   easing: "spring(0.7, 500)"
+
+  # Where cards come in from and go to, as changes from where they rest,
+  # one after another `stagger_ms` apart, in `order`: 'from_selected',
+  # 'to_selected', 'left_to_right', 'right_to_left', 'top_to_bottom',
+  # 'bottom_to_top' or 'random'.
+  # open:
+  #   from: { y: 0.6, roll: 30, opacity: 0 }
+  #   stagger_ms: 40
+  #   order: "from_selected"
+  # close:
+  #   to: { z: -0.5, opacity: 0 }
+  #   stagger_ms: 20
+  #   duration_ms: 250
+
+  # Whole overviews by name, each changing only what differs from the
+  # settings here. `toggle-overview --preset shelf` opens one, F2 switches
+  # between them, and `preset` sets the one it opens with.
+  # preset: "shelf"
+  # presets:
+  #   shelf:
+  #     layout:
+  #       center: true
+  #       front: { turn: 84 }
+  #       after: [{ x: 0.1, turn: 80 }]
+  #   fast:
+  #     duration_ms: 160
+  #     easing: "snappy"
+  #   # Docked along an edge of each monitor: `toggle-overview --preset side`
+  #   # docks it, and again undocks it. The windows tile beside it, and it
+  #   # stays open without the keyboard.
+  #   side:
+  #     dock: { edge: "right", size: 260 }
+  #     transition: "fade"
+  #     margin: 16
+  #     lean: 0
+  #     layout:
+  #       follow_selection: true
+  #       card_size: [0.9, 0.15]
+  #       columns: 1
+  #       after: [{ y: 0.17 }]
+  #       before: [{ y: -0.17 }]
+
+  # What it covers of each monitor: 'monitor', or 'work_area' to leave app
+  # bars and the taskbar on show.
+  # area: "monitor"
+
+  # Typing searches window titles and app names.
+  # search:
+  #   # 'top', 'middle' or 'bottom'.
+  #   position: "top"
+  #   # Also match letters in order, e.g. 'vsc' for Visual Studio Code.
+  #   fuzzy: false
+  #   # What misses look like: 'dim', 'hide' or 'none'.
+  #   misses: "dim"
+  #   # How dark cards with no hits turn.
+  #   empty_card_dim: 0
+  #   # Gather the cards with hits in the middle, hiding the rest.
+  #   gather: false
+
+  # How cards move from where the layout puts them: the selected and
+  # hovered ones, the displayed one, empty ones, some by name, and while
+  # searching, those with hits and those without. Each takes x, y, z,
+  # scale, roll, tilt, turn, orbit, bend and opacity, as changes.
+  # states:
+  #   selected: { y: -0.05, scale: 1.1 }
+  #   miss: { y: 0.3, opacity: 0 }
+  #   empty: { opacity: 0.6 }
+  #   workspaces:
+  #     "9": { y: 0.04 }
 
   # Opening the overview by resting the cursor in a corner: 'top_left',
   # 'top_right', 'bottom_left' or 'bottom_right', after `delay_ms`.
@@ -44,41 +145,15 @@ overview:
   #   delay_ms: 300
 
   look:
-    # Rounding of the cards, the wallpaper's slab and the windows on them;
-    # 0 for square corners.
+    # Rounding of the cards; 0 for square corners.
     corner_radius: 14
-    # Rings and highlights. Defaults to the focused window's border
+    # Highlights of the settings panel and search. Defaults to the focused window's border
     # color; "accent" is your Windows accent color.
     # colors:
     #   accent: "accent"
-
-  wallpaper:
-    # 'framed' (the desktop shrinks onto a rounded slab of sharp
-    # wallpaper) or 'blurred' (the wallpaper blurred and tinted over the
-    # whole screen).
-    style: "framed"
-    # Wallpaper around the windows on the slab, in pixels.
-    padding: 16
-
-  animation:
-    # How it opens and closes: 'zoom' (everything zooms out of the
-    # workspace on screen, and back into the one picked), 'fade' or 'none'.
-    style: "zoom"
-    # Stiff springs, so the zoom moves from its first frame: the open's
-    # own pace, and the close's. Names and highlights show from 30% open.
-    open_easing: "spring(1, 1400)"
-    easing: "spring(1, 1200)"
-    chrome_from: 0.3
-    # What a search moves as you type (windows spreading, growing and
-    # fading) goes at a switch's pace unless given its own: any easing,
-    # and its length; `search_ms: 0` moves it at once.
-    # search_easing: "ease_out_cubic"
-    # search_ms: 120
-
-  effects:
-    # The picked window grows a little, and other cards dim a little while
-    # one is hovered. The windows fly out as one on open; `stagger_ms`
-    # sends them out one after another instead.
-    window_lift: 0.04
-    dim: 0.12
-    stagger_ms: 0
+    # A line round the selected card, a shadow under each, the wallpaper
+    # blurred behind them, and a panel round them with the selection's name.
+    # outline: { width: 3 }
+    # shadow: { opacity: 0.45, blur: 30, offset: [0, 10] }
+    # backdrop: { blur: 40 }
+    # panel: { color: "#1c1c20b3", header: true }

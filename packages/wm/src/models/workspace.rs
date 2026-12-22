@@ -207,10 +207,7 @@ impl Workspace {
 
     // Get the delta between the monitor's bounds and its working area.
     let monitor_bounds = monitor.native_properties().bounds;
-    let working_area_delta = monitor
-      .native_properties()
-      .working_area
-      .delta(&monitor_bounds);
+    let working_area_delta = monitor.working_area().delta(&monitor_bounds);
 
     Ok(
       monitor_bounds

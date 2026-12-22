@@ -1,7 +1,7 @@
 # Animations
 
-Options in `animations.yaml`. Each kind of animation has its own section. The overview's
-animations are on [Overview](Overview.md).
+Options in `animations.yaml`. Each kind of animation has its own section. The overview's zoom
+is on [Overview](Overview.md#duration).
 
 ```yaml
 animations:
@@ -151,6 +151,7 @@ A new window appearing. Windows moving aside to make room take the same duration
   - `zoom`: grows from its center. Default.
   - `slide_left`, `slide_right`, `slide_top`, `slide_bottom`: slides in from that edge.
   - `none`: no movement; use with `opacity_from` for a plain fade-in.
+  - `flip`, `door`, `spin`: turns into place, seen in perspective (see [Turned styles](#turned-styles)).
 - `opacity_from`: opacity it starts at, `0.0` to `1.0`. `1.0` doesn't fade. Default: `0.0`.
 - `zoom_from`: for `zoom`, the size it grows from, `0.0` to `1.0`. Default: `0.85`.
 
@@ -172,8 +173,8 @@ settles.
 
 A window closing. Windows filling the gap take the same duration, with `window_resize`'s easing.
 
-- `style`: as `window_open`'s, played outwards: `zoom` shrinks, `slide_*` slides off that edge.
-  Default: `zoom`.
+- `style`: as `window_open`'s, played outwards: `zoom` shrinks, `slide_*` slides off that edge,
+  `flip`, `door` and `spin` turn away. Default: `zoom`.
 - `opacity_to`: opacity it ends at. Default: `0.0`.
 - `zoom_to`: for `zoom`, the size it shrinks to. Default: `0.85`.
 
@@ -194,7 +195,8 @@ A window minimizing, played backwards when it is restored (easing included, so a
 minimize restores easing out). Only for minimizes the WM does itself, e.g. `toggle-minimized`
 (`alt+m`), not the title bar's button.
 
-- `style`, `opacity_to`, `zoom_to`: as `window_close`'s.
+- `style`, `opacity_to`, `zoom_to`: as `window_close`'s. With `flip`, `door` or `spin`, the restore
+  fades in place instead: a minimized window can't be captured.
 
 Default: off.
 
@@ -207,6 +209,25 @@ animations:
     style: "zoom"
     opacity_to: 0.0
     zoom_to: 0.85
+```
+
+### Turned styles
+
+`flip` turns the window about its vertical middle until it is edge-on, `door` swings it away about
+its left edge, and `spin` turns it in its own plane while it shrinks a little. Combine them with
+`opacity_from`/`opacity_to` to fade as well.
+
+A thumbnail can't be turned, so these draw the window from a live capture of it
+(`Windows.Graphics.Capture`). Its first frame takes a few frames to arrive, so an opening window
+shows a moment later, and a closing one starts turning a moment later. A window that can't be
+captured, e.g. an elevated app's when the WM isn't elevated, fades in place instead.
+
+```yaml
+animations:
+  window_open:
+    style: "flip"
+  window_close:
+    style: "door"
 ```
 
 ## Workspace switch
@@ -289,7 +310,7 @@ All default to `"none"`.
 
 ### Color
 
-A hex [color](Colors.md) for every burst, the overview's too. Default: each window's border
+A hex [color](Colors.md) for every burst. Default: each window's border
 color.
 
 ```yaml

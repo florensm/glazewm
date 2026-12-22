@@ -7,7 +7,7 @@ use std::{
 use anyhow::Context;
 use uuid::Uuid;
 use wm_common::{ContainerDto, MonitorDto};
-use wm_platform::{Display, Rect};
+use wm_platform::{Display, OverviewDock, Rect};
 
 use crate::{
   impl_common_getters, impl_container_debug,
@@ -28,6 +28,7 @@ struct MonitorInner {
   child_focus_order: VecDeque<Uuid>,
   native: Display,
   native_properties: NativeMonitorProperties,
+  dock: Option<OverviewDock>,
 }
 
 impl Monitor {
@@ -42,6 +43,7 @@ impl Monitor {
       child_focus_order: VecDeque::new(),
       native: native_display,
       native_properties,
+      dock: None,
     };
 
     Self(Rc::new(RefCell::new(monitor)))
@@ -70,6 +72,27 @@ impl Monitor {
     native_properties: NativeMonitorProperties,
   ) {
     self.0.borrow_mut().native_properties = native_properties;
+  }
+
+  /// Where its windows tile: its working area, less the strip of the
+  /// overview docked on it, if any.
+  pub fn working_area(&self) -> Rect {
+    let inner = self.0.borrow();
+    let properties = &inner.native_properties;
+    match &inner.dock {
+      Some(dock) => {
+        dock.rest(&properties.working_area, properties.scale_factor)
+      }
+      None => properties.working_area.clone(),
+    }
+  }
+
+  /// Docks an overview on it, or none. Returns whether that changed.
+  pub fn set_dock(&self, dock: Option<OverviewDock>) -> bool {
+    let mut inner = self.0.borrow_mut();
+    let is_changed = inner.dock != dock;
+    inner.dock = dock;
+    is_changed
   }
 
   pub fn displayed_workspace(&self) -> Option<Workspace> {
@@ -127,7 +150,7 @@ impl Monitor {
       device_name: self.native_properties().device_name,
       device_path: self.native_properties().device_path,
       hardware_id: self.native_properties().hardware_id,
-      working_rect: self.native_properties().working_area,
+      working_rect: self.working_area(),
     }))
   }
 }

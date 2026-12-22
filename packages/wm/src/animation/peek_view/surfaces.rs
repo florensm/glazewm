@@ -16,7 +16,7 @@ use super::{
 };
 use crate::{
   animation::state::WindowAnimationState,
-  models::WindowContainer,
+  models::{Monitor, WindowContainer},
   traits::{CommonGetters, PositionGetters, WindowGetters},
   user_config::UserConfig,
   wm_state::WmState,
@@ -564,6 +564,20 @@ pub(super) fn surface_monitor_clips(
   }
 }
 
+/// Drops the unused surfaces that no longer fit a monitor: peek surfaces
+/// span a monitor each, or its working area for columns; a workspace
+/// switch's span a working area each.
+pub(crate) fn retain_monitor_surfaces(state: &mut WmState) {
+  let clips = surface_clips(state);
+  state.animation_manager.peeks.retain_surfaces(&clips);
+  let areas = state
+    .monitors()
+    .iter()
+    .map(Monitor::working_area)
+    .collect::<Vec<_>>();
+  state.animation_manager.peeks.retain_switch_surfaces(&areas);
+}
+
 /// Every monitor's rect and working area: the clips tiles' and columns'
 /// surfaces span. Both kinds, so a surface made for a tile never drops an
 /// unused column surface as off the monitors, nor the other way round.
@@ -576,7 +590,7 @@ pub(crate) fn surface_clips(state: &WmState) -> Vec<Rect> {
         .to_rect()
         .ok()
         .into_iter()
-        .chain([monitor.native_properties().working_area])
+        .chain([monitor.working_area()])
     })
     .collect()
 }

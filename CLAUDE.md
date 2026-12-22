@@ -28,7 +28,8 @@ in the glossary at the top of `wm/src/animation/mod.rs`. Feature docs (full refe
 - `layout/`: where tiles go (`split`, `dwindle`, `scrolling`, `edge_resize`, drops).
 - `animation/peek_view/`: moves, opens, closes, resizes on peeks. `motions` (putting windows on
   peeks), `surfaces` (per-monitor surfaces, stacking), `ready` (kept peeks), `overlays` (copies
-  moving with peeks), `stretch` (scaled drawing while resizing).
+  moving with peeks), `stretch` (scaled drawing while resizing), `turn` (turned opens and closes
+  over peeks).
 - `animation/manager/`: the per-frame tick (`mod.rs`), `frame_timer` (timer thread, vsync),
   `workspace_switch` (switch surrogates), `edge_colors` (fill colors).
 - `animation/scroll_view.rs`: scrolling-layout columns reaching onto other monitors.
@@ -41,12 +42,17 @@ in the glossary at the top of `wm/src/animation/mod.rs`. Feature docs (full refe
 
 `packages/wm-platform/src/` (every Windows API call):
 
-- `overview/`: the overview's model, state, layout and look; `settings.rs` is the settings
-  panel's model and layout; `native/` is its runtime (thread, screens, cards).
+- `overview/`: the overview (ADR-0004). `model` (the WM's contract), `mod` (thread, messages),
+  `screen` (a monitor's composition tree), `card`/`face`/`window_visual` (a workspace's card,
+  its windows as captures), `captures`, `layout/` (pure, tested: `places` is the one layout, the
+  config's chain of places; `examples` checks the docs' layout examples), `motion` (compositor
+  animations), `pacer` (per-frame thumbnail moves), `input`/`picking`/`drag`/`search`, and the
+  settings panel (`settings`, `settings_panel`, `settings_paint`, `settings_keys`).
 - `listeners/`: keyboard, mouse, window, display and grab input. `overlays/`: border, backdrop,
   drop indicator windows. `tab_bar/`: stack tab bar window, layout, painting.
 - `window_peek.rs`, `peek_surface.rs`, `native_surrogate.rs`, `workspace_surrogate.rs`,
-  `dwm_thumbnail.rs`: stand-ins' windows and DWM thumbnails.
+  `dwm_thumbnail.rs`: stand-ins' windows and DWM thumbnails. `turned_stand_in.rs`: windows turned
+  in 3D from a capture (`platform_impl/windows/window_capture.rs`, `turned_visual.rs`).
 - `companion/`: other apps' windows drawn over ours (e.g. shades). `perf.rs`: the profiler.
 - `platform_impl/windows/`: low-level Win32 and composition code.
 

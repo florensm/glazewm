@@ -11,6 +11,7 @@ mod overlays;
 mod ready;
 mod stretch;
 mod surfaces;
+mod turn;
 
 use std::{
   collections::{HashMap, HashSet},
@@ -43,12 +44,13 @@ use stretch::{
   is_same_size, resizes_at_start, restretched, sampled_size, Stretch,
 };
 pub use surfaces::keep_over_neighbours;
-pub(crate) use surfaces::surface_clips;
 use surfaces::{
   keeps_rest_hosted, lanes_meet, rank, rests, Lane, Level, Stacking,
   Tenancy,
 };
 pub(super) use surfaces::{out_of_order, Host};
+pub(crate) use surfaces::{retain_monitor_surfaces, surface_clips};
+use turn::Turned;
 use uuid::Uuid;
 use wm_common::{EasingFunction, EffectSet, WindowTransitionParams};
 use wm_platform::{
@@ -192,6 +194,8 @@ pub(super) struct Entry {
   /// it moves, as a fullscreen toggle's is (see
   /// [`keep_over_neighbours`]).
   over_neighbours: bool,
+  /// What draws its window turned, for a transit by a turned style.
+  turned: Option<Turned>,
 }
 
 /// A second pinned peek of a tile moving onto another monitor, cut at the
@@ -362,7 +366,9 @@ impl Entry {
   /// its transit at `now` if it has one, or scaled as it is if it
   /// stretches.
   fn draw(&mut self, rect: &Rect, now: Instant) {
-    if self.transit.is_none() && self.draw_stretched(rect, now) {
+    if self.draw_turned(rect, now)
+      || (self.transit.is_none() && self.draw_stretched(rect, now))
+    {
       self.rect = rect.clone();
       return;
     }
@@ -383,6 +389,66 @@ impl Entry {
       }
     }
     self.rect = rect.clone();
+  }
+
+  /// Draws a transit by a turned style on its `Turned`, at `rect`, its
+  /// peek hidden under it. Returns whether the peek is left out, and
+  /// otherwise draws it as usual: a leaving window while its capture has
+  /// no frame yet, in the tick its stand-in goes up over it, and every
+  /// window as its transit ends, flat under its stand-in for the
+  /// hand-back.
+  fn draw_turned(&mut self, rect: &Rect, now: Instant) -> bool {
+    let Some(transit) = &self.transit else {
+      self.turned = None;
+      return false;
+    };
+    let Some(turned) = self.turned.as_mut() else {
+      return false;
+    };
+    let is_entering = transit.direction == Direction::In;
+
+    if turned.has_frame() {
+      let frac = transit.frame_at(rect, now).map_or(0.0, |(_, frac)| frac);
+      let opacity = f32::from(self.opacity) / f32::from(u8::MAX) * frac;
+      let was_up = turned.place(
+        &self.peek.frame_at(rect),
+        transit.amount_at(now),
+        opacity,
+      );
+      if transit.is_complete() || (!was_up && !is_entering) {
+        return false;
+      }
+    } else if !is_entering {
+      return false;
+    }
+
+    for (peek, _) in self.peeks_mut() {
+      peek.hide();
+    }
+    true
+  }
+
+  /// Whether its transit's clock may start: at once, or for a turned one,
+  /// once its capture's first frame is up, or once waited for too long,
+  /// when it plays as a fade instead.
+  fn may_start_transit(&mut self, now: Instant) -> bool {
+    let Some(turned) = &self.turned else {
+      return true;
+    };
+    if turned.has_waited_out(now) {
+      tracing::debug!(
+        "No captured frame came; fading instead of turning."
+      );
+      self.turned = None;
+      return true;
+    }
+    turned.has_frame()
+  }
+
+  /// Whether a leaving window may be cloaked under its peek: not while it
+  /// waits to turn, which shows it as it is until its stand-in covers it.
+  fn may_cloak(&self) -> bool {
+    self.turned.as_ref().is_none_or(Turned::is_up)
   }
 
   /// Whether a moving entry may land at `now`: its motion and transit
@@ -960,8 +1026,10 @@ impl PeekView {
             peek.refresh_companion();
           }
           entry.motion.start_clock(clock_origin);
-          if let Some(transit) = &entry.transit {
-            transit.clock.start_clock(clock_origin);
+          if entry.may_start_transit(now) {
+            if let Some(transit) = &entry.transit {
+              transit.clock.start_clock(clock_origin);
+            }
           }
           let (rect, _) = entry.motion.current_state_at(now);
           if let Some(stretch) = &mut entry.stretch {
@@ -1025,7 +1093,9 @@ impl PeekView {
           // Cloaked as its peek takes over, a tick after the peek went up
           // under it; given its alpha back a tick later, as a moving one.
           let draw_scope = perf::scope(Stage::PeekDraw);
+          let may_cloak = entry.may_cloak();
           match entry.departing.as_mut() {
+            Some(departing) if departing.awaits_cloak && !may_cloak => {}
             Some(departing) if departing.awaits_cloak => {
               entry.peek.take_over(&departing.native);
               let cloak_scope = perf::scope(Stage::TakeOverCloak);
@@ -1068,8 +1138,15 @@ impl PeekView {
             peek.show_window();
             peek.refresh_companion();
           }
-          if let Some(transit) = &entry.transit {
-            transit.clock.start_clock(clock_origin);
+          // Not while its window shows: a turn would uncover it.
+          let is_shown = entry
+            .departing
+            .as_ref()
+            .is_some_and(|departing| departing.awaits_cloak);
+          if entry.may_start_transit(now) && !is_shown {
+            if let Some(transit) = &entry.transit {
+              transit.clock.start_clock(clock_origin);
+            }
           }
           let (rect, _) = entry.motion.current_state_at(now);
           let entry_scope = perf::scope(Stage::PeekDrawEntry);
@@ -1077,7 +1154,8 @@ impl PeekView {
           drop(entry_scope);
           drop(draw_scope);
         }
-        Role::Peek | Role::HandingBack => {}
+        // Its turn, if any, landed flat over the peek a tick ago.
+        Role::Peek | Role::HandingBack => entry.turned = None,
       }
     }
 
@@ -1734,6 +1812,7 @@ impl PeekView {
     };
 
     entry.transit = Some(transit);
+    entry.turned = Turned::start(window, &params.style, clip, now);
     entry.is_column = false;
     entry.tenancy = tenancy.map(|(_, tenancy)| tenancy);
     let is_hosted = entry.tenancy.is_some();
@@ -2084,6 +2163,9 @@ impl PeekView {
 
     let (current, _) = entry.motion.current_state_at(now);
     entry.transit = Some(returning_transit(leaving, params, now));
+    if !params.style.is_turned() {
+      entry.turned = None;
+    }
     entry.motion = WindowAnimationState::new_movement(
       current.clone(),
       current.clone(),
@@ -2336,6 +2418,12 @@ impl PeekView {
     let (current, _) = entry.motion.current_state_at(now);
     entry.transit =
       Some(leaving_transit(entry.transit.as_ref(), fresh, params, now));
+    // One turning in turns back on the stand-in it has.
+    if !params.style.is_turned() {
+      entry.turned = None;
+    } else if entry.turned.is_none() {
+      entry.turned = Turned::start(window, &params.style, clip, now);
+    }
     entry.motion = held_motion(current.clone(), params);
     entry.motion.start_clock(now);
     entry.role = Role::Leaving(transition);
@@ -2492,6 +2580,7 @@ fn entry_on(
     tenancy: None,
     ready_mark: None,
     over_neighbours: false,
+    turned: None,
   };
 
   (entry, covers_shown_window)

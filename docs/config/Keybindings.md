@@ -114,7 +114,7 @@ The default `keybinds.yaml` binds most of these. Arguments in `<>`.
 | `set-floating`, `set-tiling`, `set-fullscreen`, `set-minimized` | The same, one way only. |
 | `toggle-tiling-direction` | Where the next split goes, in `split` layouts. |
 | `set-layout <split\|dwindle\|scrolling>` | The focused workspace's layout. |
-| `toggle-overview` | Open or close the [overview](Overview.md). |
+| `toggle-overview` | Open or close the [overview](Overview.md). `--preset <name>` opens one of its [presets](Overview.md#presets). |
 | `close` | Close the window. |
 | `shell-exec <program>` | Run a program, e.g. `shell-exec wt`. |
 | `wm-cycle-focus` | Go between tiled, floating and fullscreen windows. |

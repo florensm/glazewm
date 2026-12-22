@@ -54,25 +54,11 @@ pub(crate) struct Thumbnail {
 }
 
 impl Thumbnail {
-  /// Registers a thumbnail of `source` on `dest`, hidden until shown.
-  /// Thumbnails stack in the order they are registered.
-  pub fn register(dest: HWND, source: HWND) -> Option<Self> {
-    Self::register_with(dest, source, Look::default())
-  }
-
   /// Registers a thumbnail of `source` on `dest` showing `look` from its
-  /// first frame. Fails for anything but two valid top-level windows, e.g.
-  /// an elevated or UWP `source`.
-  pub fn register_with(
-    dest: HWND,
-    source: HWND,
-    look: Look,
-  ) -> Option<Self> {
-    Self::register_held(dest, source, look, false)
-  }
-
-  /// [`register_with`](Self::register_with), kept hidden from its first
-  /// frame if `held` (see [`set_held`](Self::set_held)).
+  /// first frame, kept hidden if `held` (see
+  /// [`set_held`](Self::set_held)). Thumbnails stack in the order they
+  /// are registered. Fails for anything but two valid top-level windows,
+  /// e.g. an elevated or UWP `source`.
   pub fn register_held(
     dest: HWND,
     source: HWND,
@@ -175,28 +161,6 @@ impl Thumbnail {
     });
   }
 
-  /// Shows `source` at `dest`, cut to the part of `dest` inside `clip`, or
-  /// hides the thumbnail when none is or `opacity` is 0.
-  pub fn place(
-    &mut self,
-    source: RECT,
-    dest: RECT,
-    clip: &RECT,
-    opacity: u8,
-  ) {
-    let Some((source, dest)) = clip_rects(source, dest, clip) else {
-      self.hide();
-      return;
-    };
-
-    let _ = self.set(Look {
-      source: Some(source),
-      dest,
-      opacity,
-      visible: opacity > 0,
-    });
-  }
-
   fn apply(&self, flags: u32, look: &Look) -> crate::Result<()> {
     let props = DWM_THUMBNAIL_PROPERTIES {
       dwFlags: flags,
@@ -218,7 +182,7 @@ impl Thumbnail {
 
 impl Drop for Thumbnail {
   fn drop(&mut self) {
-    // SAFETY: Registered in `register_with` and unregistered only here.
+    // SAFETY: Registered in `register_held` and unregistered only here.
     unsafe {
       let _ = DwmUnregisterThumbnail(self.handle);
     }

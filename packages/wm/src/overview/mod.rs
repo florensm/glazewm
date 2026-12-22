@@ -2,12 +2,17 @@
 //! of that monitor showing its windows live where they sit, to switch to
 //! a workspace or window, or move windows between workspaces.
 //!
-//! The overview is drawn and driven by `NativeOverview` on a thread of its
-//! own; the WM decides what it shows and carries out what is picked.
+//! The overview is drawn and driven on a thread of its own, by
+//! `NativeOverview`; the WM decides what it shows and carries out what
+//! is picked.
 //!
 //! `frame` builds what it shows from the WM's state, `actions` carries
 //! out what is picked in it, `hot_corner` opens it from a corner of a
 //! monitor, and `settings` changes its settings from its settings panel.
+//!
+//! A preset with `dock` set is shown as a dock instead: on a native
+//! overview of its own, in a strip along an edge of each monitor that the
+//! windows tile beside, open while the WM runs as ever.
 
 mod actions;
 mod frame;
@@ -24,8 +29,8 @@ use settings::SettingsSession;
 use tokio::sync::mpsc;
 use wm_common::InvokeCommand;
 use wm_platform::{
-  Color, NativeOverview, OverviewAction, OverviewInput,
-  OverviewLayoutMode, OverviewPick, OverviewSettingsAction,
+  Color, NativeOverview, OverviewAction, OverviewInput, OverviewPick,
+  OverviewSettingsAction,
 };
 
 use crate::{user_config::UserConfig, wm_state::WmState};
@@ -58,21 +63,41 @@ pub struct Overview {
 
   /// The settings panel, and changes made in it not yet saved.
   settings: SettingsSession,
+
+  /// The overview docked beside the windows, apart from this one.
+  dock: Dock,
 }
 
-/// Colors of an open overview, resolved once per open, since they can be
-/// read from a file.
-struct OpenOverview {
-  accent: Color,
+/// An overview docked along an edge of each monitor, which the windows
+/// tile beside: it takes no keyboard, and stays open as things are
+/// picked in it.
+#[derive(Default)]
+struct Dock {
+  /// Created on first open.
+  native: Option<NativeOverview>,
 
-  /// Around the `framed` backdrop's panel.
-  frame_color: Color,
+  /// What is shown, while docked.
+  open: Option<OpenOverview>,
+
+  /// What was shown, from its close until the next sync hides it.
+  closing: Option<OpenOverview>,
+}
+
+/// What an open overview shows: its preset, and its colors, resolved
+/// once per open since they can be read from a file.
+struct OpenOverview {
+  /// Name of the preset of `overview.presets` it shows; `None` for the
+  /// overview's own settings.
+  preset: Option<String>,
+
+  accent: Color,
 }
 
 impl OpenOverview {
-  fn resolve(config: &UserConfig) -> Self {
-    let overview = &config.value.overview;
+  fn resolve(config: &UserConfig, preset: Option<String>) -> Self {
+    let overview = config.value.overview.preset(preset.as_deref());
     Self {
+      preset,
       accent: overview
         .look
         .colors
@@ -82,7 +107,6 @@ impl OpenOverview {
           &config.value.window_effects.focused_window.border.color,
         )
         .resolve(),
-      frame_color: overview.wallpaper.color.resolve(),
     }
   }
 }
@@ -100,6 +124,7 @@ impl Overview {
       hot_corner: CornerVisit::Away,
       action_tx,
       settings: SettingsSession::default(),
+      dock: Dock::default(),
     }
   }
 
@@ -131,6 +156,16 @@ impl Overview {
       .is_some_and(|native| native.session() == session);
 
     is_latest && std::mem::take(&mut self.is_shown)
+  }
+
+  /// Session of the open dock, which its actions carry.
+  pub fn dock_session(&self) -> Option<u64> {
+    self
+      .dock
+      .open
+      .as_ref()
+      .and(self.dock.native.as_ref())
+      .map(NativeOverview::session)
   }
 
   /// Session of the open overview, which its actions carry.
@@ -187,12 +222,31 @@ impl Overview {
     action: OverviewSettingsAction,
     config: &mut UserConfig,
   ) {
-    let is_changed = self.settings.act(action, config);
+    let Some(open) = &self.open else {
+      return;
+    };
+    let mut preset = open.preset.clone();
+    let is_changed = self.settings.act(action, config, &mut preset);
 
     // Its colors can be set as ones it resolves, e.g. `"accent"`.
-    if is_changed && self.open.is_some() {
-      self.open = Some(OpenOverview::resolve(config));
+    if is_changed {
+      self.open = Some(OpenOverview::resolve(config, preset));
     }
+  }
+
+  /// Shows preset `name` in the open overview, unless the settings panel
+  /// has changes to it not saved.
+  fn show_preset(&mut self, name: Option<String>, config: &UserConfig) {
+    let preset =
+      self.open.as_ref().and_then(|open| open.preset.as_deref());
+    if self.settings.has_changes(&config.value.overview, preset) {
+      tracing::warn!(
+        "Not switching the overview's preset: save or revert the settings \
+         panel's changes first."
+      );
+      return;
+    }
+    self.open = Some(OpenOverview::resolve(config, name));
   }
 
   /// Takes in that the config was loaded again, which drops changes made
@@ -204,18 +258,34 @@ impl Overview {
   /// The native overview, created on first use.
   fn native(&mut self) -> anyhow::Result<&mut NativeOverview> {
     if self.native.is_none() {
-      let action_tx = self.action_tx.clone();
-      let on_action = Box::new(move |session, action| {
-        if let Err(err) = action_tx.send((session, action)) {
-          tracing::warn!("Failed to send overview action: {err}");
-        }
-      });
-
-      self.native = Some(NativeOverview::create(on_action)?);
+      self.native = Some(create_native(&self.action_tx)?);
     }
 
     self.native.as_mut().context("No native overview.")
   }
+
+  /// The dock's native overview, created on first use.
+  fn dock_native(&mut self) -> anyhow::Result<&mut NativeOverview> {
+    if self.dock.native.is_none() {
+      self.dock.native = Some(create_native(&self.action_tx)?);
+    }
+
+    self.dock.native.as_mut().context("No native dock.")
+  }
+}
+
+/// A native overview sending its actions to `action_tx`.
+fn create_native(
+  action_tx: &mpsc::UnboundedSender<(u64, OverviewAction)>,
+) -> anyhow::Result<NativeOverview> {
+  let action_tx = action_tx.clone();
+  let on_action = Box::new(move |session, action| {
+    if let Err(err) = action_tx.send((session, action)) {
+      tracing::warn!("Failed to send overview action: {err}");
+    }
+  });
+
+  Ok(NativeOverview::create(on_action)?)
 }
 
 /// Where a keybinding pressed while the overview is open goes.
@@ -316,30 +386,48 @@ fn overview_input(command: &InvokeCommand) -> Option<OverviewInput> {
   }
 }
 
-/// Opens the overview on every monitor, laid out as `layout`, with the
-/// keyboard on the focused one.
-///
-/// While open, it switches to `layout` instead, or closes when it already
-/// shows that, giving focus back to the focused window.
+/// Opens the overview on every monitor, with the keyboard on the focused
+/// one; while open, closes it, giving focus back to the focused window.
+/// Docks or undocks it instead for a preset with `dock` set.
 pub fn toggle_overview(
   state: &mut WmState,
   config: &UserConfig,
-  layout: OverviewLayoutMode,
+  preset: Option<&str>,
 ) -> anyhow::Result<()> {
-  if state.overview.is_open() {
-    if let Some(native) = &state.overview.native {
-      native.toggle(layout);
+  let overview = &config.value.overview;
+  if let Some(name) = preset {
+    if !overview.resolved_presets.contains_key(name) {
+      anyhow::bail!("No overview preset `{name}` in `overview.presets`.");
+    }
+  }
+
+  let name = preset
+    .map(str::to_string)
+    .or_else(|| overview.preset.clone());
+  if overview.preset(name.as_deref()).dock.is_some() {
+    return toggle_dock(state, config, name);
+  }
+
+  if let Some(open) = &state.overview.open {
+    // Named another preset than it shows: shows that one instead.
+    if preset.is_some_and(|name| open.preset.as_deref() != Some(name)) {
+      state
+        .overview
+        .show_preset(preset.map(str::to_string), config);
+      sync_overview(state, config);
+    } else if let Some(native) = &state.overview.native {
+      native.toggle();
     }
     return Ok(());
   }
 
-  let open = OpenOverview::resolve(config);
+  let open = OpenOverview::resolve(config, name);
   let frame = overview_frame(state, &open, config);
   if frame.screens.is_empty() {
     anyhow::bail!("No monitors to show the overview on.");
   }
 
-  state.overview.native()?.open(frame, layout);
+  state.overview.native()?.open(frame);
   state.overview.open = Some(open);
   state.overview.closing = None;
   state.overview.is_shown = true;
@@ -347,26 +435,102 @@ pub fn toggle_overview(
   Ok(())
 }
 
-/// The layout of `overview.layouts` named `name`, or `overview.layout`
-/// without one.
-pub fn layout_mode(
+/// Docks preset `name`'s overview beside the windows; while docked,
+/// undocks it, or docks `name` in its place if it shows another preset.
+fn toggle_dock(
+  state: &mut WmState,
   config: &UserConfig,
-  name: Option<&str>,
-) -> anyhow::Result<OverviewLayoutMode> {
+  name: Option<String>,
+) -> anyhow::Result<()> {
+  let dock = &mut state.overview.dock;
+  match &dock.open {
+    Some(open) if open.preset == name => {
+      dock.closing = dock.open.take();
+    }
+    Some(_) => dock.open = Some(OpenOverview::resolve(config, name)),
+    None => {
+      let open = OpenOverview::resolve(config, name);
+      dock.open = Some(open);
+      // Reserved first, so its cards show the windows where they go.
+      reserve_dock(state, config);
+
+      let shown = state.overview.dock.open.as_ref();
+      let frame = shown.map(|open| overview_frame(state, open, config));
+      let Some(frame) = frame.filter(|frame| !frame.screens.is_empty())
+      else {
+        state.overview.dock.open = None;
+        reserve_dock(state, config);
+        anyhow::bail!("No monitors to dock the overview on.");
+      };
+      if let Err(err) = state
+        .overview
+        .dock_native()
+        .map(|native| native.open(frame))
+      {
+        state.overview.dock.open = None;
+        reserve_dock(state, config);
+        return Err(err);
+      }
+      state.overview.dock.closing = None;
+      return Ok(());
+    }
+  }
+
+  reserve_dock(state, config);
+  Ok(())
+}
+
+/// Takes each monitor's strip for the dock while it is open, or gives it
+/// back to the windows, laying out the monitors where that changed.
+///
+/// Called as the dock opens or closes, and as monitors or the config
+/// change.
+pub fn reserve_dock(state: &mut WmState, config: &UserConfig) {
+  let open = state.overview.dock.open.as_ref();
+  let dock = open.and_then(|open| {
+    config.value.overview.preset(open.preset.as_deref()).dock
+  });
+
+  let mut is_changed = false;
+  for monitor in state.monitors() {
+    if monitor.set_dock(dock) {
+      is_changed = true;
+      state.pending_sync.queue_container_to_redraw(monitor);
+    }
+  }
+  if is_changed {
+    crate::animation::peek_view::retain_monitor_surfaces(state);
+  }
+}
+
+/// Takes in that the config was loaded again: the dock shows its preset
+/// as loaded, or undocks if that is gone or no longer docks.
+pub fn reload_dock(state: &mut WmState, config: &UserConfig) {
   let overview = &config.value.overview;
-  overview.layout_mode(name).with_context(|| {
-    format!(
-      "No overview layout named '{}' in `overview.layouts`.",
-      name.unwrap_or(&overview.layout)
-    )
-  })
+  let dock = &mut state.overview.dock;
+  if let Some(open) = &dock.open {
+    let preset = open.preset.clone();
+    let is_kept = preset
+      .as_ref()
+      .is_none_or(|name| overview.resolved_presets.contains_key(name))
+      && overview.preset(preset.as_deref()).dock.is_some();
+    if is_kept {
+      dock.open = Some(OpenOverview::resolve(config, preset));
+    } else {
+      dock.closing = dock.open.take();
+    }
+  }
+  reserve_dock(state, config);
 }
 
 /// Brings the native overview in line with the WM's state: hides it once
 /// closed, and shows workspaces and windows as they change while open.
+/// The dock alike.
 ///
 /// Called at the end of a platform sync, after focus has been synced.
 pub fn sync_overview(state: &mut WmState, config: &UserConfig) {
+  sync_dock(state, config);
+
   let is_open = state.overview.open.is_some();
   let shown = state
     .overview
@@ -397,6 +561,35 @@ pub fn sync_overview(state: &mut WmState, config: &UserConfig) {
     }
     None => {
       overview.open = None;
+      native.hide();
+    }
+  }
+}
+
+/// Brings the dock in line with the WM's state: hides it once undocked,
+/// and shows workspaces and windows as they change while docked.
+fn sync_dock(state: &mut WmState, config: &UserConfig) {
+  let dock = &state.overview.dock;
+  let is_open = dock.open.is_some();
+  let frame = dock
+    .open
+    .as_ref()
+    .or(dock.closing.as_ref())
+    .map(|shown| overview_frame(state, shown, config))
+    .filter(|frame| !frame.screens.is_empty());
+
+  let dock = &mut state.overview.dock;
+  dock.closing = None;
+  let Some(native) = &mut dock.native else {
+    dock.open = None;
+    return;
+  };
+
+  match frame {
+    Some(frame) if is_open => native.update(frame),
+    Some(frame) => native.hide_on(frame),
+    None => {
+      dock.open = None;
       native.hide();
     }
   }
@@ -493,7 +686,6 @@ mod tests {
   fn keybindings_on_the_wm_itself_still_run() {
     for command in [
       "toggle-overview",
-      "toggle-overview --layout stack",
       "wm-exit",
       "wm-reload-config",
       "wm-toggle-pause",

@@ -20,8 +20,9 @@ use crate::{
 };
 
 impl WindowManager {
-  /// Carries out an action taken in the overview, unless it comes from an
-  /// earlier session than the open one.
+  /// Carries out an action taken in the overview or the dock, unless it
+  /// comes from an earlier session than the open one. The dock stays open
+  /// and the WM animates as ever.
   #[allow(clippy::too_many_lines)]
   pub fn process_overview_action(
     &mut self,
@@ -40,16 +41,20 @@ impl WindowManager {
       };
     }
 
-    if state.overview.open_session() != Some(session) {
+    let is_dock = state.overview.dock_session() == Some(session);
+    if !is_dock && state.overview.open_session() != Some(session) {
       return Ok(());
     }
 
     // Kept for the next keybinding; it changes as the cursor moves.
     let action = match action {
       OverviewAction::Pick(pick) => {
-        state.overview.pick = pick;
+        if !is_dock {
+          state.overview.pick = pick;
+        }
         return Ok(());
       }
+      OverviewAction::Settings(_) if is_dock => return Ok(()),
       // Only the overview shows the change, so only it is synced.
       OverviewAction::Settings(action) => {
         state.overview.act_on_settings(action, config);
@@ -71,11 +76,17 @@ impl WindowManager {
 
     let (commands, subject) = match action {
       OverviewAction::FocusWindow { monitor, .. } => {
-        state.overview.close();
         let Some(window) = window else {
+          if is_dock {
+            return Ok(());
+          }
+          state.overview.close();
           state.pending_sync.queue_focus_change();
           return platform_sync(state, config);
         };
+        if !is_dock {
+          state.overview.close();
+        }
 
         let window = restore_if_minimized(window, state, config)?;
         let commands = focus_window_commands(
@@ -87,22 +98,31 @@ impl WindowManager {
         )?;
 
         // The overview was the transition; the switch behind it is
-        // instant.
-        state.pending_sync.suppress_animations();
+        // instant. The dock's switches animate as any.
+        if !is_dock {
+          state.pending_sync.suppress_animations();
+        }
         (commands, None)
       }
       OverviewAction::FocusWorkspace { name, monitor } => {
-        state.overview.close();
+        if !is_dock {
+          state.overview.close();
+        }
 
         // Focusing the focused workspace would toggle back to the
         // previous one when `toggle_workspace_on_refocus` is set.
         if Some(&name) == focused_workspace.as_ref() {
+          if is_dock {
+            return Ok(());
+          }
           state.pending_sync.queue_focus_change();
           return platform_sync(state, config);
         }
 
         prepare_target(state, config, &name, monitor, true)?;
-        state.pending_sync.suppress_animations();
+        if !is_dock {
+          state.pending_sync.suppress_animations();
+        }
         (vec![focus_workspace_command(name)], None)
       }
       OverviewAction::MoveWindow {
@@ -138,6 +158,10 @@ impl WindowManager {
           return Ok(());
         };
         (vec![InvokeCommand::Close], Some(window.id()))
+      }
+      // The dock closes only by `toggle-overview`.
+      OverviewAction::Cancel | OverviewAction::Deactivated if is_dock => {
+        return Ok(());
       }
       OverviewAction::Cancel => {
         state.overview.close();

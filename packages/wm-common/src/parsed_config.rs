@@ -1,13 +1,16 @@
-use std::str::FromStr;
+use std::{collections::BTreeMap, str::FromStr};
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+pub use wm_platform::SpringParams;
 use wm_platform::{
   BackdropOverlayParams, BorderGlow, BorderOverlayParams, Color,
   CornerStyle, GrabModifier, Key, Keybinding, LengthUnit, LengthValue,
-  OpacityValue, OverviewEffects, OverviewLayout, OverviewLayoutMode,
-  OverviewNamedLayout, OverviewSwitchStyle, OverviewWallpaperStyle,
-  OverviewWindowHighlight, OverviewZoomStyle, ParticleEffects,
-  ParticleLook, RectDelta,
+  OpacityValue, OverviewArea, OverviewBackdrop, OverviewCardStates,
+  OverviewCardWindows, OverviewCards, OverviewCardsClose,
+  OverviewCardsMoves, OverviewCardsOpen, OverviewDock, OverviewEasing,
+  OverviewLabelPosition, OverviewLayout, OverviewLayoutRule,
+  OverviewOutline, OverviewPanel, OverviewSearch, OverviewShadow,
+  OverviewTransition, ParticleEffects, ParticleLook, RectDelta,
 };
 
 use crate::{app_command::InvokeCommand, Layout};
@@ -641,159 +644,234 @@ pub struct KeybindingConfig {
   pub cooldown_ms: Option<u32>,
 }
 
-/// The window overview opened by `toggle-overview`.
+/// The window overview opened by `toggle-overview`: a card per workspace
+/// of each monitor.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default, rename_all(serialize = "camelCase"))]
 pub struct OverviewConfig {
-  /// Name of the layout `toggle-overview` opens on, unless it names one.
-  pub layout: String,
+  /// Name of the preset the overview shows unless `toggle-overview`
+  /// names another; `None` for this config itself.
+  pub preset: Option<String>,
 
-  /// The layouts, by name, in the order `Tab` goes through them.
-  pub layouts: OverviewLayouts,
+  /// Overviews to show in its place, by name: each this one with the
+  /// settings it sets changed. Read as written by loading, which fills in
+  /// `resolved_presets`; only their names are kept here.
+  #[serde(skip_serializing)]
+  pub presets: BTreeMap<String, serde_json::Value>,
 
-  /// Whether the search field shows along the bottom; without it, typing
-  /// still searches, and `F1` still shows the shortcuts.
-  pub search_hint: bool,
+  /// `presets`, each resolved over this one as the config files have
+  /// it, which loading fills in.
+  #[serde(skip)]
+  pub resolved_presets: BTreeMap<String, OverviewConfig>,
+
+  /// What part of each monitor it covers, unless docked: `monitor` or
+  /// `work_area`.
+  pub area: OverviewArea,
+
+  /// Docks it along an edge of each monitor's working area instead: it
+  /// stays open as you work, and the windows tile beside it.
+  pub dock: Option<OverviewDock>,
+
+  /// Where each card goes.
+  #[serde(deserialize_with = "deserialize_overview_layout")]
+  pub layout: OverviewLayout,
+
+  /// Layouts for some monitors or workspace counts; the first that
+  /// applies takes `layout`'s place.
+  pub layout_rules: Vec<OverviewLayoutRule>,
+
+  /// Times the layout's `card_size`, from 0.5 to 2.
+  pub card_scale: f32,
+
+  /// Space kept free along the screen's edges, in logical pixels, from 0
+  /// to 300.
+  pub margin: f32,
+
+  /// How dark the wallpaper behind the cards turns, from 0 to 1.
+  pub dim: f32,
+
+  /// Length of its motions, in milliseconds, from 0 (instant) to 1500;
+  /// `open`, `close` and `moves` can each take their own.
+  pub duration_ms: u32,
+
+  /// How the overview comes in over the desktop and goes again: `zoom`,
+  /// `fade`, `rise` or `none`.
+  pub transition: OverviewTransition,
+
+  /// The curve its motions ease along: `smooth`, `snappy`, `gentle`,
+  /// `linear`, a cubic Bézier's `[x1, y1, x2, y2]`, or a `spring(...)`.
+  pub easing: OverviewEasing,
+
+  /// Height of a workspace's name under its card, in logical pixels, from
+  /// 8 to 40.
+  pub label_size: f32,
+
+  /// Whether each card has its workspace's name under it.
+  pub show_labels: bool,
+
+  /// Where a card's name goes: `below`, `above`, `inside_top` or
+  /// `inside_bottom`.
+  pub label_position: OverviewLabelPosition,
+
+  /// How far the card under the cursor leans toward it, in degrees, from
+  /// 0 (not at all) to 15.
+  pub lean: f32,
+
+  /// How dark the other cards turn while one is selected, from 0 (not at
+  /// all) to 0.8.
+  pub selection_dim: f32,
+
+  /// How the selected card, and search's hits and misses, move from where
+  /// the layout puts them.
+  pub states: OverviewCardStates,
+
+  /// How cards come in as the overview opens.
+  pub open: OverviewCardsOpen,
+
+  /// How cards go as the overview closes.
+  pub close: OverviewCardsClose,
+
+  /// How cards move within the open overview, as states change.
+  pub moves: OverviewCardsMoves,
+
+  /// How windows look on a card: gaps, corners, icons and titles.
+  pub windows: OverviewCardWindows,
+
+  /// How the search looks and matches.
+  pub search: OverviewSearch,
 
   /// Opening the overview by resting the cursor in a corner.
   pub hot_corner: OverviewHotCornerConfig,
 
-  /// Corners, font, colors and the window highlight.
+  /// Corners, font and colors.
   pub look: OverviewLookConfig,
+}
 
-  /// What shows behind the cards.
-  pub wallpaper: OverviewWallpaperConfig,
+/// Reads `overview.layout`, taking the default for a name: configs of the
+/// old overview name one of its layouts there, and must still load.
+fn deserialize_overview_layout<'de, D>(
+  deserializer: D,
+) -> Result<OverviewLayout, D::Error>
+where
+  D: Deserializer<'de>,
+{
+  struct LayoutVisitor;
 
-  /// Opening, closing and moving between selections and layouts.
-  pub animation: OverviewAnimationConfig,
+  impl<'de> serde::de::Visitor<'de> for LayoutVisitor {
+    type Value = OverviewLayout;
 
-  /// Flourishes, all off by default but the picked window growing a
-  /// little. The sample config sets only the lift, dim and stagger.
-  pub effects: OverviewEffects,
+    fn expecting(
+      &self,
+      formatter: &mut std::fmt::Formatter,
+    ) -> std::fmt::Result {
+      formatter.write_str("a map of where the overview's cards go")
+    }
+
+    fn visit_str<E: serde::de::Error>(
+      self,
+      name: &str,
+    ) -> Result<Self::Value, E> {
+      tracing::warn!(
+        "Ignoring `overview.layout: {name}`: named layouts are gone, and \
+         `layout` now maps where the cards go."
+      );
+      Ok(OverviewCards::default().layout)
+    }
+
+    fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+      Ok(OverviewCards::default().layout)
+    }
+
+    fn visit_map<A: serde::de::MapAccess<'de>>(
+      self,
+      map: A,
+    ) -> Result<Self::Value, A::Error> {
+      OverviewLayout::deserialize(
+        serde::de::value::MapAccessDeserializer::new(map),
+      )
+    }
+  }
+
+  deserializer.deserialize_any(LayoutVisitor)
 }
 
 impl Default for OverviewConfig {
   fn default() -> Self {
+    let cards = OverviewCards::default();
     Self {
-      layout: "expose".to_string(),
-      layouts: OverviewLayouts::default(),
-      search_hint: false,
+      preset: None,
+      presets: BTreeMap::new(),
+      resolved_presets: BTreeMap::new(),
+      area: OverviewArea::default(),
+      dock: None,
+      layout: cards.layout,
+      layout_rules: cards.layout_rules,
+      card_scale: cards.card_scale,
+      margin: cards.margin,
+      dim: cards.dim,
+      duration_ms: cards.duration_ms,
+      transition: cards.transition,
+      easing: cards.easing,
+      label_size: cards.label_size,
+      show_labels: cards.show_labels,
+      label_position: cards.label_position,
+      lean: cards.lean,
+      selection_dim: cards.selection_dim,
+      states: cards.states,
+      open: cards.open,
+      close: cards.close,
+      moves: cards.moves,
+      windows: cards.windows,
+      search: OverviewSearch::default(),
       hot_corner: OverviewHotCornerConfig::default(),
       look: OverviewLookConfig::default(),
-      wallpaper: OverviewWallpaperConfig::default(),
-      animation: OverviewAnimationConfig::default(),
-      effects: OverviewEffects::default(),
     }
   }
 }
 
 impl OverviewConfig {
-  /// The layout named `name`, or `layout` without one.
+  /// Preset `name` as resolved, or this config itself for `None` or a
+  /// name no preset has.
   #[must_use]
-  pub fn layout_mode(
-    &self,
-    name: Option<&str>,
-  ) -> Option<OverviewLayoutMode> {
-    let name = name.unwrap_or(&self.layout);
-    self
-      .layouts
-      .0
-      .iter()
-      .position(|named| named.name == name)
-      .map(|index| {
-        OverviewLayoutMode::new(index, self.layouts.0[index].layout)
-      })
+  pub fn preset(&self, name: Option<&str>) -> &OverviewConfig {
+    name
+      .and_then(|name| self.resolved_presets.get(name))
+      .unwrap_or(self)
   }
 
-  /// Why the overview's settings can't be used, if they can't: no
-  /// layouts, or `layout` naming none.
+  /// As `preset`, to change it.
+  pub fn preset_mut(&mut self, name: Option<&str>) -> &mut OverviewConfig {
+    match name.filter(|name| self.resolved_presets.contains_key(*name)) {
+      Some(name) => {
+        self.resolved_presets.entry(name.to_string()).or_default()
+      }
+      None => self,
+    }
+  }
+
+  /// How the cards are laid out, sized and moved.
   #[must_use]
-  pub fn problem(&self) -> Option<String> {
-    if self.layouts.0.is_empty() {
-      return Some("`overview.layouts` has no layouts.".to_string());
+  pub fn cards(&self) -> OverviewCards {
+    OverviewCards {
+      layout: self.layout.clone(),
+      layout_rules: self.layout_rules.clone(),
+      card_scale: self.card_scale,
+      margin: self.margin,
+      dim: self.dim,
+      duration_ms: self.duration_ms,
+      transition: self.transition,
+      easing: self.easing,
+      label_size: self.label_size,
+      lean: self.lean,
+      selection_dim: self.selection_dim,
+      show_labels: self.show_labels,
+      label_position: self.label_position,
+      states: self.states.clone(),
+      open: self.open.clone(),
+      close: self.close.clone(),
+      moves: self.moves,
+      windows: self.windows,
     }
-    if self.layout_mode(None).is_none() {
-      let names = self
-        .layouts
-        .0
-        .iter()
-        .map(|named| named.name.as_str())
-        .collect::<Vec<_>>()
-        .join(", ");
-      return Some(format!(
-        "`overview.layout` is '{}', but `overview.layouts` only has: {names}.",
-        self.layout
-      ));
-    }
-    None
-  }
-}
-
-/// The overview's layouts, written as a map from name to settings, kept
-/// in the order written.
-#[derive(Clone, Debug, PartialEq)]
-pub struct OverviewLayouts(pub Vec<OverviewNamedLayout>);
-
-impl Default for OverviewLayouts {
-  fn default() -> Self {
-    Self(OverviewNamedLayout::defaults())
-  }
-}
-
-impl<'de> Deserialize<'de> for OverviewLayouts {
-  fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-  where
-    D: Deserializer<'de>,
-  {
-    struct LayoutsVisitor;
-
-    impl<'de> serde::de::Visitor<'de> for LayoutsVisitor {
-      type Value = OverviewLayouts;
-
-      fn expecting(
-        &self,
-        formatter: &mut std::fmt::Formatter,
-      ) -> std::fmt::Result {
-        formatter.write_str("a map of layout names to their settings")
-      }
-
-      fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
-      where
-        A: serde::de::MapAccess<'de>,
-      {
-        let mut layouts = Vec::<OverviewNamedLayout>::new();
-        while let Some(name) = map.next_key::<String>()? {
-          // `null` for a layout of only defaults, e.g. `grid:`.
-          let layout = map
-            .next_value::<Option<OverviewLayout>>()?
-            .unwrap_or_default();
-          if layouts.iter().any(|named| named.name == name) {
-            return Err(serde::de::Error::custom(format!(
-              "overview layout '{name}' is given twice"
-            )));
-          }
-          layouts.push(OverviewNamedLayout { name, layout });
-        }
-        Ok(OverviewLayouts(layouts))
-      }
-    }
-
-    deserializer.deserialize_map(LayoutsVisitor)
-  }
-}
-
-impl Serialize for OverviewLayouts {
-  fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-  where
-    S: Serializer,
-  {
-    use serde::ser::SerializeMap;
-
-    let mut map = serializer.serialize_map(Some(self.0.len()))?;
-    for named in &self.0 {
-      map.serialize_entry(&named.name, &named.layout)?;
-    }
-    map.end()
   }
 }
 
@@ -819,13 +897,11 @@ impl Default for OverviewHotCornerConfig {
   }
 }
 
-/// How the overview's cards, text and highlights look.
+/// How the overview's cards and text look.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default, rename_all(serialize = "camelCase"))]
 pub struct OverviewLookConfig {
-  /// Corner radius of the cards and the framed wallpaper's panel, in
-  /// logical pixels, which the windows on them are rounded by too, at
-  /// most their own few pixels: `0` for square ones.
+  /// Corner radius of the cards, in logical pixels: `0` for square ones.
   pub corner_radius: f32,
 
   /// Font of the overview's text; Segoe UI when it isn't installed.
@@ -833,8 +909,17 @@ pub struct OverviewLookConfig {
 
   pub colors: OverviewColorsConfig,
 
-  /// How the selected or hovered window is marked.
-  pub window_highlight: OverviewWindowHighlight,
+  /// The line round the selected card.
+  pub outline: OverviewOutline,
+
+  /// The shadow under each card.
+  pub shadow: OverviewShadow,
+
+  /// What shows behind the cards: the wallpaper blurred, or a color.
+  pub backdrop: OverviewBackdrop,
+
+  /// A panel under the cards, with a header of what is selected.
+  pub panel: OverviewPanel,
 }
 
 impl Default for OverviewLookConfig {
@@ -843,45 +928,10 @@ impl Default for OverviewLookConfig {
       corner_radius: 14.0,
       font_family: "Segoe UI Variable Text".to_string(),
       colors: OverviewColorsConfig::default(),
-      window_highlight: OverviewWindowHighlight::default(),
-    }
-  }
-}
-
-/// The wallpaper behind the overview's cards.
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(default, rename_all(serialize = "camelCase"))]
-pub struct OverviewWallpaperConfig {
-  /// The sharp wallpaper framed on a panel, or the blurred wallpaper.
-  pub style: OverviewWallpaperStyle,
-
-  /// Around the framed panel, given like a border's color (see
-  /// [`BorderColorSource`]), e.g. `"accent"` for the OS accent color.
-  pub color: BorderColorSource,
-
-  /// Wallpaper showing around the shown workspace's windows on the
-  /// framed panel, in logical pixels.
-  pub padding: f32,
-
-  /// Whether the framed panel casts a soft shadow.
-  pub shadow: bool,
-
-  /// Blur radius of the blurred wallpaper.
-  pub blur: f32,
-
-  /// Tint over the blurred wallpaper; its alpha is how dark it gets.
-  pub tint: Color,
-}
-
-impl Default for OverviewWallpaperConfig {
-  fn default() -> Self {
-    Self {
-      style: OverviewWallpaperStyle::default(),
-      color: BorderColorSource::Value("#141416ff".to_string()),
-      padding: 16.0,
-      shadow: true,
-      blur: 40.0,
-      tint: rgba(0x0000_0066),
+      outline: OverviewOutline::default(),
+      shadow: OverviewShadow::default(),
+      backdrop: OverviewBackdrop::default(),
+      panel: OverviewPanel::default(),
     }
   }
 }
@@ -895,22 +945,19 @@ pub struct OverviewColorsConfig {
   /// `None`.
   pub accent: Option<BorderColorSource>,
 
-  /// Background of a workspace card.
+  /// Background of the settings panel.
   pub card: Color,
 
-  /// Background of a hovered card, and of a window without a preview.
+  /// Behind a window without a picture yet, and the search box.
   pub surface: Color,
-
-  /// Strip a window's title sits on.
-  pub caption: Color,
 
   pub text: Color,
 
   /// Secondary text, e.g. the search's hit count.
   pub subtext: Color,
 
-  /// What matched, in the search box's list.
-  pub search: Color,
+  /// The cards' names; `text` when unset.
+  pub label: Option<Color>,
 }
 
 impl Default for OverviewColorsConfig {
@@ -919,114 +966,9 @@ impl Default for OverviewColorsConfig {
       accent: None,
       card: rgba(0x1c1c_20e6),
       surface: rgba(0x2a2a_30ff),
-      caption: rgba(0x1414_18c7),
       text: rgba(0xf2f2_f5ff),
       subtext: rgba(0xb4b4_bcff),
-      search: rgba(0x89b4_faff),
-    }
-  }
-}
-
-/// How the overview animates.
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(default, rename_all(serialize = "camelCase"))]
-pub struct OverviewAnimationConfig {
-  /// How the overview opens and closes.
-  pub style: OverviewZoomStyle,
-
-  /// Pace of the open and close, written as an animation's `easing`. A
-  /// spring takes as long as it needs to settle, whatever the durations.
-  pub easing: EasingFunction,
-
-  /// Pace of the open alone; unset opens at `easing`'s.
-  pub open_easing: Option<EasingFunction>,
-
-  /// Length of the open; `0` opens it instantly.
-  pub open_ms: u32,
-
-  /// Length of the close, into the picked workspace; `0` closes it
-  /// instantly.
-  pub close_ms: u32,
-
-  /// How the activities change the workspace they show large.
-  pub switch: OverviewSwitchStyle,
-
-  /// About how long cards and windows take to move to a new selection or
-  /// layout, e.g. the shown workspace sliding over to the next; `0` moves
-  /// them at once.
-  pub switch_ms: u32,
-
-  /// How long the selection and hover highlights take to settle onto
-  /// what they mark next and to fade in or out, as the shortcut sheet
-  /// does; `0` snaps them.
-  pub highlight_ms: u32,
-
-  /// Pace of what a search moves as its query changes (windows spreading,
-  /// growing and fading, cards dimming), written as an animation's
-  /// `easing`; unset moves it as a switch does, overshooting by `bounce`.
-  /// A spring takes as long as it needs to settle, whatever `search_ms`.
-  pub search_easing: Option<EasingFunction>,
-
-  /// Length of what a search moves; unset takes `switch_ms`. `0` moves it
-  /// at once.
-  pub search_ms: Option<u32>,
-
-  /// How far cards and windows overshoot where they head before settling
-  /// back, from `0` (not at all) to `0.8` (wobbly).
-  pub bounce: f32,
-
-  /// Openness from which names and highlights start to show, from `0` to
-  /// `0.95`.
-  pub chrome_from: f32,
-}
-
-impl OverviewAnimationConfig {
-  /// Pace of the open.
-  #[must_use]
-  pub fn open_easing(&self) -> &EasingFunction {
-    self.open_easing.as_ref().unwrap_or(&self.easing)
-  }
-
-  /// Length of what a search moves.
-  #[must_use]
-  pub fn search_ms(&self) -> u32 {
-    self.search_ms.unwrap_or(self.switch_ms)
-  }
-
-  /// `chrome_from`, within 0 to 0.95.
-  #[must_use]
-  pub fn clamped_chrome_from(&self) -> f32 {
-    if self.chrome_from.is_finite() {
-      self.chrome_from.clamp(0.0, 0.95)
-    } else {
-      Self::default().chrome_from
-    }
-  }
-}
-
-impl Default for OverviewAnimationConfig {
-  fn default() -> Self {
-    Self {
-      style: OverviewZoomStyle::default(),
-      // Stiffer than other animations' springs, so the zoom moves on its
-      // first frame rather than seeming to start late.
-      easing: EasingFunction::Spring(SpringParams {
-        stiffness: 1200.,
-        ..SpringParams::default()
-      }),
-      open_easing: Some(EasingFunction::Spring(SpringParams {
-        stiffness: 1400.,
-        ..SpringParams::default()
-      })),
-      open_ms: 280,
-      close_ms: 220,
-      switch: OverviewSwitchStyle::default(),
-      switch_ms: 260,
-      highlight_ms: 140,
-      search_easing: None,
-      search_ms: None,
-      bounce: 0.0,
-      chrome_from: 0.3,
+      label: None,
     }
   }
 }
@@ -2007,8 +1949,7 @@ impl Default for AnimationsConfig {
 }
 
 /// Particle bursts as windows are resized or closed, played by the
-/// compositor. Its look applies to the overview's bursts too (see
-/// `OverviewEffects`).
+/// compositor.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default, rename_all(serialize = "camelCase"))]
 pub struct ParticlesConfig {
@@ -2122,6 +2063,14 @@ pub enum WindowTransitionStyle {
   /// Zoom in/out from the window center. Combine with
   /// `opacity_from`/`opacity_to` to also fade while zooming.
   Zoom,
+  /// Turn about the window's vertical middle, edge-on when away, seen in
+  /// perspective.
+  Flip,
+  /// Swing about the window's left edge like a door, turned away when
+  /// away, seen in perspective.
+  Door,
+  /// Turn in its own plane while shrinking a little.
+  Spin,
 }
 
 impl WindowTransitionStyle {
@@ -2131,7 +2080,18 @@ impl WindowTransitionStyle {
   /// for the full animation; the surrogate window itself never moves.
   #[must_use]
   pub fn is_stationary(&self) -> bool {
-    matches!(self, Self::None | Self::Zoom)
+    matches!(
+      self,
+      Self::None | Self::Zoom | Self::Flip | Self::Door | Self::Spin
+    )
+  }
+
+  /// Whether the style turns the window, which a DWM thumbnail can't: it
+  /// is drawn from a capture of the window instead, and fades in place
+  /// where it can't be captured.
+  #[must_use]
+  pub fn is_turned(&self) -> bool {
+    matches!(self, Self::Flip | Self::Door | Self::Spin)
   }
 }
 
@@ -2213,6 +2173,8 @@ pub struct WindowOpenConfig {
   /// - `none` / `fade`: no slide; combine with `opacity_from` for a pure
   ///   fade-in.
   /// - `zoom`: zoom in from the window center.
+  /// - `flip` / `door` / `spin`: turn into place (see
+  ///   [`WindowTransitionStyle::is_turned`]).
   ///
   /// Accepts `direction` as a legacy alias for this key.
   #[serde(alias = "direction")]
@@ -2253,6 +2215,7 @@ pub struct WindowCloseConfig {
   /// - `zoom`: zoom out from the window center.
   /// - `slide_right` / `slide_left` / `slide_top` / `slide_bottom`: slide
   ///   off that edge.
+  /// - `flip` / `door` / `spin`: turn away.
   pub style: WindowTransitionStyle,
   /// Final opacity (0.0–1.0). At `0.0` the window fades to fully
   /// transparent; at `1.0` no fade is applied.
@@ -2297,6 +2260,8 @@ pub struct WindowMinimizeConfig {
   ///   off that edge on minimize, and back in from it on restore.
   /// - `none` / `fade`: no movement; combine with `opacity_to` for a pure
   ///   fade.
+  /// - `flip` / `door` / `spin`: turn away on minimize. A restore fades
+  ///   in place instead: a minimized window can't be captured.
   pub style: WindowTransitionStyle,
   /// Opacity at the end of the minimize animation (0.0-1.0), and at the
   /// start of the restore animation. At `0.0` the window fades fully
@@ -2583,123 +2548,6 @@ pub enum EasingFunction {
   Spring(SpringParams),
 }
 
-/// A damped spring from 0 to 1, of unit mass.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct SpringParams {
-  /// 1 settles as fast as possible without overshooting; less bounces,
-  /// more creeps in.
-  pub damping_ratio: f32,
-
-  pub stiffness: f32,
-
-  /// How close to the target, as a fraction of the way, counts as there.
-  pub epsilon: f32,
-
-  /// Speed at the start, in progress per second: nonzero for a movement
-  /// that takes over from one still under way.
-  pub initial_velocity: f32,
-}
-
-impl Default for SpringParams {
-  fn default() -> Self {
-    Self {
-      damping_ratio: 1.,
-      stiffness: 800.,
-      epsilon: 0.0001,
-      initial_velocity: 0.,
-    }
-  }
-}
-
-/// Longest a spring is let run, for ones that never settle.
-const MAX_SPRING_SECS: f64 = 10.;
-
-impl SpringParams {
-  /// Decay rate and natural frequency.
-  fn rates(&self) -> (f64, f64) {
-    let stiffness = f64::from(self.stiffness.max(0.));
-    let omega = stiffness.sqrt();
-    (f64::from(self.damping_ratio.max(0.)) * omega, omega)
-  }
-
-  /// Progress `secs` in, from 0 toward 1.
-  #[must_use]
-  #[allow(clippy::cast_possible_truncation)]
-  pub fn value_at(&self, secs: f32) -> f32 {
-    let t = f64::from(secs.max(0.));
-    let (beta, omega) = self.rates();
-    let (x0, v0) = (-1., f64::from(self.initial_velocity));
-    let envelope = (-beta * t).exp();
-
-    let offset = if (beta - omega).abs() <= 1e-6 * omega.max(1.) {
-      envelope * (x0 + (beta * x0 + v0) * t)
-    } else if beta < omega {
-      let omega1 = (omega * omega - beta * beta).sqrt();
-      envelope
-        * (x0 * (omega1 * t).cos()
-          + (beta * x0 + v0) / omega1 * (omega1 * t).sin())
-    } else {
-      // As two decaying exponentials, which unlike the hyperbolic form
-      // can't overflow.
-      let omega2 = (beta * beta - omega * omega).sqrt();
-      let (slow, fast) = (omega2 - beta, -omega2 - beta);
-      let c1 = (v0 - fast * x0) / (slow - fast);
-      c1 * (slow * t).exp() + (x0 - c1) * (fast * t).exp()
-    };
-
-    (1. + offset) as f32
-  }
-
-  /// How long it takes to come within `epsilon` of 1 for good.
-  #[must_use]
-  pub fn duration(&self) -> std::time::Duration {
-    let (beta, omega) = self.rates();
-    let (x0, v0) = (-1_f64, f64::from(self.initial_velocity));
-    let epsilon = f64::from(self.epsilon.max(1e-9));
-
-    let secs = if beta <= 0. {
-      MAX_SPRING_SECS
-    } else if beta <= omega {
-      // The offset is at most the decaying envelope times
-      // `|x0| + |beta * x0 + v0| * min(t, 1 / omega1)`, whose root is
-      // found in a few steps since it grows only logarithmically.
-      let drift = (beta * x0 + v0).abs();
-      let reach = if beta < omega {
-        1. / (omega * omega - beta * beta).sqrt()
-      } else {
-        f64::INFINITY
-      };
-
-      (0..8).fold((1. / epsilon).ln() / beta, |secs, _| {
-        ((x0.abs() + drift * secs.clamp(0., reach)) / epsilon).ln() / beta
-      })
-    } else {
-      let omega2 = (beta * beta - omega * omega).sqrt();
-      let (slow, fast) = (omega2 - beta, -omega2 - beta);
-      let c1 = (v0 - fast * x0) / (slow - fast);
-      let amplitude = (c1.abs() + (x0 - c1).abs()).max(1.);
-      (amplitude / epsilon).ln() / -slow
-    };
-
-    // `Duration` panics on NaN, which a spring's odd parameters could
-    // still give.
-    std::time::Duration::try_from_secs_f64(secs.clamp(0., MAX_SPRING_SECS))
-      .unwrap_or(std::time::Duration::from_secs_f64(MAX_SPRING_SECS))
-  }
-
-  /// Whether it goes past 1 before settling.
-  #[must_use]
-  pub fn can_overshoot(&self) -> bool {
-    let (beta, omega) = self.rates();
-    let v0 = f64::from(self.initial_velocity);
-
-    // Overdamped and critically damped springs cross over only when they
-    // start out faster than their quickest decay.
-    beta < omega * (1. - 1e-6)
-      || v0 > beta + (beta * beta - omega * omega).max(0.).sqrt()
-  }
-}
-
 impl Default for EasingFunction {
   fn default() -> Self {
     EasingFunction::CubicBezier(0.42, 0.0, 0.58, 1.0) // ease_in_out
@@ -2781,7 +2629,8 @@ impl<'de> Deserialize<'de> for EasingFunction {
       "ease_out_spring" => Ok(EasingFunction::EaseOutSpring),
       "snappy" => Ok(EasingFunction::CubicBezier(0.16, 1.0, 0.3, 1.0)),
       "spring" => Ok(EasingFunction::Spring(SpringParams::default())),
-      s if s.starts_with("spring(") => parse_spring(s)
+      s if s.starts_with("spring(") => s
+        .parse::<SpringParams>()
         .map(EasingFunction::Spring)
         .map_err(serde::de::Error::custom),
       s => {
@@ -2870,59 +2719,6 @@ impl Serialize for EasingFunction {
   }
 }
 
-/// Parses `spring(damping_ratio, stiffness, epsilon)`, whose arguments may
-/// also be named (e.g. `spring(stiffness=600)`), the rest defaulting.
-fn parse_spring(value: &str) -> Result<SpringParams, String> {
-  let inner = value
-    .strip_prefix("spring(")
-    .and_then(|rest| rest.strip_suffix(')'))
-    .ok_or_else(|| format!("invalid spring '{value}'"))?;
-
-  let mut spring = SpringParams::default();
-  let names = ["damping_ratio", "stiffness", "epsilon"];
-
-  for (index, argument) in inner
-    .split(',')
-    .map(str::trim)
-    .filter(|argument| !argument.is_empty())
-    .enumerate()
-  {
-    let (name, number) = match argument.split_once('=') {
-      Some((name, number)) => (name.trim(), number.trim()),
-      None => (
-        *names
-          .get(index)
-          .ok_or_else(|| "spring takes at most 3 arguments".to_string())?,
-        argument,
-      ),
-    };
-
-    let number = number
-      .parse::<f32>()
-      .ok()
-      .filter(|number| number.is_finite() && *number >= 0.)
-      .ok_or_else(|| {
-        format!("spring argument '{name}' is not a valid number")
-      })?;
-
-    match name {
-      "damping_ratio" => spring.damping_ratio = number,
-      "stiffness" if number > 0. => spring.stiffness = number,
-      "stiffness" => {
-        return Err("spring stiffness must be above 0".into())
-      }
-      // A fraction of the way, not pixels.
-      "epsilon" if number > 0. && number < 1. => spring.epsilon = number,
-      "epsilon" => {
-        return Err("spring epsilon must be between 0 and 1".into());
-      }
-      _ => return Err(format!("unknown spring argument '{name}'")),
-    }
-  }
-
-  Ok(spring)
-}
-
 /// Helper function for setting a default value for a boolean field.
 const fn default_bool<const V: bool>() -> bool {
   V
@@ -2990,19 +2786,18 @@ mod tests {
   use std::str::FromStr;
 
   use wm_platform::{
-    OverviewWindowHighlightStyle, OverviewWorkspaceSize,
-    OverviewWorkspaces, ParticleStyle,
+    OverviewCards, OverviewSearchField, OverviewSearchMisses,
+    OverviewSearchPosition, OverviewStaggerOrder, ParticleStyle,
   };
 
   use super::{
     rgba, BackdropEffectConfig, BorderEffectConfig, BorderGlow,
     BorderGlowConfig, Color, EasingFunction, GapsConfig, GeneralConfig,
     GrabAndMoveConfig, GrabDraw, GrabModifier, HotCorner, LengthValue,
-    OverviewConfig, OverviewEffects, OverviewLayout, OverviewSwitchStyle,
-    OverviewWallpaperStyle, OverviewZoomStyle, ParticlesConfig,
-    ScrollingLayoutConfig, SpringParams, WindowEffectConfig,
-    WindowEffectsConfig, WorkspaceSwitchAnimationConfig,
-    WorkspaceSwitchStyle,
+    OverviewConfig, OverviewEasing, OverviewLayout, OverviewTransition,
+    ParticlesConfig, ScrollingLayoutConfig, SpringParams,
+    WindowEffectConfig, WindowEffectsConfig,
+    WorkspaceSwitchAnimationConfig, WorkspaceSwitchStyle,
   };
 
   /// Grabbing is on by default, and only `alt` and `win` are modifiers.
@@ -3220,478 +3015,169 @@ mod tests {
   }
 
   #[test]
-  fn overview_layouts_default_to_the_expose_alone() {
-    let config = OverviewConfig::default();
-    let names = config
-      .layouts
-      .0
-      .iter()
-      .map(|named| named.name.as_str())
-      .collect::<Vec<_>>();
-
-    assert_eq!(names, ["expose"]);
-    assert_eq!(config.layout_mode(None).map(|mode| mode.index), Some(0));
-    assert!(config.layout_mode(Some("stack")).is_none());
-    assert_eq!(config.problem(), None);
-  }
-
-  #[test]
-  fn overview_layouts_keep_their_written_order_and_settings() {
-    // Read from text, as `json!` sorts a map's keys.
-    let config = serde_json::from_str::<OverviewConfig>(
-      r#"{
-        "layout": "mine",
-        "layouts": {
-          "zz": null,
-          "mine": {
-            "workspaces": "left",
-            "windows": "normal",
-            "workspace_size": "large"
-          },
-          "list": { "workspaces": "horizontal", "windows": "normal" }
-        }
-      }"#,
-    )
-    .expect("parses");
-    let names = config
-      .layouts
-      .0
-      .iter()
-      .map(|named| named.name.as_str())
-      .collect::<Vec<_>>();
-
-    assert_eq!(names, ["zz", "mine", "list"]);
-    assert_eq!(config.layouts.0[0].layout, OverviewLayout::default());
-    let mine = config.layout_mode(None).expect("named layout");
-    assert_eq!(mine.index, 1);
-    assert_eq!(mine.layout.workspaces, OverviewWorkspaces::Left);
-    assert_eq!(mine.layout.workspace_size, OverviewWorkspaceSize::Large);
-    assert!(config.layouts.0[2].layout.workspaces.is_list());
-    assert_eq!(config.problem(), None);
-  }
-
-  #[test]
-  fn overview_settings_naming_no_layout_are_problems() {
-    let problem = |layouts: serde_json::Value, layout: &str| {
-      serde_json::from_value::<OverviewConfig>(serde_json::json!({
-        "layout": layout,
-        "layouts": layouts,
-      }))
-      .expect("parses")
-      .problem()
+  fn an_overview_shows_its_preset_or_itself() {
+    let mut overview = OverviewConfig::default();
+    let fast = OverviewConfig {
+      duration_ms: 120,
+      ..OverviewConfig::default()
     };
+    overview.resolved_presets.insert("fast".to_string(), fast);
 
-    // Every setting goes with every other: e.g. spread windows in a list.
-    assert_eq!(
-      problem(
-        serde_json::json!({
-          "a": { "workspaces": "vertical", "open_style": "cascade" },
-        }),
-        "a"
-      ),
-      None
-    );
-    assert!(problem(serde_json::json!({ "a": null }), "b")
-      .is_some_and(|problem| problem.contains("'b'")));
-    assert!(problem(serde_json::json!({}), "a").is_some());
+    assert_eq!(overview.preset(Some("fast")).duration_ms, 120);
+    assert_eq!(overview.preset(None).duration_ms, overview.duration_ms);
+    assert_eq!(overview.preset(Some("slow")).duration_ms, 380);
+
+    overview.preset_mut(Some("fast")).duration_ms = 90;
+    overview.preset_mut(Some("slow")).duration_ms = 400;
+    assert_eq!(overview.preset(Some("fast")).duration_ms, 90);
+    assert_eq!(overview.duration_ms, 400);
+    assert_eq!(overview.resolved_presets.len(), 1);
   }
 
   #[test]
-  fn overview_zoom_and_switch_styles_read_their_names() {
+  fn overview_reads_its_settings_and_keeps_defaults_for_the_rest() {
     let config =
       serde_json::from_value::<OverviewConfig>(serde_json::json!({
-        "animation": {
-          "style": "fade",
-          "easing": "spring(1.0, 600, 0.001)",
-          "switch": "miniature",
+        "card_scale": 1.5,
+        "lean": 4,
+        "transition": "rise",
+        "easing": [0.3, 0.0, 0.2, 1.0],
+        "close": { "duration_ms": 200 },
+        "moves": { "easing": "spring(0.7, 400, 0.001)" },
+        "show_labels": false,
+        "hot_corner": { "corner": "top_left" },
+        "look": { "colors": { "text": "#ffffffff" } },
+      }))
+      .expect("overview settings should parse");
+
+    let cards = config.cards();
+    assert!((cards.clamped_card_scale() - 1.5).abs() < f32::EPSILON);
+    assert_eq!(cards.layout, OverviewLayout::grid());
+    assert!((cards.lean - 4.0).abs() < f32::EPSILON);
+    assert_eq!(cards.transition, OverviewTransition::Rise);
+    assert_eq!(cards.easing, OverviewEasing::Custom([0.3, 0.0, 0.2, 1.0]));
+    assert_eq!(cards.transition_timing(true).0, 200);
+    assert_eq!(cards.transition_timing(false).0, cards.duration_ms);
+    assert_eq!(
+      cards.move_timing().1,
+      OverviewEasing::Spring(SpringParams {
+        damping_ratio: 0.7,
+        stiffness: 400.0,
+        epsilon: 0.001,
+        ..SpringParams::default()
+      })
+    );
+    assert!(!cards.show_labels);
+    assert_eq!(config.hot_corner.corner, HotCorner::TopLeft);
+    assert_eq!(config.look.colors.text, rgba(0xffff_ffff));
+
+    let defaults = OverviewConfig::default();
+    assert_eq!(cards.margin, defaults.margin);
+    assert_eq!(config.look.colors.subtext, defaults.look.colors.subtext);
+  }
+
+  #[test]
+  fn overview_reads_a_layout_and_keeps_defaults_for_its_other_keys() {
+    let config =
+      serde_json::from_value::<OverviewConfig>(serde_json::json!({
+        "card_scale": 1.25,
+        "layout": {
+          "follow_selection": false,
+          "card_size": [0.3, 0.4],
+          "front": { "y": -0.1, "tilt": 20 },
+          "after": [{ "x": 0.2, "turn": -30, "swing": 5 }],
+          "repeat": 2,
+          "swing_center": [0.0, 1.5],
         },
       }))
-      .expect("parses");
+      .expect("a custom layout should parse");
 
-    assert_eq!(config.animation.style, OverviewZoomStyle::Fade);
-    assert_eq!(config.animation.switch, OverviewSwitchStyle::Miniature);
-    assert!(matches!(config.animation.easing, EasingFunction::Spring(_)));
-    // The rest of the group keeps its defaults.
-    assert_eq!(config.animation.open_ms, 280);
-
-    assert_eq!(
-      easing("snappy").ok(),
-      Some(EasingFunction::CubicBezier(0.16, 1.0, 0.3, 1.0))
-    );
-
-    // As the docs write the default.
-    assert_eq!(
-      easing("spring(1, 1200)").ok(),
-      Some(OverviewConfig::default().animation.easing)
-    );
-
-    let defaults = OverviewConfig::default();
-    assert_eq!(defaults.animation.style, OverviewZoomStyle::Zoom);
-    assert_eq!(defaults.animation.switch, OverviewSwitchStyle::Slide);
+    let cards = config.cards();
+    let custom = &cards.layout;
+    assert!((cards.clamped_card_scale() - 1.25).abs() < f32::EPSILON);
+    assert!(!custom.follow_selection);
+    assert!(!custom.center);
+    assert_eq!(custom.card_size, [0.3, 0.4]);
+    assert_eq!(custom.front.tilt, Some(20.0));
+    assert_eq!(custom.front.x, None);
+    assert_eq!(custom.after.len(), 1);
+    assert_eq!(custom.after[0].swing, Some(5.0));
+    assert_eq!(custom.clamped_repeat(), 2);
+    assert_eq!(custom.clamped_swing_center(), (0.0, 1.5));
+    assert!(custom.hide_backs);
+    assert_eq!(custom.before, None);
+    assert_eq!(custom.shown, OverviewLayout::default().shown);
   }
 
   #[test]
-  fn overview_groups_read_partial_settings_and_keep_their_defaults() {
+  fn overview_reads_its_card_states() {
+    let config: OverviewConfig =
+      serde_json::from_value(serde_json::json!({
+        "states": {
+          "selected": { "y": -0.1, "tilt": 10 },
+          "hit": { "turn": -80, "z": 0.1 }
+        }
+      }))
+      .expect("card states should parse");
+
+    let states = &config.cards().states;
+    assert_eq!(states.selected.y, Some(-0.1));
+    assert_eq!(states.selected.tilt, Some(10.0));
+    assert_eq!(states.hit.turn, Some(-80.0));
+    assert_eq!(states.miss.x, None);
+    assert!(states.moves());
+  }
+
+  #[test]
+  fn overview_reads_its_open_and_close() {
+    let config: OverviewConfig =
+      serde_json::from_value(serde_json::json!({
+        "open": {
+          "from": { "y": 0.6, "opacity": 0 },
+          "stagger_ms": 40,
+          "order": "left_to_right"
+        },
+        "close": { "to": { "z": -0.5 } }
+      }))
+      .expect("open and close should parse");
+
+    let cards = config.cards();
+    assert_eq!(cards.open.from.y, Some(0.6));
+    assert_eq!(cards.open.stagger_ms, 40);
+    assert_eq!(cards.open.order, OverviewStaggerOrder::LeftToRight);
+    assert_eq!(cards.close.to.z, Some(-0.5));
+    assert_eq!(cards.close.stagger_ms, 0);
+    assert_eq!(cards.close.order, OverviewStaggerOrder::ToSelected);
+  }
+
+  #[test]
+  fn overview_reads_its_search() {
     let config =
       serde_json::from_value::<OverviewConfig>(serde_json::json!({
-        "hot_corner": { "corner": "top_left" },
-        "wallpaper": { "style": "blurred", "blur": 12, "padding": 8 },
-        "look": { "colors": { "card": "#ff0000ff" } },
+        "search": {
+          "position": "bottom",
+          "misses": "hide",
+          "match": ["title"],
+          "fuzzy": true,
+          "empty_card_dim": 0.5,
+        },
       }))
-      .expect("parses");
+      .expect("search settings should parse");
 
-    assert_eq!(config.hot_corner.corner, HotCorner::TopLeft);
-    assert_eq!(config.hot_corner.delay_ms, 300);
-    assert_eq!(config.wallpaper.style, OverviewWallpaperStyle::Blurred);
-    assert!((config.wallpaper.blur - 12.0).abs() < f32::EPSILON);
-    assert!((config.wallpaper.padding - 8.0).abs() < f32::EPSILON);
-    assert_eq!(config.wallpaper.tint, rgba(0x0000_0066));
-    assert_eq!(config.look.colors.card, rgba(0xff00_00ff));
-    assert_eq!(config.look.colors.text, rgba(0xf2f2_f5ff));
-
-    let defaults = OverviewConfig::default();
-    assert_eq!(defaults.wallpaper.style, OverviewWallpaperStyle::Framed);
-    assert!((defaults.look.corner_radius - 14.0).abs() < f32::EPSILON);
-    assert_eq!(defaults.look.font_family, "Segoe UI Variable Text");
+    let search = &config.search;
+    assert_eq!(search.position, OverviewSearchPosition::Bottom);
+    assert_eq!(search.misses, OverviewSearchMisses::Hide);
+    assert_eq!(search.fields, [OverviewSearchField::Title]);
+    assert!(search.fuzzy);
+    assert!((search.clamped_empty_card_dim() - 0.5).abs() < f32::EPSILON);
+    assert_eq!(search.text_size, None);
   }
 
   #[test]
-  fn overview_sizes_and_motion_read_and_default_to_the_proposed_values() {
-    let parse = |value: serde_json::Value| {
-      serde_json::from_value::<OverviewConfig>(value)
-    };
-    let config = parse(serde_json::json!({
-      "animation": {
-        "chrome_from": 0.6,
-        "open_easing": "spring(0.85, 520, 0.0001)",
-      },
-    }))
-    .expect("parses");
-
-    assert!((config.animation.clamped_chrome_from() - 0.6).abs() < 1e-6);
-    assert!(matches!(
-      config.animation.open_easing(),
-      EasingFunction::Spring(spring) if (spring.stiffness - 520.).abs() < 1e-3
-    ));
+  fn overview_defaults_are_the_cards_defaults() {
     assert_eq!(
-      config.animation.easing,
-      easing("spring(1, 1200)").expect("parses"),
-      "the close keeps its own"
-    );
-
-    // Out of range is held to the range.
-    let wild = parse(serde_json::json!({
-      "animation": { "chrome_from": 2 },
-    }))
-    .expect("parses");
-    assert!((wild.animation.clamped_chrome_from() - 0.95).abs() < 1e-6);
-
-    // Not a value of their kind at all is an error.
-    assert!(parse(
-      serde_json::json!({ "animation": { "chrome_from": [] } })
-    )
-    .is_err());
-    assert!(parse(
-      serde_json::json!({ "animation": { "open_easing": "nope" } })
-    )
-    .is_err());
-
-    let defaults = OverviewConfig::default();
-    assert!((defaults.wallpaper.padding - 16.0).abs() < 1e-6);
-    assert!((defaults.animation.clamped_chrome_from() - 0.3).abs() < 1e-6);
-    assert_eq!(
-      defaults.animation.open_easing(),
-      &easing("spring(1, 1400)").expect("parses"),
-      "as the docs write it"
-    );
-    assert!((defaults.effects.window_lift - 0.04).abs() < 1e-6);
-    assert!((defaults.effects.dim - 0.12).abs() < 1e-6);
-    assert_eq!(defaults.effects.stagger_ms, 0);
-
-    // Unset, the open takes the close's pace.
-    let unset = parse(serde_json::json!({
-      "animation": { "open_easing": null },
-    }))
-    .expect("parses");
-    assert_eq!(unset.animation.open_easing(), &unset.animation.easing);
-  }
-
-  #[test]
-  fn overview_search_motion_reads_and_defaults_to_a_switch() {
-    let parse = |value: serde_json::Value| {
-      serde_json::from_value::<OverviewConfig>(value)
-    };
-
-    let defaults = OverviewConfig::default();
-    assert_eq!(defaults.animation.search_easing, None);
-    assert_eq!(
-      defaults.animation.search_ms(),
-      defaults.animation.switch_ms
-    );
-
-    let config = parse(serde_json::json!({
-      "animation": {
-        "switch_ms": 300,
-        "search_easing": "ease_out_cubic",
-        "search_ms": 120,
-      },
-    }))
-    .expect("parses");
-    assert_eq!(
-      config.animation.search_easing,
-      Some(easing("ease_out_cubic").expect("parses"))
-    );
-    assert_eq!(config.animation.search_ms(), 120);
-
-    let off =
-      parse(serde_json::json!({ "animation": { "search_ms": 0 } }))
-        .expect("parses");
-    assert_eq!(off.animation.search_ms(), 0);
-
-    let follows = parse(serde_json::json!({
-      "animation": { "switch_ms": 180, "search_ms": null },
-    }))
-    .expect("parses");
-    assert_eq!(follows.animation.search_ms(), 180);
-
-    assert!(parse(
-      serde_json::json!({ "animation": { "search_easing": "nope" } })
-    )
-    .is_err());
-    assert!(parse(
-      serde_json::json!({ "animation": { "search_ms": -5 } })
-    )
-    .is_err());
-  }
-
-  /// A layout of `overview.layouts`, as written.
-  fn parse_layout(
-    value: serde_json::Value,
-  ) -> Result<OverviewLayout, serde_json::Error> {
-    serde_json::from_value(value)
-  }
-
-  #[test]
-  fn overview_layout_placement_reads_and_defaults_to_a_slim_top_row() {
-    use wm_platform::{
-      OverviewRowSide, OverviewWindows, OverviewWorkspaceRow,
-    };
-
-    let left = parse_layout(serde_json::json!({
-      "workspaces": "left",
-      "windows": "normal",
-      "workspace_size": "large",
-      "margin": 24,
-    }))
-    .expect("parses");
-    assert_eq!(
-      left.row(),
-      (OverviewWorkspaceRow::Shown, OverviewRowSide::Left)
-    );
-    assert_eq!(left.windows, OverviewWindows::Normal);
-    assert!((left.clamped_margin() - 24.0).abs() < 1e-6);
-
-    let hidden =
-      parse_layout(serde_json::json!({ "workspaces": "hidden" }))
-        .expect("parses");
-    assert_eq!(hidden.row().0, OverviewWorkspaceRow::Hidden);
-
-    let wild =
-      parse_layout(serde_json::json!({ "margin": 500 })).expect("parses");
-    assert!((wild.clamped_margin() - 120.0).abs() < 1e-6);
-
-    for bad in [
-      serde_json::json!({ "workspaces": "middle" }),
-      serde_json::json!({ "windows": "stacked" }),
-      serde_json::json!({ "workspace_size": "compact" }),
-      serde_json::json!({ "margin": "wide" }),
-    ] {
-      assert!(parse_layout(bad.clone()).is_err(), "{bad}");
-    }
-
-    let defaults = OverviewLayout::default();
-    assert_eq!(
-      defaults.row(),
-      (OverviewWorkspaceRow::Compact, OverviewRowSide::Top)
-    );
-    assert_eq!(defaults.windows, OverviewWindows::Spread);
-    assert!((defaults.clamped_margin() - 32.0).abs() < 1e-6);
-    assert!(
-      (OverviewLayout::activities().clamped_margin() - 48.0).abs() < 1e-6
-    );
-  }
-
-  #[test]
-  fn overview_spread_windows_read_and_keep_todays_defaults() {
-    use wm_platform::{
-      OverviewExposeArrange, OverviewExposeHints, OverviewExposeMinimized,
-      OverviewExposeSearch, OverviewExposeSearchScope,
-      OverviewExposeTitles, OverviewPeekKey,
-    };
-
-    let layout = parse_layout(serde_json::json!({
-      "arrange": "rows",
-      "window_gap": 30,
-      "max_size": 0.8,
-      "grow_small_windows": 0.35,
-      "rows_below": 0.5,
-      "window_titles": "always",
-      "app_icons": true,
-      "minimized_windows": "shelf",
-      "search_style": "shelf",
-      "search_scope": "all",
-      "letter_hints": "alt",
-      "enlarge_key": "ctrl",
-      "pick_on_release": true,
-    }))
-    .expect("parses");
-    assert_eq!(layout.arrange, OverviewExposeArrange::Rows);
-    assert!((layout.window_gap - 30.0).abs() < 1e-6);
-    assert!((layout.clamped_max_size() - 0.8).abs() < 1e-6);
-    assert!((layout.clamped_grow_small_windows() - 0.35).abs() < 1e-6);
-    assert!((layout.clamped_rows_below() - 0.5).abs() < 1e-6);
-    assert_eq!(layout.window_titles, OverviewExposeTitles::Always);
-    assert!(layout.app_icons);
-    assert_eq!(layout.minimized_windows, OverviewExposeMinimized::Shelf);
-    assert_eq!(layout.search_style, OverviewExposeSearch::Shelf);
-    assert_eq!(layout.search_scope, OverviewExposeSearchScope::All);
-    assert_eq!(layout.letter_hints, OverviewExposeHints::Alt);
-    assert_eq!(layout.enlarge_key, OverviewPeekKey::Ctrl);
-    assert!(layout.pick_on_release);
-
-    // Out of range is held to the range.
-    let wild = parse_layout(serde_json::json!({
-      "max_size": 3,
-      "grow_small_windows": 2,
-      "rows_below": 3,
-    }))
-    .expect("parses");
-    assert!((wild.clamped_max_size() - 1.0).abs() < 1e-6);
-    assert!((wild.clamped_grow_small_windows() - 0.6).abs() < 1e-6);
-    assert!((wild.clamped_rows_below() - 0.7).abs() < 1e-6);
-
-    for bad in [
-      serde_json::json!({ "arrange": "spiral" }),
-      serde_json::json!({ "window_titles": "never" }),
-      serde_json::json!({ "app_icons": "yes" }),
-      serde_json::json!({ "minimized_windows": "hidden" }),
-      serde_json::json!({ "search_style": "hide" }),
-      serde_json::json!({ "letter_hints": "ctrl" }),
-      serde_json::json!({ "enlarge_key": "space" }),
-      serde_json::json!({ "rows_below": "half" }),
-    ] {
-      assert!(parse_layout(bad.clone()).is_err(), "{bad}");
-    }
-
-    let defaults = OverviewLayout::default();
-    assert_eq!(defaults.arrange, OverviewExposeArrange::Cluster);
-    assert!((defaults.window_gap - 24.0).abs() < 1e-6);
-    assert!((defaults.clamped_max_size() - 0.94).abs() < 1e-6);
-    assert!(defaults.clamped_grow_small_windows().abs() < 1e-6);
-    assert!(defaults.clamped_rows_below().abs() < 1e-6);
-    assert_eq!(defaults.window_titles, OverviewExposeTitles::Hover);
-    assert!(!defaults.app_icons);
-    assert_eq!(
-      defaults.minimized_windows,
-      OverviewExposeMinimized::Inline
-    );
-    assert_eq!(defaults.search_style, OverviewExposeSearch::Spread);
-    assert_eq!(
-      defaults.search_scope,
-      OverviewExposeSearchScope::Workspace
-    );
-    assert_eq!(defaults.letter_hints, OverviewExposeHints::Off);
-    assert_eq!(defaults.enlarge_key, OverviewPeekKey::None);
-    assert!(!defaults.pick_on_release);
-  }
-
-  #[test]
-  fn overview_workspace_lists_read_and_keep_todays_defaults() {
-    use wm_platform::{
-      OverviewOpenStyle, OverviewStackDirection, OverviewStackNames,
-    };
-
-    let list = parse_layout(serde_json::json!({
-      "workspaces": "horizontal",
-      "windows": "normal",
-      "zoom": 0.8,
-      "workspace_gap": 40,
-      "workspace_names": "below",
-      "unselected_opacity": 0.6,
-      "unselected_scale": 0.94,
-      "open_style": "cascade",
-    }))
-    .expect("parses");
-    assert_eq!(
-      list.workspaces.direction(),
-      OverviewStackDirection::Horizontal
-    );
-    assert!((list.clamped_zoom() - 0.8).abs() < 1e-6);
-    assert!((list.clamped_workspace_gap() - 40.0).abs() < 1e-6);
-    assert_eq!(list.workspace_names, OverviewStackNames::Below);
-    assert!((list.clamped_unselected_opacity() - 0.6).abs() < 1e-6);
-    assert!((list.clamped_unselected_scale() - 0.94).abs() < 1e-6);
-    assert_eq!(list.open_style, OverviewOpenStyle::Cascade);
-    assert_eq!(
-      list.zoom_style(OverviewZoomStyle::Fade),
-      (OverviewZoomStyle::Zoom, true)
-    );
-
-    // Out of range is held to the range.
-    let wild = parse_layout(serde_json::json!({
-      "zoom": 5,
-      "workspace_gap": 999,
-      "unselected_opacity": 0,
-      "unselected_scale": 2,
-    }))
-    .expect("parses");
-    assert!((wild.clamped_zoom() - 0.9).abs() < 1e-6);
-    assert!((wild.clamped_workspace_gap() - 200.0).abs() < 1e-6);
-    assert!((wild.clamped_unselected_opacity() - 0.2).abs() < 1e-6);
-    assert!((wild.clamped_unselected_scale() - 1.0).abs() < 1e-6);
-
-    for bad in [
-      serde_json::json!({ "workspace_names": "inside" }),
-      serde_json::json!({ "open_style": "spin" }),
-      serde_json::json!({ "workspace_gap": "wide" }),
-    ] {
-      assert!(parse_layout(bad.clone()).is_err(), "{bad}");
-    }
-
-    let defaults = OverviewLayout::stack();
-    assert_eq!(
-      defaults.workspaces.direction(),
-      OverviewStackDirection::Vertical
-    );
-    assert!((defaults.clamped_zoom() - 0.5).abs() < 1e-6);
-    assert!((defaults.clamped_workspace_gap() - 28.0).abs() < 1e-6);
-    assert_eq!(defaults.workspace_names, OverviewStackNames::Beside);
-    assert!((defaults.clamped_unselected_opacity() - 1.0).abs() < 1e-6);
-    assert!((defaults.clamped_unselected_scale() - 1.0).abs() < 1e-6);
-    assert_eq!(defaults.open_style, OverviewOpenStyle::Inherit);
-  }
-
-  #[test]
-  fn overview_window_highlight_reads_partial_settings() {
-    let config =
-      serde_json::from_value::<OverviewConfig>(serde_json::json!({
-        "look": { "window_highlight": { "style": "glow", "width": 6 } },
-      }))
-      .expect("parses");
-
-    let highlight = config.look.window_highlight;
-    assert_eq!(highlight.style, OverviewWindowHighlightStyle::Glow);
-    assert!((highlight.width - 6.0).abs() < f32::EPSILON);
-    assert!(highlight.gap.abs() < f32::EPSILON);
-
-    let none =
-      serde_json::from_value::<OverviewConfig>(serde_json::json!({
-        "look": { "window_highlight": { "style": "none" } },
-      }))
-      .expect("parses");
-    assert_eq!(
-      none.look.window_highlight.style,
-      OverviewWindowHighlightStyle::None
+      OverviewConfig::default().cards(),
+      OverviewCards::default()
     );
   }
 
@@ -3714,12 +3200,6 @@ mod tests {
     assert_eq!(effects(serde_json::json!([])), Some(vec![]));
     assert_eq!(effects("fireworks".into()), None);
     assert_eq!(effects(serde_json::json!(["sparks", "none"])), None);
-
-    let written = serde_json::to_value(OverviewEffects::default())
-      .expect("effects should serialize");
-    let read = serde_json::from_value::<OverviewEffects>(written)
-      .expect("serialized effects should read back");
-    assert_eq!(read, OverviewEffects::default());
   }
 
   /// `to_overlay_params` must map every field through to the resulting

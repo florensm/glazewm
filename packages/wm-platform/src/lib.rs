@@ -31,6 +31,7 @@ mod platform_event;
 mod platform_impl;
 mod single_instance;
 mod size_to_content;
+mod spring;
 mod surface;
 mod system_accent_color;
 mod tab_bar;
@@ -38,6 +39,7 @@ mod tab_bar;
 pub mod test_utils;
 mod text;
 mod thread_bound;
+mod turned_stand_in;
 mod ui_thread;
 mod window_class;
 mod window_edges;
@@ -72,12 +74,25 @@ pub use overlays::{
   drop_indicator::NativeDropIndicator, window::Overlay,
 };
 pub use overview::{
+  dock::{OverviewArea, OverviewDock, OverviewDockEdge},
+  look::{
+    OverviewBackdrop, OverviewOutline, OverviewPanel, OverviewShadow,
+  },
   model::*,
-  native::NativeOverview,
   settings::{
     OverviewSettingGroup, OverviewSettingId, OverviewSettingRow,
     OverviewSettings, OverviewSettingsAction, OverviewSettingsNote,
   },
+  style::{
+    OverviewBadgePosition, OverviewCardStates, OverviewCardWindows,
+    OverviewCards, OverviewCardsClose, OverviewCardsMoves,
+    OverviewCardsOpen, OverviewEasing, OverviewEasingPreset,
+    OverviewLabelPosition, OverviewLayout, OverviewLayoutRule,
+    OverviewMinimizedWindows, OverviewPose, OverviewSearch,
+    OverviewSearchField, OverviewSearchMisses, OverviewSearchPosition,
+    OverviewStaggerOrder, OverviewTransition,
+  },
+  NativeOverview,
 };
 pub use particles::{
   ParticleBurst, ParticleEdges, ParticleEffects, ParticleLook,
@@ -86,9 +101,11 @@ pub use particles::{
 pub use peek_surface::PeekSurface;
 pub use platform_event::*;
 pub use single_instance::*;
+pub use spring::SpringParams;
 pub use system_accent_color::*;
 pub use tab_bar::{layout::TabAction, native::NativeStackTabBar};
 pub use thread_bound::*;
+pub use turned_stand_in::{Turn, TurnedStandIn};
 pub use ui_thread::UiThread;
 pub use window_edges::{sample_edge_color_async, EdgeColorCache};
 pub use window_peek::WindowPeek;

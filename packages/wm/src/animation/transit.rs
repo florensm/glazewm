@@ -106,7 +106,8 @@ impl Transit {
     }
 
     let is_fade = params.style.is_stationary()
-      && params.style != WindowTransitionStyle::Zoom;
+      && params.style != WindowTransitionStyle::Zoom
+      && !params.style.is_turned();
     let mut transit = Self::new(Direction::In, params, 0.0);
     if is_fade {
       transit.clock.start_delay = OPEN_PAINT_GRACE;
@@ -217,12 +218,15 @@ impl Transit {
 }
 
 /// Whether `params` change nothing on screen: no slide, no zoom (a zoom
-/// from full size is none) and full opacity throughout.
+/// from full size is none), no turn and full opacity throughout.
 fn shows_nothing(params: &WindowTransitionParams) -> bool {
   let zooms =
     params.style == WindowTransitionStyle::Zoom && params.away_scale < 1.0;
 
-  params.style.is_stationary() && !zooms && params.away_opacity >= 1.0
+  params.style.is_stationary()
+    && !zooms
+    && !params.style.is_turned()
+    && params.away_opacity >= 1.0
 }
 
 /// Where a window resting at `rest` is drawn when `amount` in, and at
@@ -230,7 +234,8 @@ fn shows_nothing(params: &WindowTransitionParams) -> bool {
 ///
 /// A zoom scales from `away_scale` at 0 to full size at 1, and past it
 /// (up to [`MAX_ZOOM_SCALE`]) for an amount past 1. Every other style
-/// stops at its rest.
+/// stops at its rest. A turned style's frame is its rest: the turn is
+/// drawn over it by a `TurnedStandIn` (see `peek_view::turn`).
 #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
 pub fn transit_frame(
   rest: &Rect,
@@ -252,7 +257,10 @@ pub fn transit_frame(
   };
 
   let frame = match style {
-    WindowTransitionStyle::None => rest.clone(),
+    WindowTransitionStyle::None
+    | WindowTransitionStyle::Flip
+    | WindowTransitionStyle::Door
+    | WindowTransitionStyle::Spin => rest.clone(),
     WindowTransitionStyle::Zoom => {
       let scale = zoom_scale(away_scale, overshot);
       let inset =
@@ -443,6 +451,27 @@ mod tests {
     assert!(Transit::opening(&with(1.0)).is_none());
     assert!(Transit::leaving(&with(1.0)).is_none());
     assert!(Transit::opening(&with(0.8)).is_some());
+  }
+
+  #[test]
+  fn a_turned_style_rests_in_place_and_always_plays() {
+    for style in [
+      WindowTransitionStyle::Flip,
+      WindowTransitionStyle::Door,
+      WindowTransitionStyle::Spin,
+    ] {
+      assert_eq!(frame_at(&style, 0.0), Some(rest()), "{style:?}");
+      assert_eq!(transit_reach(&rest(), &style, true), rest());
+
+      let params = WindowTransitionParams {
+        style: style.clone(),
+        away_opacity: 1.0,
+        ..params(linear())
+      };
+      let opening = Transit::opening(&params).expect("a turn plays");
+      assert_eq!(opening.clock.start_delay, Duration::ZERO, "{style:?}");
+      assert!(Transit::leaving(&params).is_some(), "{style:?}");
+    }
   }
 
   #[test]

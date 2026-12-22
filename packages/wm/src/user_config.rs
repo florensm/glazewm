@@ -137,10 +137,6 @@ impl UserConfig {
       );
     }
 
-    if let Some(problem) = config_value.overview.problem() {
-      bail!("{problem}");
-    }
-
     Ok(())
   }
 
@@ -684,8 +680,8 @@ mod tests {
       config.overview.look.font_family
     );
     assert_eq!(
-      config.overview.effects,
-      wm_platform::OverviewEffects::default()
+      config.overview.layout,
+      wm_platform::OverviewLayout::grid()
     );
     assert!(config.keybindings.iter().any(|keybinding| {
       keybinding.commands.iter().any(|command| {
