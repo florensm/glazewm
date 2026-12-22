@@ -29,6 +29,18 @@ enum Drawn {
   HandedBack,
 }
 
+/// Where a window drawn filled has its fill (see
+/// [`WindowPeek::place_filled`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FillPlace {
+  /// The size of the window it is drawn around, invisible borders
+  /// included: no more than is sampled of it. Less has the fill cover
+  /// content too, as it fades out over it.
+  pub around: (i32, i32),
+  /// The fraction of its full opacity it is drawn at.
+  pub opacity: f32,
+}
+
 /// A click-through, live thumbnail of a window, cut to the part of it
 /// that lies inside a clip rect.
 ///
@@ -849,13 +861,13 @@ impl WindowPeek {
 
   /// Shows the window at `rect` 1:1 from its frame's top-left, sampling
   /// `sampled` of it (invisible borders included, see [`filled_rects`]),
-  /// cut at its frame and at `clip`, with the part of its frame the
-  /// content does not reach covered by the fill (see
-  /// [`carry_fill`](Self::carry_fill)), and its ring and backdrop copies
-  /// around `rect`.
+  /// cut at its frame and at `clip`, with the fill (see
+  /// [`carry_fill`](Self::carry_fill)) over the part of its frame outside
+  /// `fill`, and its ring and backdrop copies around `rect`.
   pub fn place_filled(
     &mut self,
     sampled: (i32, i32),
+    fill: &FillPlace,
     rect: &Rect,
     clip: &Rect,
     opacity: u8,
@@ -892,8 +904,11 @@ impl WindowPeek {
     self
       .copies
       .set_backdrop_opacity(self.backdrop_opacity(u8::MAX));
-    self.copies.place_fill(&drawn, Some(covered), clip, origin);
-    self.copies.set_fill_opacity(u8::MAX);
+    let unfilled = covered_part(fill.around, &drawn, &self.border_inset);
+    self.copies.place_fill(&drawn, Some(unfilled), clip, origin);
+    self
+      .copies
+      .set_fill_opacity(scale_alpha(u8::MAX, fill.opacity));
     match content {
       Some((rc_src, rc_dst)) => {
         self.surrogate.set_thumbnail_rects(rc_src, rc_dst);
@@ -1259,6 +1274,24 @@ struct FilledRects {
   content: Option<(RECT, RECT)>,
 }
 
+/// How much of the frame `drawn`, from its top-left, `size` of a window
+/// covers, its invisible borders `border_inset` included.
+///
+/// A rect smaller than those (e.g. an app's 0x0 helper window) leaves a
+/// frame of negative size, which covers nothing.
+fn covered_part(
+  size: (i32, i32),
+  drawn: &Rect,
+  border_inset: &RECT,
+) -> (i32, i32) {
+  (
+    (size.0 - border_inset.left - border_inset.right)
+      .clamp(0, drawn.width().max(0)),
+    (size.1 - border_inset.top - border_inset.bottom)
+      .clamp(0, drawn.height().max(0)),
+  )
+}
+
 /// Where a window at `rect`, of which `sampled` is sure to be drawn, is
 /// drawn 1:1 from its frame's top-left, cut at the frame and at `clip`,
 /// into a peek pinned with its top-left at `origin`.
@@ -1275,14 +1308,7 @@ fn filled_rects(
   origin: (i32, i32),
 ) -> FilledRects {
   let drawn = to_logical(rect, &border_inset);
-  // A rect smaller than its invisible borders (e.g. an app's 0x0 helper
-  // window) leaves a frame of negative size, which covers nothing.
-  let covered = (
-    (sampled.0 - border_inset.left - border_inset.right)
-      .clamp(0, drawn.width().max(0)),
-    (sampled.1 - border_inset.top - border_inset.bottom)
-      .clamp(0, drawn.height().max(0)),
-  );
+  let covered = covered_part(sampled, &drawn, &border_inset);
   let part = Rect::from_xy(drawn.x(), drawn.y(), covered.0, covered.1);
   let content = part.intersection(clip).and_then(|visible| {
     placed_rects(&part, &visible, covered, border_inset, origin)
@@ -1565,6 +1591,17 @@ mod tests {
       filled((614, 507), &CLIP),
       ((600, 500), Some(((7, 0, 607, 500), (100, 100, 700, 600))))
     );
+  }
+
+  /// The fill goes around less than the content where it fades out over
+  /// it, never past the frame.
+  #[test]
+  fn a_fill_goes_around_part_of_the_content() {
+    let drawn = Rect::from_ltrb(100, 100, 900, 700);
+
+    assert_eq!(covered_part((614, 607), &drawn, &INSET), (600, 600));
+    assert_eq!(covered_part((1014, 507), &drawn, &INSET), (800, 500));
+    assert_eq!(covered_part((0, 0), &drawn, &INSET), (0, 0));
   }
 
   /// A rect smaller than its invisible borders draws nothing, rather than

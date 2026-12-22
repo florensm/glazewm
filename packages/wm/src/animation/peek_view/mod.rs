@@ -75,38 +75,55 @@ use crate::{
 /// before its peek lands all the same (see [`Hold::Released`]).
 const HOLD_RELEASE_WAIT: Duration = Duration::from_millis(150);
 
-/// How long a window filled on its peek by a keyboard resize may take to
-/// report its size once its motion is done before the peek lands all the
-/// same (see [`Hold::Released`]).
+/// How long a window resized on its peek by a keyboard resize may take to
+/// paint at its size once its motion is done before the peek lands all the
+/// same (see [`Hold::Landing`]).
 const FILL_LANDING_WAIT: Duration = Duration::from_millis(500);
 
 /// Whether an entry is kept from landing while its window resizes behind
-/// it: by a grab (see [`PeekView::hold`]), or waiting for a filled
-/// window's last size.
+/// it: by a grab (see [`PeekView::hold`]), or waiting for its window to
+/// paint at its last size.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Hold {
   #[default]
   Free,
   /// Drawn where the grab puts it, never landing.
   Held,
-  /// Let go of, or done moving, at the instant given: lands once its
-  /// window has been read at its target's size, so the hand-back doesn't
-  /// swap a filled tile for a window still short of it, or after the
-  /// wait given.
-  Released(Instant, Duration),
+  /// Let go of at the instant given: lands once its window has reached
+  /// its target's size, so the hand-back doesn't swap a filled tile for
+  /// a window still short of it, or after [`HOLD_RELEASE_WAIT`].
+  Released(Instant),
+  /// Done moving at the instant given: lands once its window has settled
+  /// (see [`Stretch::is_settled`]), or after [`FILL_LANDING_WAIT`].
+  Landing(Instant),
 }
 
 impl Hold {
-  /// Whether an entry held so may land at `now`, its window having
-  /// `reached` its target's size or not.
-  fn allows_landing(self, reached: bool, now: Instant) -> bool {
+  /// Whether an entry held so, done moving, may land at `now`, its window
+  /// having `reached` its target's size and `settled`, or not.
+  fn allows_landing(
+    self,
+    reached: bool,
+    settled: bool,
+    now: Instant,
+  ) -> bool {
+    let has_waited =
+      |at: Instant, wait| now.saturating_duration_since(at) >= wait;
+
     match self {
-      Self::Free => true,
+      Self::Free => settled,
       Self::Held => false,
-      Self::Released(at, wait) => {
-        reached || now.saturating_duration_since(at) >= wait
+      Self::Released(at) => {
+        (reached && settled) || has_waited(at, HOLD_RELEASE_WAIT)
       }
+      Self::Landing(at) => settled || has_waited(at, FILL_LANDING_WAIT),
     }
+  }
+
+  /// Whether a grab holds it, or has let go of it: its window, sent each
+  /// size the grab gives it, is drawn filled, following the mouse.
+  fn is_by_grab(self) -> bool {
+    matches!(self, Self::Held | Self::Released(_))
   }
 }
 
@@ -451,24 +468,41 @@ impl Entry {
     self.turned.as_ref().is_none_or(Turned::is_up)
   }
 
-  /// Whether a moving entry may land at `now`: its motion and transit
-  /// done, and a stretched window's scale at rest. A filled window sent
-  /// its size first waits for it, once (see [`FILL_LANDING_WAIT`]), and a
-  /// held one for its grab to let go of it (see [`Hold`]).
-  fn may_land(&mut self, now: Instant) -> bool {
-    let stretch = self.stretch.as_ref();
-    let is_done = stretch
-      .is_none_or(|stretch| stretch.is_settled(now, &self.rect))
-      && has_landed(&self.motion, self.transit.as_ref());
-    let reached = stretch.is_some_and(|stretch| stretch.reached);
-    let awaits_size = stretch.is_some_and(|stretch| {
-      stretch.is_filled() && !stretch.deferred && !stretch.reached
-    });
+  /// Whether its window, kept at its old size while it moved (see
+  /// [`Stretch::deferred`]), is to be sent its new one now that its motion
+  /// is done. Once: it is then drawn on until the window has painted at it
+  /// (see [`may_land`](Self::may_land)), rather than uncovering the window
+  /// as it is resized, blank until then.
+  fn takes_deferred_size(&mut self) -> bool {
+    let is_done = has_landed(&self.motion, self.transit.as_ref());
+    let Some(stretch) = self
+      .stretch
+      .as_mut()
+      .filter(|stretch| is_done && stretch.deferred && !stretch.reached)
+    else {
+      return false;
+    };
 
-    if is_done && awaits_size && self.hold == Hold::Free {
-      self.hold = Hold::Released(now, FILL_LANDING_WAIT);
+    stretch.deferred = false;
+    true
+  }
+
+  /// Whether a moving entry may land at `now`: its motion and transit
+  /// done, and a resized window settled, waited for once (see
+  /// [`Hold::Landing`]), or a held one let go of by its grab.
+  fn may_land(&mut self, now: Instant) -> bool {
+    if !has_landed(&self.motion, self.transit.as_ref()) {
+      return false;
     }
-    if !is_done || !self.hold.allows_landing(reached, now) {
+
+    let stretch = self.stretch.as_ref();
+    let reached = stretch.is_some_and(|stretch| stretch.reached);
+    let settled =
+      stretch.is_none_or(|stretch| stretch.is_settled(now, &self.rect));
+    if !settled && self.hold == Hold::Free {
+      self.hold = Hold::Landing(now);
+    }
+    if !self.hold.allows_landing(reached, settled, now) {
       return false;
     }
 
@@ -480,16 +514,17 @@ impl Entry {
   /// [`Stretch`]). Returns `false`, drawing nothing, for one to be placed
   /// as it is: one that doesn't stretch or couldn't be read.
   fn draw_stretched(&mut self, rect: &Rect, now: Instant) -> bool {
+    let is_grabbed = self.hold.is_by_grab();
     let Some(stretch) = &mut self.stretch else {
       return false;
     };
-    let Some(actual) = &stretch.actual else {
+    let Some(drawable) = stretch.drawable(now, is_grabbed) else {
       return false;
     };
 
     let peeks = peeks_of(&mut self.peek, &self.clip, self.trail.as_mut());
 
-    if stretch.is_filled() || self.hold != Hold::Free {
+    if stretch.is_filled() || is_grabbed {
       // Sent its target and yet to reach it, the window may be resized to
       // it at any time, so is sampled no larger, nor larger than any size
       // a grab sent it and it may apply first.
@@ -500,13 +535,14 @@ impl Entry {
         stretch.in_flight,
       ];
       let sampled =
-        sampled_size(actual, rect, in_flight.into_iter().flatten());
+        sampled_size(&drawable, rect, in_flight.into_iter().flatten());
+      let fill = stretch.place_fill(&drawable, sampled, rect, now);
       for (peek, clip) in peeks {
         if let Some(color) = stretch.edge_color {
           let _scope = perf::scope(Stage::PeekFill);
           peek.carry_fill(color);
         }
-        peek.place_filled(sampled, rect, clip, self.opacity);
+        peek.place_filled(sampled, &fill, rect, clip, self.opacity);
       }
       return true;
     }
@@ -515,7 +551,7 @@ impl Entry {
     let mut drawn = None;
     for (peek, clip) in peeks {
       let cover = peek.place_stretched(
-        actual,
+        &drawable,
         &self.motion.target_rect,
         rect,
         !stretch.reached,
@@ -717,9 +753,13 @@ pub struct Landed {
   pub released: Vec<Uuid>,
   /// Done leaving, whose peeks were dropped (see [`finish_leaving`]).
   pub left: Vec<Left>,
-  /// Landed after a resize drawn filled, whose edge color is to be
+  /// Landed after a resize to be drawn filled, whose edge color is to be
   /// sampled again.
   pub filled: Vec<Uuid>,
+  /// Done moving but not landed, whose real windows, still cloaked, are
+  /// to be sent the size kept from them until now (see
+  /// [`PeekView::defers_resize`]).
+  pub resized: Vec<Uuid>,
 }
 
 /// A window whose peek has finished taking it off the screen.
@@ -949,9 +989,7 @@ impl PeekView {
 
     entry.hold = match (is_held, entry.hold) {
       (true, _) => Hold::Held,
-      (false, Hold::Held) => {
-        Hold::Released(Instant::now(), HOLD_RELEASE_WAIT)
-      }
+      (false, Hold::Held) => Hold::Released(Instant::now()),
       (false, hold) => hold,
     };
     // Its window is sent each size the grab gives it.
@@ -965,7 +1003,7 @@ impl PeekView {
   }
 
   /// Whether `id`'s window, filled on its peek, is to be sent its new
-  /// size only as its peek lands (see [`resizes_at_start`]).
+  /// size only once its motion is done (see [`resizes_at_start`]).
   pub fn defers_resize(&self, id: &Uuid) -> bool {
     self
       .entries
@@ -979,7 +1017,7 @@ impl PeekView {
     let now = Instant::now();
     for entry in self.entries.values_mut() {
       if entry.hold == Hold::Held {
-        entry.hold = Hold::Released(now, HOLD_RELEASE_WAIT);
+        entry.hold = Hold::Released(now);
       }
     }
   }
@@ -1032,14 +1070,24 @@ impl PeekView {
             }
           }
           let (rect, _) = entry.motion.current_state_at(now);
+          let is_grabbed = entry.hold.is_by_grab();
           if let Some(stretch) = &mut entry.stretch {
-            stretch.note_target(&entry.motion.target_rect, &rect, now);
+            stretch.note_target(
+              &entry.motion.target_rect,
+              &rect,
+              now,
+              is_grabbed,
+            );
           }
           let entry_scope = perf::scope(Stage::PeekDrawEntry);
           entry.draw(&rect, now);
           drop(entry_scope);
           drop(draw_scope);
 
+          // One that ends hidden is resized where it stays cloaked.
+          if ends_shown && entry.takes_deferred_size() {
+            landed.resized.push(*id);
+          }
           if entry.may_land(now) {
             // Landed on its own peek's monitor, it has nothing left on
             // another but what reaches past its tile, e.g. its ring at
@@ -1053,7 +1101,11 @@ impl PeekView {
                 self.replaced_tiles.push(trail.peek);
               }
             }
-            if entry.stretch.as_ref().is_some_and(Stretch::is_filled) {
+            if entry
+              .stretch
+              .as_ref()
+              .is_some_and(|stretch| stretch.resize() == PeekResize::Fill)
+            {
               landed.filled.push(*id);
             }
             entry.role = if ends_shown {
@@ -2277,8 +2329,13 @@ impl PeekView {
             )
         })
       });
+    // From where it is drawn rather than where it was headed: turned back
+    // mid-way, it may shrink to a size larger than that.
     let deferred = entry.hold != Hold::Held
-      && !resizes_at_start(&headed.target_rect, &entry.motion.target_rect);
+      && !resizes_at_start(
+        &entry.motion.start_rect,
+        &entry.motion.target_rect,
+      );
     // A new motion waits anew for its window's size, unless a grab holds
     // it.
     if entry.hold != Hold::Held {
@@ -2687,13 +2744,15 @@ mod tests {
   #[test]
   fn a_held_peek_lands_once_let_go_and_its_window_reached() {
     let now = Instant::now();
-    let released = Hold::Released(now, HOLD_RELEASE_WAIT);
+    let released = Hold::Released(now);
 
-    assert!(Hold::Free.allows_landing(false, now));
-    assert!(!Hold::Held.allows_landing(true, now));
-    assert!(!released.allows_landing(false, now));
-    assert!(released.allows_landing(true, now));
-    assert!(released.allows_landing(false, now + HOLD_RELEASE_WAIT));
+    assert!(Hold::Free.allows_landing(false, true, now));
+    assert!(!Hold::Held.allows_landing(true, true, now));
+    assert!(!released.allows_landing(false, true, now));
+    assert!(!released.allows_landing(true, false, now));
+    assert!(released.allows_landing(true, true, now));
+    let waited = now + HOLD_RELEASE_WAIT;
+    assert!(released.allows_landing(false, false, waited));
   }
 
   /// Retargeted mid-entry, a window heads for its new tile from where it
@@ -3039,15 +3098,28 @@ mod tests {
     assert!(!is_departed(false, true));
   }
 
-  /// Done moving, a filled window sent its size waits for it at most
-  /// `FILL_LANDING_WAIT`.
+  /// Done moving, a resized window is waited for until it has settled, at
+  /// most `FILL_LANDING_WAIT`.
   #[test]
-  fn a_filled_landing_waits_for_its_windows_size() {
+  fn a_landing_waits_for_its_window_to_settle() {
     let now = Instant::now();
-    let waiting = Hold::Released(now, FILL_LANDING_WAIT);
+    let waiting = Hold::Landing(now);
 
-    assert!(!waiting.allows_landing(false, now + HOLD_RELEASE_WAIT));
-    assert!(waiting.allows_landing(true, now));
-    assert!(waiting.allows_landing(false, now + FILL_LANDING_WAIT));
+    assert!(!Hold::Free.allows_landing(false, false, now));
+    assert!(!waiting.allows_landing(true, false, now + HOLD_RELEASE_WAIT));
+    assert!(waiting.allows_landing(true, true, now));
+    assert!(waiting.allows_landing(false, false, now + FILL_LANDING_WAIT));
+  }
+
+  /// Only a grab has a window drawn filled whatever its style, and all of
+  /// it as soon as it is resized; one waiting to land isn't.
+  #[test]
+  fn only_a_grab_follows_the_mouse() {
+    let now = Instant::now();
+
+    assert!(Hold::Held.is_by_grab());
+    assert!(Hold::Released(now).is_by_grab());
+    assert!(!Hold::Landing(now).is_by_grab());
+    assert!(!Hold::Free.is_by_grab());
   }
 }

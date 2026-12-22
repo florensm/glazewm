@@ -32,7 +32,7 @@ use wm_platform::{
   perf::{self, Stage},
   CompanionCover, NativeBackdropOverlay, NativeBorderOverlay, Overlay,
   Rect, StyleBlend, SurrogateBatch, WindowZOrder, WorkspaceSurrogate,
-  HWND, WS_VISIBLE,
+  HWND, SET_WINDOW_POS_FLAGS, WS_VISIBLE,
 };
 
 use crate::{
@@ -952,29 +952,70 @@ fn preposition_cloaked(
   z_order: &WindowZOrder,
   target_rect: &Rect,
 ) {
-  use wm_platform::{
-    discard_bits_if_resized, SWP_ASYNCWINDOWPOS, SWP_FRAMECHANGED,
-    SWP_NOACTIVATE, SWP_NOSENDCHANGING, SWP_NOZORDER,
-  };
-
-  // A window filled on its peek that shrinks keeps its size until the
-  // peek lands (see `resizes_at_start`).
+  // A window filled on its peek that shrinks keeps its size until its
+  // motion is done (see `resizes_at_start` and `send_deferred_size`).
   if state.animation_manager.peeks.defers_resize(&window.id()) {
     return;
   }
+
+  let current = window.native().frame_with_shadows().ok();
+  let bits =
+    wm_platform::discard_bits_if_resized(current.as_ref(), target_rect);
+  post_cloaked_rect(state, window, z_order, target_rect, bits);
+}
+
+/// Sends `window`, still cloaked behind its peek, the size kept from it
+/// while it moved (see `Landed::resized`), so it has painted at it by the
+/// time it is uncloaked.
+pub fn send_deferred_size(
+  state: &WmState,
+  window: &WindowContainer,
+) -> anyhow::Result<()> {
+  let target_rect = window
+    .to_rect()?
+    .apply_delta(&window.total_border_delta()?, None);
+  let real_rect = crate::layout::scrolling::real_window_rect(
+    &window.as_container(),
+    &target_rect,
+  );
+
+  let current = window.native().frame_with_shadows().ok();
+  let bits =
+    wm_platform::discard_bits_if_grown(current.as_ref(), &real_rect);
+  post_cloaked_rect(
+    state,
+    window,
+    &WindowZOrder::Normal,
+    &real_rect,
+    bits,
+  );
+  Ok(())
+}
+
+/// Posts a cloaked `window` its `target_rect`, `bits` saying what becomes
+/// of its pixels.
+fn post_cloaked_rect(
+  state: &WmState,
+  window: &WindowContainer,
+  z_order: &WindowZOrder,
+  target_rect: &Rect,
+  bits: SET_WINDOW_POS_FLAGS,
+) {
+  use wm_platform::{
+    SWP_ASYNCWINDOWPOS, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+    SWP_NOSENDCHANGING, SWP_NOZORDER,
+  };
 
   // Its show state is left for the landing: maximizing or restoring
   // activates the window, cloaked or not, putting it over the surface its
   // peek is raised on, and focus sync then stacks its neighbours just
   // under it, over the peek too. Moved as below, it keeps its place.
-  let swp_flags = SWP_NOZORDER
+  let flags = SWP_NOZORDER
     | SWP_FRAMECHANGED
     | SWP_NOACTIVATE
     | SWP_NOSENDCHANGING
-    | SWP_ASYNCWINDOWPOS;
-  let current = window.native().frame_with_shadows().ok();
-  let flags =
-    swp_flags | discard_bits_if_resized(current.as_ref(), target_rect);
+    | SWP_ASYNCWINDOWPOS
+    | bits;
   let _ = window.native().set_window_pos(z_order, target_rect, flags);
 
   // Moved onto a monitor of another DPI on two peeks, its app takes the

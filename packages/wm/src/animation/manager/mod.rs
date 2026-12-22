@@ -42,7 +42,7 @@ use crate::{
   },
   commands::general::{
     advance_focus_fades, apply_focus_effects, platform_sync,
-    resync_settling_overlays,
+    resync_settling_overlays, send_deferred_size,
   },
   traits::{CommonGetters, WindowGetters},
   user_config::UserConfig,
@@ -605,6 +605,17 @@ impl AnimationManager {
     apply_focus_effects(state, &focused, false, config);
   }
 
+  /// Sends the real windows of `resized`, done moving but still cloaked,
+  /// their new size. Sent directly rather than by a redraw, which would
+  /// run a whole `platform_sync` while their neighbours may still move.
+  fn send_deferred_sizes(state: &WmState, resized: &[Uuid]) {
+    for window in resized.iter().filter_map(|id| state.window_by_id(*id)) {
+      if let Err(err) = send_deferred_size(state, &window) {
+        tracing::warn!("Failed to resize {window} as it lands: {err}");
+      }
+    }
+  }
+
   /// Moved columns that end shown get their real window back in the
   /// redraw below, and focus deferred while they moved lands then. Ones
   /// that end hidden have their real window put where it stays cloaked,
@@ -676,6 +687,7 @@ impl AnimationManager {
       .filter(|_| state.animation_manager.peeks.is_active())
       .map(|at| perf::scope_since(Stage::PeekFrame, Some(at)));
     let (landed, batch) = Self::tick_peeks(state, times);
+    Self::send_deferred_sizes(state, &landed.resized);
     Self::apply_landing_focus_effects(state, &landed.shown, config);
     Self::queue_landed(state, landed);
     // Under `peek_frame` only, which a frame with no peek moving lacks.

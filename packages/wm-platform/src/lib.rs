@@ -110,7 +110,7 @@ pub use thread_bound::*;
 pub use turned_stand_in::{Turn, TurnedStandIn};
 pub use ui_thread::UiThread;
 pub use window_edges::{sample_edge_color_async, EdgeColorCache};
-pub use window_peek::WindowPeek;
+pub use window_peek::{FillPlace, WindowPeek};
 pub use window_placer::WindowPlacer;
 pub use workspace_surrogate::{stacking_ranks, WorkspaceSurrogate};
 

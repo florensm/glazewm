@@ -1,6 +1,8 @@
 //! What a peek carries along with its window: copies of its ring,
 //! backdrop and stack tab bar, handed over to and back from the real ones.
 
+use std::time::Instant;
+
 use uuid::Uuid;
 use wm_common::EffectSet;
 use wm_platform::{
@@ -322,7 +324,7 @@ pub(super) fn carry_ring(
       peek.follow_window(&bounds, &frame);
     }
     if let Some(stretch) = &mut entry.stretch {
-      stretch.actual = Some(bounds.clone());
+      stretch.note_actual(bounds.clone(), Instant::now());
     }
   }
 
@@ -598,10 +600,10 @@ fn carry_tab_bar(
 }
 
 /// Where `id`'s ring and backdrop go back to as its peek lands, its real
-/// window's visible frame being `frame`: there, unless the window was
-/// sent its size only as it lands (see
-/// [`Stretch::deferred`](super::stretch::Stretch::deferred)), whose frame
-/// is still the old one. Theirs is then the frame it lands at, or they
+/// window's visible frame being `frame`: there, unless the window, resized
+/// on its peek, was too slow to take its new size (see
+/// [`Stretch::is_short_of`](super::stretch::Stretch::is_short_of)), its
+/// frame still the old one. Theirs is then the frame it lands at, or they
 /// would be shown at the old one until the window has its new size.
 fn landing_frame(state: &WmState, id: Uuid, frame: Rect) -> Rect {
   let target = state
@@ -611,10 +613,9 @@ fn landing_frame(state: &WmState, id: Uuid, frame: Rect) -> Rect {
     .get(&id)
     .filter(|entry| {
       matches!(entry.role, Role::HandingBack | Role::Releasing { .. })
-        && entry
-          .stretch
-          .as_ref()
-          .is_some_and(|stretch| stretch.deferred)
+        && entry.stretch.as_ref().is_some_and(|stretch| {
+          stretch.is_short_of(&entry.motion.target_rect)
+        })
     })
     .map(|entry| entry.motion.target_rect.clone());
 

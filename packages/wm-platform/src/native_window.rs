@@ -48,6 +48,28 @@ pub fn discard_bits_if_resized(
   }
 }
 
+/// [`discard_bits_if_resized`] for a window a stand-in shows live, which
+/// keeps its old pixels unless it grows on an axis.
+///
+/// Shrunk, nothing of it is uncovered: as when resized by hand, it shows
+/// its old content cut until its app has laid it out anew, where without
+/// its pixels it would be blank.
+#[must_use]
+pub fn discard_bits_if_grown(
+  current: Option<&Rect>,
+  target: &Rect,
+) -> SET_WINDOW_POS_FLAGS {
+  let grows = current.is_none_or(|current| {
+    target.width() > current.width() || target.height() > current.height()
+  });
+
+  if grows {
+    SWP_NOCOPYBITS
+  } else {
+    SET_WINDOW_POS_FLAGS(0)
+  }
+}
+
 #[derive(Clone, Debug)]
 pub struct NativeWindow {
   pub(crate) inner: platform_impl::NativeWindow,
@@ -505,7 +527,8 @@ impl Eq for NativeWindow {}
 #[cfg(test)]
 mod tests {
   use super::{
-    discard_bits_if_resized, Rect, SET_WINDOW_POS_FLAGS, SWP_NOCOPYBITS,
+    discard_bits_if_grown, discard_bits_if_resized, Rect,
+    SET_WINDOW_POS_FLAGS, SWP_NOCOPYBITS,
   };
 
   #[test]
@@ -540,5 +563,21 @@ mod tests {
     let target = Rect::from_xy(0, 0, 800, 600);
 
     assert_eq!(discard_bits_if_resized(None, &target), SWP_NOCOPYBITS);
+  }
+
+  #[test]
+  fn discard_bits_if_grown_keeps_bits_unless_an_axis_grows() {
+    let current = Rect::from_xy(0, 0, 800, 600);
+    let flags = |target| discard_bits_if_grown(Some(&current), &target);
+
+    for kept in [
+      Rect::from_xy(50, 0, 800, 600),
+      Rect::from_xy(0, 0, 400, 600),
+      Rect::from_xy(0, 0, 400, 300),
+    ] {
+      assert_eq!(flags(kept), SET_WINDOW_POS_FLAGS(0));
+    }
+    assert_eq!(flags(Rect::from_xy(0, 0, 400, 900)), SWP_NOCOPYBITS);
+    assert_eq!(discard_bits_if_grown(None, &current), SWP_NOCOPYBITS);
   }
 }
