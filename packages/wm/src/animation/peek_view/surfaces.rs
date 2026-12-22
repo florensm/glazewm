@@ -564,9 +564,6 @@ pub(super) fn surface_monitor_clips(
   }
 }
 
-/// Every monitor's rect and working area: the clips tiles' and columns'
-/// surfaces span. Both kinds, so a surface made for a tile never drops an
-/// unused column surface as off the monitors, nor the other way round.
 /// Drops the unused surfaces that no longer fit a monitor: peek surfaces
 /// span a monitor each, or its working area for columns; a workspace
 /// switch's span a working area each.
@@ -581,6 +578,9 @@ pub(crate) fn retain_monitor_surfaces(state: &mut WmState) {
   state.animation_manager.peeks.retain_switch_surfaces(&areas);
 }
 
+/// Every monitor's rect and working area: the clips tiles' and columns'
+/// surfaces span. Both kinds, so a surface made for a tile never drops an
+/// unused column surface as off the monitors, nor the other way round.
 pub(crate) fn surface_clips(state: &WmState) -> Vec<Rect> {
   state
     .monitors()

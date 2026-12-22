@@ -662,6 +662,38 @@ mod tests {
   }
 
   #[test]
+  fn configs_of_the_old_overview_still_load() {
+    let loaded = combine(&[file(
+      "config.yaml",
+      "overview:
+  layout: expose
+  layouts:
+    expose: { workspaces: top }
+  look:
+    corner_radius: 4
+  presets:
+    fast: { duration_ms: 120 }
+    placed: { layout: { columns: 1, colums: 2 } }
+keybindings:
+  - commands: ['toggle-overview --layout expose']
+    bindings: ['alt+w']
+",
+    )])
+    .expect("an old config should load");
+
+    let overview = &loaded.value.overview;
+    let default = OverviewConfig::default().layout;
+    assert_eq!(overview.layout, default);
+    assert_eq!(overview.preset(Some("fast")).layout, default);
+    assert_eq!(overview.preset(Some("placed")).layout.columns, 1);
+    assert!((overview.look.corner_radius - 4.0).abs() < f32::EPSILON);
+    assert_eq!(
+      loaded.unknown_keys,
+      ["overview.layouts", "overview.presets.placed.layout.colums"]
+    );
+  }
+
+  #[test]
   fn a_preset_must_exist_and_parse() {
     let load = |contents: &str| combine(&[file("config.yaml", contents)]);
     assert!(load("overview:\n  preset: nope\n").is_err());

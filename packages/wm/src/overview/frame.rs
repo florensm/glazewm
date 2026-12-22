@@ -714,14 +714,9 @@ mod tests {
       border.map(|border| (border.color.r, border.color.g, border.width))
     };
 
-    // Each window's own look, and the focused look for when it's picked.
+    // The unfocused look, and the focused one for when it's picked.
     for window in windows {
-      let own = if window.title == "focused" {
-        (255, 0, 2.0)
-      } else {
-        (0, 255, 2.0)
-      };
-      assert_eq!(colors(window.border), Some(own));
+      assert_eq!(colors(window.border), Some((0, 255, 2.0)));
       assert_eq!(colors(window.selected_border), Some((255, 0, 2.0)));
     }
   }

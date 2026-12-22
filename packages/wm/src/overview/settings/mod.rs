@@ -1061,8 +1061,9 @@ mod tests {
       &mut config,
       &mut None,
     );
-    std::fs::write(&overview_file, after.replace("gap: 40", "gap: 44"))
-      .expect("a write");
+    let changed = after.replace("lean: 6", "lean: 8");
+    assert_ne!(changed, after);
+    std::fs::write(&overview_file, changed).expect("a write");
     session.act(OverviewSettingsAction::Save, &mut config, &mut None);
     let note = panel(&session, &config).note.expect("a note");
     assert!(

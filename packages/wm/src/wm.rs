@@ -1128,7 +1128,13 @@ impl WindowManager {
 
         Ok(())
       }
-      InvokeCommand::ToggleOverview { preset } => {
+      InvokeCommand::ToggleOverview { preset, layout } => {
+        if let Some(layout) = layout {
+          tracing::warn!(
+            "Ignoring `--layout {layout}`: the overview's named layouts \
+             are gone; use `--preset`."
+          );
+        }
         crate::overview::toggle_overview(
           state,
           config,

@@ -254,6 +254,11 @@ pub enum InvokeCommand {
     /// `overview.preset`.
     #[clap(long)]
     preset: Option<String>,
+
+    /// Named a layout of the old overview. Ignored, but still parsed so
+    /// that configs with it load.
+    #[clap(long, hide = true)]
+    layout: Option<String>,
   },
   ToggleTiling,
   /// Toggle the focused tiling window into or out of a stack container.
@@ -655,15 +660,20 @@ mod tests {
 
     assert_eq!(
       parse(&["toggle-overview"]).unwrap(),
-      InvokeCommand::ToggleOverview { preset: None }
+      InvokeCommand::ToggleOverview {
+        preset: None,
+        layout: None
+      }
     );
     assert_eq!(
       parse(&["toggle-overview", "--preset", "shelf"]).unwrap(),
       InvokeCommand::ToggleOverview {
-        preset: Some("shelf".to_string())
+        preset: Some("shelf".to_string()),
+        layout: None
       }
     );
-    assert!(parse(&["toggle-overview", "--layout", "activities"]).is_err());
+    // Keybindings of the old overview still parse.
+    assert!(parse(&["toggle-overview", "--layout", "activities"]).is_ok());
   }
 
   #[test]

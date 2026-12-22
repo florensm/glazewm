@@ -866,9 +866,9 @@ overview:
 
 ## Moving from the old overview
 
-The old overview, with its named layouts, is gone. Its settings are no longer read:
-`engine`, `layouts`, `search_hint`, `wallpaper`, `animation`, `effects`,
+The old overview, with its named layouts, is gone. Configs written for it still load, but its
+settings are no longer read: `layout` with a name (it is now a [map](#layout)), `engine`, `layouts`, `search_hint`, `wallpaper`, `animation`, `effects`,
 `look.window_highlight`, and `look.colors.caption` and `look.colors.search`. Delete them, or
 the config lists them as unknown keys. The keys that were under `v2:` now go straight under
-`overview:`, as above. `toggle-overview --layout <name>` no longer exists: use
-`toggle-overview`.
+`overview:`, as above. `toggle-overview --layout <name>` opens the overview without the layout:
+use `--preset <name>` with one of your [presets](#presets).

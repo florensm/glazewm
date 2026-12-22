@@ -673,6 +673,7 @@ pub struct OverviewConfig {
   pub dock: Option<OverviewDock>,
 
   /// Where each card goes.
+  #[serde(deserialize_with = "deserialize_overview_layout")]
   pub layout: OverviewLayout,
 
   /// Layouts for some monitors or workspace counts; the first that
@@ -744,6 +745,54 @@ pub struct OverviewConfig {
 
   /// Corners, font and colors.
   pub look: OverviewLookConfig,
+}
+
+/// Reads `overview.layout`, taking the default for a name: configs of the
+/// old overview name one of its layouts there, and must still load.
+fn deserialize_overview_layout<'de, D>(
+  deserializer: D,
+) -> Result<OverviewLayout, D::Error>
+where
+  D: Deserializer<'de>,
+{
+  struct LayoutVisitor;
+
+  impl<'de> serde::de::Visitor<'de> for LayoutVisitor {
+    type Value = OverviewLayout;
+
+    fn expecting(
+      &self,
+      formatter: &mut std::fmt::Formatter,
+    ) -> std::fmt::Result {
+      formatter.write_str("a map of where the overview's cards go")
+    }
+
+    fn visit_str<E: serde::de::Error>(
+      self,
+      name: &str,
+    ) -> Result<Self::Value, E> {
+      tracing::warn!(
+        "Ignoring `overview.layout: {name}`: named layouts are gone, and \
+         `layout` now maps where the cards go."
+      );
+      Ok(OverviewCards::default().layout)
+    }
+
+    fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+      Ok(OverviewCards::default().layout)
+    }
+
+    fn visit_map<A: serde::de::MapAccess<'de>>(
+      self,
+      map: A,
+    ) -> Result<Self::Value, A::Error> {
+      OverviewLayout::deserialize(
+        serde::de::value::MapAccessDeserializer::new(map),
+      )
+    }
+  }
+
+  deserializer.deserialize_any(LayoutVisitor)
 }
 
 impl Default for OverviewConfig {
