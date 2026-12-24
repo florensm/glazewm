@@ -39,6 +39,8 @@ in the glossary at the top of `wm/src/animation/mod.rs`. Feature docs (full refe
   back into them in place.
 - `tab_bars.rs`, `auto_stack.rs`: stacks. `grab.rs`: grab and move. `flicker_log.rs`: the
   `GLAZEWM_FLICKER_LOG` diagnostics.
+- `soundness_tests.rs`: random sequences of commands, drags and window events on mock windows,
+  checking the tree and what gets redrawn after each.
 
 `packages/wm-platform/src/` (every Windows API call):
 

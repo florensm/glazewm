@@ -64,6 +64,8 @@ mod wm;
 mod wm_state;
 
 #[cfg(test)]
+mod soundness_tests;
+#[cfg(test)]
 mod test_utils;
 
 /// Main entry point for the application.
