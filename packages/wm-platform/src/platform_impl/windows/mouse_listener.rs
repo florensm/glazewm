@@ -82,6 +82,13 @@ impl MouseListener {
       })??;
     }
 
+    // Buttons let go of while disabled would stay pressed.
+    self
+      .callback_data
+      .lock()
+      .unwrap_or_else(std::sync::PoisonError::into_inner)
+      .pressed = PressedButtons::default();
+
     Ok(())
   }
 
@@ -184,7 +191,7 @@ impl MouseListener {
     // mouse input.
     #[allow(clippy::cast_possible_truncation)]
     if res_size == 0
-      || raw_input_size == u32::MAX
+      || res_size == u32::MAX
       || raw_input.header.dwType != RIM_TYPEMOUSE.0
       || unsafe { raw_input.data.mouse.ulExtraInformation } as u32
         == FOREGROUND_INPUT_IDENTIFIER
@@ -227,6 +234,10 @@ impl MouseListener {
       }
     };
 
+    // Also for events not listened for: a move says which buttons are
+    // down.
+    callback_data.pressed.update(event_kind);
+
     if !enabled_events.contains(&event_kind) {
       return Ok(());
     }
@@ -246,8 +257,6 @@ impl MouseListener {
     if !should_emit {
       return Ok(());
     }
-
-    callback_data.pressed.update(event_kind);
 
     let mouse_event = match event_kind {
       MouseEventKind::LeftButtonDown => MouseEvent::ButtonDown {
