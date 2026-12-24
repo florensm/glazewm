@@ -9,7 +9,8 @@ pub fn shell_exec(
   hide_window: bool,
   state: &WmState,
 ) -> anyhow::Result<()> {
-  let (program, args) = parse_command(command, state)?;
+  let expanded_command = state.dispatcher.expand_env_strings(command)?;
+  let (program, args) = parse_command(&expanded_command)?;
   tracing::info!(
     "Parsed command program: '{}', args: '{}'.",
     program,
@@ -43,10 +44,9 @@ pub fn shell_exec(
   Ok(())
 }
 
-/// Parses a command string into a program name/path and arguments. This
-/// also expands any environment variables found in the command string if
-/// they are wrapped in `%` characters. If the command string is a path,
-/// a file extension is required.
+/// Parses a command string into a program name/path and arguments, once
+/// its environment variables are expanded. If the command string is a
+/// path, a file extension is required.
 ///
 /// This is similar to the `SHEvaluateSystemCommandTemplate` Win32
 /// function. It also parses program name/path and arguments, but can't
@@ -68,31 +68,19 @@ pub fn shell_exec(
 /// assert_eq!(prog, r#"C:\Program Files\Git\git-bash"#);
 /// assert_eq!(args, r#"--cd=C:\Users\larsb\.glaze-wm"#);
 /// ```
-fn parse_command(
-  command: &str,
-  state: &WmState,
-) -> anyhow::Result<(String, String)> {
-  // Expand environment variables in the command string.
-  let expanded_command = state.dispatcher.expand_env_strings(command)?;
-
-  let command_parts =
-    expanded_command.split_whitespace().collect::<Vec<_>>();
+fn parse_command(command: &str) -> anyhow::Result<(String, String)> {
+  let command_parts = command.split_whitespace().collect::<Vec<_>>();
 
   // If the command starts with double quotes, then the program name/path
   // is wrapped in double quotes (e.g. `"C:\path\to\app.exe" --flag`).
-  if expanded_command.starts_with('"') {
-    // Find the closing double quote.
-    let (closing_index, _) =
-      expanded_command.match_indices('"').nth(2).ok_or_else(|| {
-        anyhow::anyhow!(
-          "Shell exec failed for '{command}': command doesn't have an ending `\"`."
-        )
-      })?;
+  if let Some(quoted) = command.trim_start().strip_prefix('"') {
+    let (program, args) = quoted.split_once('"').with_context(|| {
+      format!(
+        "Shell exec failed for '{command}': command doesn't have an ending `\"`."
+      )
+    })?;
 
-    return Ok((
-      expanded_command[1..closing_index].to_string(),
-      expanded_command[closing_index + 1..].trim().to_string(),
-    ));
+    return Ok((program.to_string(), args.trim().to_string()));
   }
 
   // The first part is the program name if it doesn't contain a slash or
@@ -121,4 +109,40 @@ fn parse_command(
   anyhow::bail!(
     "Shell exec failed for '{command}': program path is not valid."
   )
+}
+
+#[cfg(test)]
+mod tests {
+  use super::parse_command;
+
+  /// The program and arguments `command` is split into.
+  fn parsed(command: &str) -> (String, String) {
+    parse_command(command).expect("valid command")
+  }
+
+  fn split(program: &str, args: &str) -> (String, String) {
+    (program.to_string(), args.to_string())
+  }
+
+  #[test]
+  fn a_quoted_program_ends_at_its_closing_quote() {
+    assert_eq!(
+      parsed(r#""C:\Program Files\App\app.exe""#),
+      split(r"C:\Program Files\App\app.exe", "")
+    );
+    assert_eq!(
+      parsed(r#""C:\Program Files\App\app.exe" --flag "a b""#),
+      split(r"C:\Program Files\App\app.exe", r#"--flag "a b""#)
+    );
+    assert!(parse_command(r#""C:\Program Files\App\app.exe"#).is_err());
+  }
+
+  #[test]
+  fn a_program_name_is_the_first_word() {
+    assert_eq!(parsed("code ."), split("code", "."));
+    assert_eq!(
+      parsed("taskkill /IM zebar.exe /F"),
+      split("taskkill", "/IM zebar.exe /F")
+    );
+  }
 }
