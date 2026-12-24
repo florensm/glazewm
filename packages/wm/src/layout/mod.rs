@@ -15,13 +15,15 @@ pub mod window_drop;
 use anyhow::Context;
 pub use geometry::tiling_rect;
 use wm_common::{Layout, TilingDirection, WindowState};
+use wm_platform::Rect;
 
 use crate::{
   commands::container::attach_container,
   models::{
-    is_inactive_stack_child, Container, TilingContainer, Workspace,
+    is_inactive_stack_child, Container, TilingContainer, WindowContainer,
+    Workspace,
   },
-  traits::CommonGetters,
+  traits::{CommonGetters, PositionGetters, WindowGetters},
   user_config::UserConfig,
   wm_state::WmState,
 };
@@ -88,6 +90,15 @@ pub fn insertion_target(
       state.dispatcher.cursor_position().ok(),
     ),
   }
+}
+
+/// Where a sync sends `window`: its rect in the layout, with its borders.
+pub fn target_rect(window: &WindowContainer) -> anyhow::Result<Rect> {
+  Ok(
+    window
+      .to_rect()?
+      .apply_delta(&window.total_border_delta()?, None),
+  )
 }
 
 /// Whether the layout keeps `window` hidden although its workspace is

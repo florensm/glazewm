@@ -60,7 +60,7 @@ pub struct SystemTray {
   pub config_reload_rx: mpsc::UnboundedReceiver<()>,
   pub exit_rx: mpsc::UnboundedReceiver<()>,
   _icon_thread: Option<std::thread::JoinHandle<()>>,
-  _tray_icon: ThreadBound<TrayIcon>,
+  _tray_icon: Option<ThreadBound<TrayIcon>>,
 }
 
 impl SystemTray {
@@ -84,13 +84,18 @@ impl SystemTray {
         .unwrap_or(false),
     ));
 
+    // Fails e.g. while there is no taskbar yet, when started right at
+    // login. The WM is of use without its icon.
     let tray_icon = dispatcher.dispatch_sync(|| {
-      let tray_icon = Self::create_tray_icon(
+      Self::create_tray_icon(
         *animations_enabled.lock().unwrap(),
         *run_on_startup_enabled.lock().unwrap(),
       )
-      .unwrap();
-      ThreadBound::new(tray_icon, dispatcher.clone())
+      .map(|tray_icon| ThreadBound::new(tray_icon, dispatcher.clone()))
+      .inspect_err(|err| {
+        tracing::warn!("Failed to create the tray icon: {err:?}");
+      })
+      .ok()
     })?;
 
     // Spawn thread to handle tray menu events.

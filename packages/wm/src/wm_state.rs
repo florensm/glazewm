@@ -7,8 +7,8 @@ use uuid::Uuid;
 use wm_common::{BindingModeConfig, EffectSet, WindowState, WmEvent};
 use wm_platform::{
   ClickGuard, Direction, Dispatcher, Display, Keybinding,
-  NativeDropIndicator, NativeStackTabBar, NativeWindow, OpacityValue,
-  OverviewAction, Point, Rect, TabAction,
+  NativeDropIndicator, NativeStackTabBar, NativeWindow, OverviewAction,
+  Point, Rect, TabAction,
 };
 
 use crate::{
@@ -20,6 +20,7 @@ use crate::{
     monitor::{add_monitor, move_bounded_workspaces_to_new_monitor},
     window::{manage_window, unmanage_window},
   },
+  layout::target_rect,
   models::{
     Container, Monitor, NativeMonitorProperties, RootContainer,
     WindowContainer, Workspace, WorkspaceTarget,
@@ -804,32 +805,15 @@ impl Drop for WmState {
 
     for window in &managed_windows {
       // Redraw windows to their intended positions.
-      if let Ok(rect) = window.to_rect() {
+      if let Ok(rect) = target_rect(window) {
         if let Err(err) = window.native().set_frame(&rect) {
           warn!("Failed to redraw window on cleanup: {:?}", err);
         }
       }
 
-      // Reset any effects.
-      // Uncloak before showing — a surrogate animation may have cloaked
-      // this window. Without this, the window stays invisible after
-      // exit.
-      let _ = window.native().set_cloaked(false);
-
-      if let Err(err) = window.native().show() {
+      if let Err(err) = window.native().release() {
         warn!("Failed to show window: {:?}", err);
       }
-
-      let _ = window.native().set_taskbar_visibility(true);
-      let _ = window
-        .native()
-        .set_transparency(&OpacityValue::from_alpha(u8::MAX));
-
-      // Give back the OS border that `apply_native_border_effect`
-      // suppressed. `DWMWA_BORDER_COLOR` outlives this process, so a
-      // window left with it set keeps no border for the rest of its
-      // life -- same class of leak as the cloak reset above.
-      let _ = window.native().set_native_border_hidden(false);
     }
   }
 }

@@ -150,9 +150,8 @@ impl NativeWindow {
     self.inner.is_desktop_window()
   }
 
-  /// Repositions and resizes the window to the specified rectangle.
-  ///
-  /// Automatically adjusts the `rect` prior to calling [`SetWindowPos`](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setwindowpos) to include the window's shadow borders. To set the window's position directly, use [`Self::set_window_pos`].
+  /// Repositions and resizes the window to `rect`, which takes in its
+  /// invisible shadow borders: see [`Self::frame_with_shadows`].
   pub fn set_frame(&self, rect: &Rect) -> crate::Result<()> {
     self.inner.set_frame(rect)
   }
@@ -483,6 +482,28 @@ impl NativeWindow {
     opacity_value: &OpacityValue,
   ) -> crate::Result<()> {
     self.inner.set_transparency(opacity_value)
+  }
+
+  /// Undoes what the WM did to a window it no longer manages: hiding or
+  /// cloaking it, and taking away its taskbar button, opacity and border.
+  /// All of it outlives the WM.
+  ///
+  /// Fails if the window can't be shown. The rest is done as far as it
+  /// can be, e.g. there is no border to give back on Windows 10.
+  pub fn release(&self) -> crate::Result<()> {
+    // First, as a cloaked window stays invisible once shown.
+    let _ = self.set_cloaked(false);
+    let shown = self.show();
+    let _ = self.set_taskbar_visibility(true);
+
+    // Only of a window that has it reduced: setting it makes a window
+    // layered, after which apps that draw such windows themselves can't.
+    if matches!(self.layered_alpha(), Ok(Some(alpha)) if alpha < u8::MAX) {
+      let _ = self.set_transparency(&OpacityValue::from_alpha(u8::MAX));
+    }
+
+    let _ = self.set_native_border_hidden(false);
+    shown
   }
 
   /// Adjusts the window's transparency by a relative delta.

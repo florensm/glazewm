@@ -7,7 +7,7 @@
 use anyhow::Context;
 use wm_common::{ClientResponseData, ContainerDto, WindowDto, WmEvent};
 use wm_ipc_client::IpcClient;
-use wm_platform::{NativeWindow, OpacityValue};
+use wm_platform::NativeWindow;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -34,17 +34,9 @@ async fn main() -> anyhow::Result<()> {
         managed_handles.into_iter().map(NativeWindow::from_handle);
 
       for window in managed_windows {
-        // Cloaked windows (other workspaces, inactive stack tabs) stay
-        // invisible after `show` unless the cloak is removed too.
-        let _ = window.set_cloaked(false);
-
-        if let Err(err) = window.show() {
+        if let Err(err) = window.release() {
           tracing::warn!("Failed to show window: {:?}", err);
         }
-
-        let _ = window.set_taskbar_visibility(true);
-        let _ =
-          window.set_transparency(&OpacityValue::from_alpha(u8::MAX));
       }
     }
   }

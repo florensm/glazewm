@@ -89,6 +89,8 @@ fn main() -> anyhow::Result<()> {
     let (event_loop, dispatcher) = EventLoop::new()?;
 
     let task_handle = std::thread::spawn(move || {
+      let _stop = StopEventLoopOnDrop(dispatcher.clone());
+
       rt.block_on(async {
         let start_res =
           start_wm(config_path, verbosity, &dispatcher).await;
@@ -100,13 +102,6 @@ fn main() -> anyhow::Result<()> {
           dispatcher.show_error_dialog("Fatal error", &err.to_string());
         }
 
-        if let Err(err) = dispatcher.stop_event_loop() {
-          // Forcefully exit the process to ensure the event loop is
-          // stopped.
-          tracing::error!("Failed to stop event loop gracefully: {}", err);
-          process::exit(1);
-        }
-
         start_res
       })
     });
@@ -115,10 +110,30 @@ fn main() -> anyhow::Result<()> {
     event_loop.run()?;
 
     // Wait for clean exit of the WM.
-    task_handle.join().unwrap()
+    task_handle.join().unwrap_or_else(|_| {
+      Err(anyhow::anyhow!(
+        "The WM's thread panicked. See `errors.log`."
+      ))
+    })
   } else {
     let rt = tokio::runtime::Runtime::new()?;
     rt.block_on(wm_cli::start(args))
+  }
+}
+
+/// Stops the event loop, and so the process, as the WM's thread ends.
+///
+/// On drop, so that a panic ends the process too. It otherwise lived on
+/// without a WM.
+struct StopEventLoopOnDrop(Dispatcher);
+
+impl Drop for StopEventLoopOnDrop {
+  fn drop(&mut self) {
+    if let Err(err) = self.0.stop_event_loop() {
+      // Forcefully exit the process to ensure the event loop is stopped.
+      tracing::error!("Failed to stop event loop gracefully: {}", err);
+      process::exit(1);
+    }
   }
 }
 
