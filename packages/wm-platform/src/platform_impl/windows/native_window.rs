@@ -1151,13 +1151,16 @@ impl NativeWindow {
     let mut alpha = u8::MAX;
     let mut flag = LAYERED_WINDOW_ATTRIBUTES_FLAGS::default();
 
-    unsafe {
-      GetLayeredWindowAttributes(
-        self.hwnd(),
-        None,
-        Some(&raw mut alpha),
-        Some(&raw mut flag),
-      )?;
+    // Any other window is opaque, and has no attributes to get.
+    if self.has_window_style_ex(WS_EX_LAYERED) {
+      unsafe {
+        GetLayeredWindowAttributes(
+          self.hwnd(),
+          None,
+          Some(&raw mut alpha),
+          Some(&raw mut flag),
+        )?;
+      }
     }
 
     if flag.contains(LWA_COLORKEY) {
