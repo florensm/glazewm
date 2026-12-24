@@ -176,12 +176,12 @@ pub fn handle_window_focused(
     };
 
     // Run window rules for focus events.
-    run_window_rules(
+    let rules_result = run_window_rules(
       window.clone(),
       &WindowRuleEvent::Focus,
       state,
       config,
-    )?;
+    );
 
     state.is_focus_synced = true;
     state.pending_sync.queue_workspace_to_reorder(workspace);
@@ -190,6 +190,8 @@ pub fn handle_window_focused(
     state.emit_event(WmEvent::FocusChanged {
       focused_container: window.to_dto()?,
     });
+
+    rules_result?;
   }
 
   Ok(())

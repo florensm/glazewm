@@ -51,6 +51,7 @@ use crate::{
       set_layout, update_workspace_config,
     },
   },
+  error_notifier::keep_first_error,
   events::{
     handle_display_settings_changed, handle_mouse_move,
     handle_window_attention_requested, handle_window_destroyed,
@@ -156,11 +157,7 @@ impl WindowManager {
       }
     }
 
-    if state.pending_sync.has_changes() {
-      platform_sync(state, config)?;
-    }
-
-    Ok(())
+    self.sync_pending(config)
   }
 
   /// Handles an event of the grab gestures `listener` reports.
@@ -174,13 +171,13 @@ impl WindowManager {
       flicker_log.note("grab".to_string(), Instant::now());
     }
 
-    crate::grab::handle_grab_event(
+    let result = crate::grab::handle_grab_event(
       event,
       listener,
       &mut self.state,
       config,
-    )?;
-    self.sync_pending(config)
+    );
+    self.sync_after(result, config)
   }
 
   /// Hands `listener` the windows it may grab, ending a gesture whose
@@ -190,8 +187,20 @@ impl WindowManager {
     listener: &GrabListener,
     config: &UserConfig,
   ) -> anyhow::Result<()> {
-    crate::grab::sync_listener(listener, &mut self.state, config)?;
-    self.sync_pending(config)
+    let result =
+      crate::grab::sync_listener(listener, &mut self.state, config);
+    self.sync_after(result, config)
+  }
+
+  /// Syncs what changed, after an error too: that can follow a change to
+  /// the layout.
+  fn sync_after(
+    &mut self,
+    mut result: anyhow::Result<()>,
+    config: &UserConfig,
+  ) -> anyhow::Result<()> {
+    keep_first_error(&mut result, self.sync_pending(config));
+    result
   }
 
   fn sync_pending(&mut self, config: &UserConfig) -> anyhow::Result<()> {
@@ -210,15 +219,22 @@ impl WindowManager {
     &mut self,
     config: &UserConfig,
   ) -> anyhow::Result<()> {
-    {
-      let state = &mut self.state;
-      crate::overview::process_hot_corner(state, config)?;
-      if state.pending_sync.has_changes() {
-        platform_sync(state, config)?;
-      }
+    let result =
+      crate::overview::process_hot_corner(&mut self.state, config);
+    self.sync_after(result, config)
+  }
+
+  /// Unmanages windows that are gone without an event having said so.
+  pub fn cleanup_invalid_windows(
+    &mut self,
+    config: &UserConfig,
+  ) -> anyhow::Result<()> {
+    if self.state.is_paused {
+      return Ok(());
     }
 
-    Ok(())
+    let result = self.state.cleanup_invalid_windows();
+    self.sync_after(result, config)
   }
 
   /// Carries out an action taken in the tab bar of stack `stack_id`.
@@ -484,6 +500,15 @@ impl WindowManager {
       flicker_log.note_event(&event);
     }
 
+    let result = self.handle_event(event, config);
+    self.sync_after(result, config)
+  }
+
+  fn handle_event(
+    &mut self,
+    event: PlatformEvent,
+    config: &mut UserConfig,
+  ) -> anyhow::Result<()> {
     let state = &mut self.state;
 
     match event {
@@ -491,8 +516,7 @@ impl WindowManager {
         handle_display_settings_changed(state, config)
       }
       PlatformEvent::Keybinding(keybinding_event) => {
-        // Return early since we don't want to redraw twice.
-        return self.process_keybinding(&keybinding_event, config);
+        self.process_keybinding(&keybinding_event, config)
       }
       PlatformEvent::Mouse(event) => {
         crate::overview::check_hot_corner(&event, state, config)?;
@@ -579,15 +603,7 @@ impl WindowManager {
           handle_window_destroyed(window_id, state)
         }
       },
-    }?;
-
-    if !state.is_paused && state.pending_sync.has_changes() {
-      platform_sync(state, config)?;
     }
-
-    self.state.animation_manager.ensure_timer_running();
-
-    Ok(())
   }
 
   /// Runs an animation frame in place of a timer thread that stopped
@@ -647,15 +663,16 @@ impl WindowManager {
         .context("No subject container for command.")?,
     };
 
-    let new_subject_container_id = WindowManager::run_commands(
+    let mut result = WindowManager::run_commands(
       commands,
       subject_container,
       state,
       config,
-    )?;
+    );
 
+    // After an error too: the commands before the failed one still count.
     if state.pending_sync.has_changes() {
-      platform_sync(state, config)?;
+      keep_first_error(&mut result, platform_sync(state, config));
     }
 
     // Start animation timer if animations were created by a command (e.g.
@@ -664,7 +681,7 @@ impl WindowManager {
     // never tick, leaving windows permanently cloaked.
     self.state.animation_manager.ensure_timer_running();
 
-    Ok(new_subject_container_id)
+    result
   }
 
   pub fn run_commands(

@@ -10,6 +10,7 @@ use crate::{
     },
     workspace::{set_layout, sort_workspaces},
   },
+  error_notifier::keep_first_error,
   traits::{CommonGetters, TilingSizeGetters, WindowGetters},
   user_config::UserConfig,
   wm::WindowManager,
@@ -36,11 +37,17 @@ pub fn reload_config(
   // the rule takes effect.
   state.stay_interactive.unmark_all();
 
+  // A rule that fails doesn't keep the rest of the config from applying.
+  let mut rules_result = Ok(());
+
   // Re-run auto-stack and window rules on all active windows. Windows in
   // a stack from an auto-stack rule keep their placement, as on manage.
   for window in state.windows() {
     window.set_done_window_rules(Vec::new());
-    auto_stack_managed_window(window.clone(), false, state, config)?;
+    keep_first_error(
+      &mut rules_result,
+      auto_stack_managed_window(window.clone(), false, state, config),
+    );
 
     // The window may have been replaced while joining its stack.
     let Some(window) = state.window_from_native(&window.native()) else {
@@ -49,13 +56,14 @@ pub fn reload_config(
 
     let is_auto_stacked = is_auto_stacked(&window, state);
 
-    run_window_rules_except(
+    let window_result = run_window_rules_except(
       window,
       &WindowRuleEvent::Manage,
       |command| is_auto_stacked && is_placement_command(command),
       state,
       config,
-    )?;
+    );
+    keep_first_error(&mut rules_result, window_result.map(|_| ()));
   }
 
   update_workspace_configs(state, config)?;
@@ -104,7 +112,7 @@ pub fn reload_config(
     config,
   )?;
 
-  Ok(())
+  rules_result
 }
 
 /// Update configs of active workspaces.

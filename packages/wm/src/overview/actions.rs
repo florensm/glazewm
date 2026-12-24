@@ -12,6 +12,7 @@ use crate::{
     window::update_window_state,
     workspace::{activate_workspace, summon_special_workspace},
   },
+  error_notifier::keep_first_error,
   models::WindowContainer,
   traits::{CommonGetters, WindowGetters},
   user_config::UserConfig,
@@ -23,8 +24,27 @@ impl WindowManager {
   /// Carries out an action taken in the overview or the dock, unless it
   /// comes from an earlier session than the open one. The dock stays open
   /// and the WM animates as ever.
-  #[allow(clippy::too_many_lines)]
   pub fn process_overview_action(
+    &mut self,
+    session: u64,
+    action: OverviewAction,
+    config: &mut UserConfig,
+  ) -> anyhow::Result<()> {
+    let mut result = self.act_on_overview(session, action, config);
+
+    // Closed, it covers the screen until a sync, which it is owed still.
+    if result.is_err() {
+      keep_first_error(
+        &mut result,
+        platform_sync(&mut self.state, config),
+      );
+    }
+
+    result
+  }
+
+  #[allow(clippy::too_many_lines)]
+  fn act_on_overview(
     &mut self,
     session: u64,
     action: OverviewAction,

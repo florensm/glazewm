@@ -234,12 +234,15 @@ impl WmState {
         .and_then(|m| m.displayed_workspace());
 
       if let Some(workspace) = nearest_workspace {
-        manage_window(
+        // E.g. a window rule that fails, which is no reason not to start.
+        if let Err(err) = manage_window(
           native_window,
           Some(workspace.into()),
           self,
           config,
-        )?;
+        ) {
+          warn!("Error while managing a window at startup: {err:?}");
+        }
       }
     }
 

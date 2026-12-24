@@ -302,11 +302,7 @@ async fn start_wm(
         wm.process_overview_action(session, action, &mut config)
       }
       _ = cleanup_interval.tick() => {
-        if wm.state.is_paused {
-          Ok(())
-        } else {
-          wm.state.cleanup_invalid_windows()
-        }
+        wm.cleanup_invalid_windows(&config)
       },
       Some(message) = ipc_server.message_rx.recv() => {
         handle_ipc_message(message, &mut ipc_server, &mut wm, &mut config);

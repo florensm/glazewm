@@ -44,6 +44,7 @@ use crate::{
     advance_focus_fades, apply_focus_effects, platform_sync,
     resync_settling_overlays, send_deferred_size,
   },
+  error_notifier::keep_first_error,
   traits::{CommonGetters, WindowGetters},
   user_config::UserConfig,
   wm_state::WmState,
@@ -815,21 +816,6 @@ impl AnimationManager {
     self
       .sync_demoted_until
       .insert(handle, now + SYNC_DEMOTE_DURATION);
-  }
-}
-
-/// Stores `next` in `result` if it is the first error; later errors are
-/// only logged.
-fn keep_first_error(
-  result: &mut anyhow::Result<()>,
-  next: anyhow::Result<()>,
-) {
-  if let Err(err) = next {
-    if result.is_ok() {
-      *result = Err(err);
-    } else {
-      tracing::error!("{err:?}");
-    }
   }
 }
 

@@ -8,6 +8,21 @@ use wm_platform::Dispatcher;
 /// How long after its dialog is dismissed the same error stays silent.
 const REPEAT_INTERVAL: Duration = Duration::from_secs(60);
 
+/// Stores the error of `next` in `result` if that has none yet, and only
+/// logs it otherwise.
+pub fn keep_first_error<T>(
+  result: &mut anyhow::Result<T>,
+  next: anyhow::Result<()>,
+) {
+  if let Err(err) = next {
+    if result.is_ok() {
+      *result = Err(err);
+    } else {
+      tracing::error!("{err:?}");
+    }
+  }
+}
+
 /// Shows non-fatal errors to the user without blocking the WM thread.
 ///
 /// The dialog runs on a thread of its own, at most one at a time; errors

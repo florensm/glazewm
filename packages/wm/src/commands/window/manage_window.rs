@@ -125,17 +125,20 @@ pub fn manage_window(
     set_focused_descendant(&window.clone().into(), Some(&stack));
   }
 
-  // Window might be detached if `ignore` command has been invoked.
   let is_stacked = auto_stack_rule.is_some();
-  let updated_window = run_window_rules_except(
-    window.clone(),
+  let native_window = window.native().clone();
+  let rules_result = run_window_rules_except(
+    window,
     &WindowRuleEvent::Manage,
     |command| is_stacked && is_placement_command(command),
     state,
     config,
-  )?;
+  );
 
-  if let Some(window) = updated_window {
+  // Looked up again, as a rule can have replaced the window, or detached
+  // it with `ignore`. One that failed doesn't keep it from being
+  // managed.
+  if let Some(window) = state.window_from_native(&native_window) {
     queue_managed_window_sync(
       &window,
       takes_focus,
@@ -157,7 +160,7 @@ pub fn manage_window(
   // Otherwise the window was detached by an `ignore` rule, and the guard
   // uncloaks it so that it displays normally without GlazeWM managing it.
 
-  Ok(())
+  rules_result.map(|_| ())
 }
 
 /// Emits the managed event and queues the redraw and focus updates for a
