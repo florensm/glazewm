@@ -15,6 +15,11 @@ pub struct PendingSync {
   /// Containers (and their descendants) that have a pending redraw.
   containers_to_redraw: HashMap<Uuid, Container>,
 
+  /// Windows that were in a container as it was queued. A change to the
+  /// tree before the sync can take them out of it, e.g. by flattening it
+  /// into its parent, and they still need their redraw.
+  windows_to_redraw: HashSet<Uuid>,
+
   /// Workspaces where z-order should be updated. Windows that match the
   /// focused window's state should be brought to the front.
   workspaces_to_reorder: Vec<Workspace>,
@@ -121,6 +126,7 @@ impl PendingSync {
 
   pub fn clear(&mut self) -> &mut Self {
     self.containers_to_redraw.clear();
+    self.windows_to_redraw.clear();
     self.workspaces_to_reorder.clear();
     self.needs_focus_update = false;
     self.needs_focused_effect_update = false;
@@ -145,6 +151,7 @@ impl PendingSync {
     T: Into<Container>,
   {
     let container: Container = container.into();
+    self.windows_to_redraw.extend(window_ids(&container));
     self.containers_to_redraw.insert(container.id(), container);
     self
   }
@@ -158,8 +165,7 @@ impl PendingSync {
     T: Into<Container>,
   {
     for container in containers {
-      let container: Container = container.into();
-      self.containers_to_redraw.insert(container.id(), container);
+      self.queue_container_to_redraw(container);
     }
 
     self
@@ -175,9 +181,12 @@ impl PendingSync {
     T: Into<Container>,
   {
     self.containers_to_redraw.clear();
+    self.windows_to_redraw.clear();
     self.queue_containers_to_redraw(containers)
   }
 
+  /// Takes back the redraw of `container`, unless another container it is
+  /// in is queued.
   pub fn dequeue_container_from_redraw<T>(
     &mut self,
     container: T,
@@ -185,7 +194,11 @@ impl PendingSync {
   where
     T: Into<Container>,
   {
-    self.containers_to_redraw.remove(&container.into().id());
+    let container: Container = container.into();
+    for id in window_ids(&container) {
+      self.windows_to_redraw.remove(&id);
+    }
+    self.containers_to_redraw.remove(&container.id());
     self
   }
 
@@ -244,6 +257,17 @@ impl PendingSync {
 
   pub fn containers_to_redraw(&self) -> &HashMap<Uuid, Container> {
     &self.containers_to_redraw
+  }
+
+  /// Ids of the windows to redraw: those in the queued containers, now or
+  /// as they were queued.
+  pub fn window_ids_to_redraw(&self) -> HashSet<Uuid> {
+    self
+      .containers_to_redraw
+      .values()
+      .flat_map(window_ids)
+      .chain(self.windows_to_redraw.iter().copied())
+      .collect()
   }
 
   pub fn workspaces_to_reorder(&self) -> &Vec<Workspace> {
@@ -368,5 +392,101 @@ impl PendingSync {
 
   pub fn making_way(&self) -> Option<&MakingWay> {
     self.making_way.as_ref()
+  }
+}
+
+/// Ids of the windows in `container`, itself included.
+fn window_ids(container: &Container) -> impl Iterator<Item = Uuid> {
+  container
+    .self_and_descendants()
+    .filter(|container| container.as_window_container().is_ok())
+    .map(|container| container.id())
+}
+
+#[cfg(test)]
+mod tests {
+  use uuid::Uuid;
+
+  use super::PendingSync;
+  use crate::{
+    commands::container::flatten_split_container,
+    models::{SplitContainer, TilingWindow, Workspace},
+    traits::CommonGetters,
+  };
+
+  /// Two windows in a split of a workspace.
+  fn setup() -> (Workspace, SplitContainer, [TilingWindow; 2]) {
+    let windows =
+      [TilingWindow::mock().call(), TilingWindow::mock().call()];
+    let split = SplitContainer::mock()
+      .tiling_containers(
+        windows.iter().map(|window| window.clone().into()).collect(),
+      )
+      .call();
+    let workspace = Workspace::mock()
+      .tiling_containers(vec![split.clone().into()])
+      .call();
+
+    (workspace, split, windows)
+  }
+
+  fn queued(pending_sync: &PendingSync) -> Vec<Uuid> {
+    let mut ids = pending_sync
+      .window_ids_to_redraw()
+      .into_iter()
+      .collect::<Vec<_>>();
+    ids.sort();
+    ids
+  }
+
+  fn sorted(windows: &[TilingWindow]) -> Vec<Uuid> {
+    let mut ids =
+      windows.iter().map(CommonGetters::id).collect::<Vec<_>>();
+    ids.sort();
+    ids
+  }
+
+  #[test]
+  fn windows_of_a_container_flattened_since_are_redrawn() {
+    let (_workspace, split, windows) = setup();
+    let mut pending_sync = PendingSync::default();
+
+    pending_sync.queue_container_to_redraw(split.clone());
+    flatten_split_container(split).unwrap();
+    assert_eq!(queued(&pending_sync), sorted(&windows));
+
+    pending_sync.clear();
+    assert!(queued(&pending_sync).is_empty());
+  }
+
+  #[test]
+  fn windows_joining_a_queued_container_are_redrawn() {
+    let (workspace, _split, windows) = setup();
+    let mut pending_sync = PendingSync::default();
+    pending_sync.queue_container_to_redraw(workspace.clone());
+
+    let joined = TilingWindow::mock().call();
+    crate::commands::container::attach_container(
+      &joined.clone().into(),
+      &workspace.into(),
+      None,
+    )
+    .unwrap();
+
+    let [first, second] = windows;
+    assert_eq!(queued(&pending_sync), sorted(&[first, second, joined]));
+  }
+
+  #[test]
+  fn a_dequeued_window_is_left_alone_once_out_of_its_container() {
+    let (_workspace, split, [dragged, other]) = setup();
+    let mut pending_sync = PendingSync::default();
+    pending_sync.queue_container_to_redraw(split);
+
+    crate::commands::container::detach_container(dragged.clone().into())
+      .unwrap();
+    pending_sync.dequeue_container_from_redraw(dragged);
+
+    assert_eq!(queued(&pending_sync), vec![other.id()]);
   }
 }

@@ -3,7 +3,7 @@ use wm_common::WindowState;
 use wm_platform::Rect;
 
 use crate::{
-  models::WindowContainer,
+  models::{other_stack_tabs, WindowContainer},
   traits::{CommonGetters, PositionGetters, WindowGetters},
   wm_state::WmState,
 };
@@ -55,8 +55,59 @@ pub fn set_window_position(
     let is_centered = matches!(target, WindowPositionTarget::Centered);
     window.set_has_custom_floating_placement(!is_centered);
 
-    state.pending_sync.queue_container_to_redraw(window);
+    // A floating stack moves as one.
+    state
+      .pending_sync
+      .queue_containers_to_redraw(other_stack_tabs(&window))
+      .queue_container_to_redraw(window);
   }
 
   Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+  use wm_platform::LengthValue;
+
+  use super::{set_window_position, WindowPositionTarget};
+  use crate::{
+    commands::{container::attach_container, window::set_window_size},
+    models::{NonTilingWindow, StackContainer, Workspace},
+    test_utils::mock_state,
+    traits::WindowGetters,
+  };
+
+  #[test]
+  fn a_floating_stack_moves_and_resizes_as_one() {
+    let tabs = [
+      NonTilingWindow::mock().call(),
+      NonTilingWindow::mock().call(),
+    ];
+    let stack = StackContainer::mock().call();
+    let workspace = Workspace::mock().call();
+    let mut state = mock_state(vec![workspace.clone()]);
+    for tab in &tabs {
+      attach_container(&tab.clone().into(), &stack.clone().into(), None)
+        .unwrap();
+    }
+    attach_container(&stack.into(), &workspace.into(), None).unwrap();
+    let background_tab = tabs[1].clone();
+
+    let position = WindowPositionTarget::Coordinates(Some(50), Some(60));
+    set_window_position(
+      background_tab.clone().into(),
+      &position,
+      &mut state,
+    )
+    .unwrap();
+    assert_eq!(state.pending_sync.window_ids_to_redraw().len(), 2);
+    assert_eq!(tabs[0].floating_placement().x(), 50);
+
+    state.pending_sync.clear();
+    let width = Some(LengthValue::from_px(900));
+    set_window_size(background_tab.into(), width, None, &mut state)
+      .unwrap();
+    assert_eq!(state.pending_sync.window_ids_to_redraw().len(), 2);
+    assert_eq!(tabs[0].floating_placement().width(), 900);
+  }
 }

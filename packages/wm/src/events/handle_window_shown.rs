@@ -22,10 +22,23 @@ pub fn handle_window_shown(
     }
 
     // Update display state if window is already managed.
-    if window.display_state() == DisplayState::Showing {
-      window.set_display_state(DisplayState::Shown);
-    } else {
-      state.pending_sync.queue_container_to_redraw(window);
+    match window.display_state() {
+      DisplayState::Showing => {
+        window.set_display_state(DisplayState::Shown);
+      }
+      display_state => {
+        // On screen, so not being hidden by the WM but shown by something
+        // else since, e.g. its taskbar button. No event says that a
+        // window cloaked already, e.g. behind its peek, is hidden, and
+        // focus on one still being hidden is ignored.
+        if display_state == DisplayState::Hiding
+          && window.native().is_visible()
+        {
+          window.set_display_state(DisplayState::Hidden);
+        }
+
+        state.pending_sync.queue_container_to_redraw(window);
+      }
     }
   } else if state.closing_windows.is_closing(native_window.hwnd().0) {
     // Its app may show it again as it tears it down: managed again, it

@@ -12,8 +12,9 @@ use crate::{
     },
   },
   models::{
-    tile_of, Container, DirectionContainer, Monitor, NonTilingWindow,
-    SplitContainer, TilingContainer, TilingWindow, WindowContainer,
+    other_stack_tabs, tile_of, Container, DirectionContainer, Monitor,
+    NonTilingWindow, SplitContainer, TilingContainer, TilingWindow,
+    WindowContainer,
   },
   traits::{
     CommonGetters, PositionGetters, TilingDirectionGetters, WindowGetters,
@@ -465,7 +466,12 @@ fn move_floating_window(
     }
 
     window_to_move.set_floating_placement(position_rect);
-    state.pending_sync.queue_container_to_redraw(window_to_move);
+
+    // A floating stack moves as one.
+    state
+      .pending_sync
+      .queue_containers_to_redraw(other_stack_tabs(&window_to_move))
+      .queue_container_to_redraw(window_to_move);
   }
 
   Ok(())

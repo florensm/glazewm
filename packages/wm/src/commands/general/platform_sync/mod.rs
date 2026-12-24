@@ -41,7 +41,7 @@ use crate::{
     AwayTransition, HandBack, MakingWay, WorkspaceSwitchEntry,
   },
   commands::window::unmanage_if_embedded,
-  layout::is_hidden_in_layout,
+  layout::{is_hidden_in_layout, is_shown, target_rect},
   models::{is_inactive_stack_child, Container, Monitor, WindowContainer},
   traits::{CommonGetters, PositionGetters, WindowGetters},
   user_config::UserConfig,
@@ -64,6 +64,7 @@ pub fn platform_sync(
 ) -> anyhow::Result<()> {
   let _scope = perf::scope(Stage::PlatformSync);
 
+  state.queue_layout_changes();
   unmanage_embedded_windows(state)?;
 
   crate::covered_tiles::sync_covered_tiles(state);
@@ -835,8 +836,6 @@ fn commit_pending_cloaks(state: &mut WmState, pending: Vec<PendingCloak>) {
   }
 }
 
-/// Whether `window`, new and floating, opens on a pinned peek: not
-/// natively maximized, which `reposition_window` restores first.
 /// A tiling window opening or restoring in this pass that its neighbours
 /// make way for in step with (see `relayout_timing`), if any. The same
 /// tests `redraw_containers` picks an entry animation by, short of those
@@ -1025,9 +1024,7 @@ pub fn send_deferred_size(
   state: &WmState,
   window: &WindowContainer,
 ) -> anyhow::Result<()> {
-  let target_rect = window
-    .to_rect()?
-    .apply_delta(&window.total_border_delta()?, None);
+  let target_rect = target_rect(window)?;
   let real_rect = crate::layout::scrolling::real_window_rect(
     &window.as_container(),
     &target_rect,
@@ -1200,10 +1197,8 @@ fn redraw_containers(
       // the reversed iteration below shows them before hiding the others.
       // Hiding first leaves a blank frame, e.g. when switching stack tabs.
       windows.sort_by_key(|window| {
-        let will_show = !is_hidden_in_layout(*window)
-          && window.workspace().is_some_and(|w| w.is_displayed());
-
-        (will_show, focus_order_index.get(&window.id()).copied())
+        let order = focus_order_index.get(&window.id()).copied();
+        (is_shown(*window), order)
       });
     }
 
@@ -1633,16 +1628,11 @@ fn redraw_containers(
   let mut band_moves = Vec::new();
 
   let cycle_has_resize = windows_to_update.iter().any(|window| {
-    let target_rect = window.to_rect().and_then(|rect| {
-      window
-        .total_border_delta()
-        .map(|delta| rect.apply_delta(&delta, None))
-    });
+    let sent = state.window_target_positions.get(&window.id());
 
-    match (target_rect, state.window_target_positions.get(&window.id())) {
-      (Ok(target_rect), Some(prev)) => {
-        prev.width() != target_rect.width()
-          || prev.height() != target_rect.height()
+    match (target_rect(window), sent) {
+      (Ok(target), Some(sent)) => {
+        sent.width() != target.width() || sent.height() != target.height()
       }
       _ => false,
     }
@@ -1772,8 +1762,7 @@ fn redraw_containers(
 
     // Transition display state depending on whether window will be
     // shown or hidden. Only the active tab of a stack is shown.
-    let should_show =
-      workspace.is_displayed() && !is_hidden_in_layout(*window);
+    let should_show = is_shown(*window);
     let new_display_state =
       match (previous_display_state.clone(), should_show) {
         (DisplayState::Hidden | DisplayState::Hiding, true) => {
@@ -1786,9 +1775,7 @@ fn redraw_containers(
       };
     window.set_display_state(new_display_state);
 
-    let target_rect = window
-      .to_rect()?
-      .apply_delta(&window.total_border_delta()?, None);
+    let target_rect = target_rect(window)?;
 
     // Where the real window goes, which differs for a column a peek
     // shows.
@@ -2701,10 +2688,7 @@ fn unanimated_uncloak_rect(
     return None;
   }
 
-  let target = window
-    .to_rect()
-    .ok()?
-    .apply_delta(&window.total_border_delta().ok()?, None);
+  let target = target_rect(window).ok()?;
   if state.window_target_positions.get(&id) != Some(&target) {
     return None;
   }

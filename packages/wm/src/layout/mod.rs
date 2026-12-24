@@ -101,6 +101,15 @@ pub fn target_rect(window: &WindowContainer) -> anyhow::Result<Rect> {
   )
 }
 
+/// Whether `window` is to be on screen, unless it is minimized: its
+/// workspace is displayed, and the layout doesn't keep it hidden there.
+pub fn is_shown(window: &impl CommonGetters) -> bool {
+  window
+    .workspace()
+    .is_some_and(|workspace| workspace.is_displayed())
+    && !is_hidden_in_layout(window)
+}
+
 /// Whether the layout keeps `window` hidden although its workspace is
 /// displayed: a stack's background tab, or a scrolled column that would
 /// otherwise reach onto another monitor.

@@ -4,7 +4,9 @@ use anyhow::Context;
 use tokio::sync::mpsc::{self};
 use tracing::warn;
 use uuid::Uuid;
-use wm_common::{BindingModeConfig, EffectSet, WindowState, WmEvent};
+use wm_common::{
+  BindingModeConfig, DisplayState, EffectSet, WindowState, WmEvent,
+};
 use wm_platform::{
   ClickGuard, Direction, Dispatcher, Display, Keybinding,
   NativeDropIndicator, NativeStackTabBar, NativeWindow, OverviewAction,
@@ -20,7 +22,7 @@ use crate::{
     monitor::{add_monitor, move_bounded_workspaces_to_new_monitor},
     window::{manage_window, unmanage_window},
   },
-  layout::target_rect,
+  layout::{is_shown, target_rect},
   models::{
     Container, Monitor, NativeMonitorProperties, RootContainer,
     WindowContainer, Workspace, WorkspaceTarget,
@@ -542,19 +544,55 @@ impl WmState {
       .or_else(|| self.recent_workspace_name.clone())
   }
 
+  /// Queues a redraw of the windows the layout shows, hides or places
+  /// elsewhere than it last did.
+  ///
+  /// Both follow from more than the container a command acts on: a monitor
+  /// displays its last focused workspace and a stack its last focused tab,
+  /// and a tile's rect depends on its siblings, on splits flattened around
+  /// it and on their gaps.
+  pub fn queue_layout_changes(&mut self) {
+    let changed = self
+      .windows()
+      .into_iter()
+      .filter(|window| {
+        let was_shown = matches!(
+          window.display_state(),
+          DisplayState::Shown | DisplayState::Showing
+        );
+        was_shown != is_shown(window) || self.is_moved_tile(window)
+      })
+      .collect::<Vec<_>>();
+
+    self.pending_sync.queue_containers_to_redraw(changed);
+  }
+
+  /// Whether `window` is a tile with another rect than it was last sent
+  /// to, and none that is held there: dragged with the mouse, or covered
+  /// by a fullscreen window.
+  fn is_moved_tile(&self, window: &WindowContainer) -> bool {
+    window.state() == WindowState::Tiling
+      && window.active_drag().is_none()
+      && !self.covered_tiles.contains(&window.id())
+      && self.window_target_positions.get(&window.id()).is_some_and(
+        |sent| target_rect(window).is_ok_and(|target| target != *sent),
+      )
+  }
+
   /// Gets windows that should be redrawn.
   ///
-  /// When redrawing after a command that changes a window's type (e.g.
-  /// tiling -> floating), the original detached window might still be
-  /// queued for a redraw and should be filtered out.
+  /// Looked up in the tree, since a command that changes a window's type
+  /// (e.g. tiling -> floating) replaces the one that was queued.
   pub fn windows_to_redraw(&self) -> Vec<WindowContainer> {
+    let ids = self.pending_sync.window_ids_to_redraw();
+    if ids.is_empty() {
+      return Vec::new();
+    }
+
     self
-      .pending_sync
-      .containers_to_redraw()
-      .values()
-      .flat_map(CommonGetters::self_and_descendants)
-      .filter(|container| !container.is_detached())
-      .filter_map(|container| container.try_into().ok())
+      .windows()
+      .into_iter()
+      .filter(|window| ids.contains(&window.id()))
       .collect()
   }
 
@@ -820,12 +858,18 @@ impl Drop for WmState {
 
 #[cfg(test)]
 mod tests {
-  use wm_common::ParsedConfig;
+  use wm_common::{ActiveDrag, DisplayState, ParsedConfig};
+  use wm_platform::Rect;
 
   use super::WmState;
   use crate::{
-    models::{Monitor, TilingWindow, Workspace, WorkspaceTarget},
-    test_utils::mock_workspace_configs,
+    commands::container::set_focused_descendant,
+    layout::{is_shown, target_rect},
+    models::{
+      Monitor, StackContainer, TilingWindow, Workspace, WorkspaceTarget,
+    },
+    test_utils::{mock_gapped_window, mock_state, mock_workspace_configs},
+    traits::{CommonGetters, TilingSizeGetters, WindowGetters},
     user_config::UserConfig,
   };
 
@@ -925,5 +969,60 @@ mod tests {
     );
     assert_eq!(name(WorkspaceTarget::Next).as_deref(), Some("1"));
     assert_eq!(name(WorkspaceTarget::Previous).as_deref(), Some("3"));
+  }
+
+  #[test]
+  fn windows_the_layout_shows_hides_or_moves_are_redrawn() {
+    let windows = std::array::from_fn::<_, 4, _>(|_| mock_gapped_window());
+    let [left, right, tab, other_tab] = windows.clone();
+    let stack = StackContainer::mock()
+      .tiling_containers(vec![
+        tab.clone().into(),
+        other_tab.clone().into(),
+      ])
+      .call();
+    let mut state = mock_state(vec![Workspace::mock()
+      .tiling_containers(vec![
+        left.clone().into(),
+        right.clone().into(),
+        stack.into(),
+      ])
+      .call()]);
+    set_focused_descendant(&tab.clone().into(), None);
+
+    // As a sync leaves them.
+    for window in state.windows() {
+      window.set_display_state(if is_shown(&window) {
+        DisplayState::Shown
+      } else {
+        DisplayState::Hidden
+      });
+      let target = target_rect(&window).unwrap();
+      state.window_target_positions.insert(window.id(), target);
+    }
+
+    let mut assert_redrawn = |expected: &[&TilingWindow]| {
+      state.queue_layout_changes();
+      let redrawn = state.pending_sync.window_ids_to_redraw();
+      state.pending_sync.clear();
+      assert_eq!(redrawn, expected.iter().map(|w| w.id()).collect());
+    };
+    assert_redrawn(&[]);
+
+    set_focused_descendant(&other_tab.clone().into(), None);
+    assert_redrawn(&[&tab, &other_tab]);
+    set_focused_descendant(&tab.into(), None);
+
+    left.set_tiling_size(left.tiling_size() + 0.1);
+    right.set_tiling_size(right.tiling_size() - 0.1);
+    assert_redrawn(&[&left, &right]);
+
+    // A dragged window stays with the mouse.
+    left.set_active_drag(Some(ActiveDrag {
+      operation: None,
+      is_from_floating: false,
+      initial_position: Rect::from_xy(0, 0, 100, 100),
+    }));
+    assert_redrawn(&[&right]);
   }
 }

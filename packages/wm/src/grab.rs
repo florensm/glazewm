@@ -38,8 +38,9 @@ use crate::{
   events::{end_window_drag, handle_window_moved_or_resized},
   layout::{
     edge_resize::{drag_and_hold, dragged_rect, SizeSnapshot},
-    is_hidden_in_layout,
+    is_shown,
     scrolling::{column_of, real_window_rect, sync_view, ColumnHold},
+    target_rect,
   },
   models::{Container, WindowContainer, Workspace},
   tab_bars::{sync_tab_bars, Restack},
@@ -346,10 +347,7 @@ fn is_grabbable(window: &WindowContainer, state: &WmState) -> bool {
     window.state(),
     WindowState::Tiling | WindowState::Floating(_)
   ) && window.display_state() == DisplayState::Shown
-    && window
-      .workspace()
-      .is_some_and(|workspace| workspace.is_displayed())
-    && !is_hidden_in_layout(window)
+    && is_shown(window)
     && !state.animation_manager.peeks.owns_window(&window.id())
 }
 
@@ -588,11 +586,7 @@ fn place_moved_windows(
     .collect::<Vec<_>>();
 
   for window in windows {
-    let Ok(target) = window.to_rect().and_then(|rect| {
-      window
-        .total_border_delta()
-        .map(|delta| rect.apply_delta(&delta, None))
-    }) else {
+    let Ok(target) = target_rect(&window) else {
       continue;
     };
 
@@ -600,8 +594,7 @@ fn place_moved_windows(
       continue;
     }
 
-    let shows = window.workspace().is_some_and(|ws| ws.is_displayed())
-      && !is_hidden_in_layout(&window);
+    let shows = is_shown(&window);
 
     if is_placeable(&window, shows, &target, state, config) {
       // A column a peek holds may be partly off screen, its cloaked real

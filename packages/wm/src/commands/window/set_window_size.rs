@@ -5,7 +5,9 @@ use wm_platform::{LengthValue, Rect};
 use crate::{
   commands::container::resize_tiling_container,
   layout::scrolling::{column_size, column_workspace},
-  models::{NonTilingWindow, TilingWindow, WindowContainer},
+  models::{
+    other_stack_tabs, NonTilingWindow, TilingWindow, WindowContainer,
+  },
   traits::{
     CommonGetters, PositionGetters, TilingSizeGetters, WindowGetters,
   },
@@ -162,7 +164,11 @@ fn set_floating_window_size(
     new_height,
   ));
 
-  state.pending_sync.queue_container_to_redraw(window.clone());
+  // A floating stack resizes as one.
+  state
+    .pending_sync
+    .queue_containers_to_redraw(other_stack_tabs(window))
+    .queue_container_to_redraw(window.clone());
 
   Ok(())
 }

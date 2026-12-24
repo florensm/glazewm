@@ -41,9 +41,9 @@ use super::{
   transit::Transit,
 };
 use crate::{
-  layout::is_hidden_in_layout,
+  layout::{is_hidden_in_layout, target_rect},
   models::{is_inactive_stack_child, WindowContainer, Workspace},
-  traits::{CommonGetters, PositionGetters, WindowGetters},
+  traits::{CommonGetters, WindowGetters},
   user_config::UserConfig,
   wm_state::WmState,
 };
@@ -727,15 +727,6 @@ fn tiling_windows(workspace: &Workspace) -> Vec<WindowContainer> {
         && !is_inactive_stack_child(window)
     })
     .collect()
-}
-
-/// Where `platform_sync` puts the real window.
-fn target_rect(window: &WindowContainer) -> anyhow::Result<Rect> {
-  Ok(
-    window
-      .to_rect()?
-      .apply_delta(&window.total_border_delta()?, None),
-  )
 }
 
 #[cfg(test)]
