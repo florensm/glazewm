@@ -86,12 +86,12 @@ pub fn relocate_container(
     })
     .context("Failed to get ancestor of container to move.")?;
 
-  // Get whether the container is the focused descendant in its original
+  // Get whether the container is the last focused one in its original
   // subtree from the LCA.
-  let is_focused_descendant = *container_to_move
-    == container_to_move_ancestor
-    || container_to_move
-      .has_focus(Some(container_to_move_ancestor.clone()));
+  let is_focused_descendant = container_to_move
+    .self_and_ancestors()
+    .take_while(|ancestor| *ancestor != container_to_move_ancestor)
+    .all(|ancestor| ancestor.focus_index() == 0);
 
   let original_focus_index = container_to_move_ancestor.focus_index();
 
@@ -105,9 +105,11 @@ pub fn relocate_container(
       Some(target_index),
     )?;
 
-    target_parent
-      .borrow_child_focus_order_mut()
-      .shift_to_index(original_focus_index, container_to_move.id());
+    // Ahead of the subtree it leaves only if it was focused last there.
+    target_parent.borrow_child_focus_order_mut().shift_to_index(
+      original_focus_index + usize::from(!is_focused_descendant),
+      container_to_move.id(),
+    );
 
     return Ok(());
   }
@@ -180,4 +182,42 @@ pub fn lowest_common_ancestor(
   }
 
   None
+}
+
+#[cfg(test)]
+mod tests {
+  use super::move_container_within_tree;
+  use crate::{
+    commands::container::set_focused_descendant,
+    models::{SplitContainer, TilingWindow, Workspace},
+    test_utils::mock_state,
+  };
+
+  #[test]
+  fn a_window_leaving_a_split_only_has_focus_if_it_had_it() {
+    let [beside, unfocused, focused] =
+      std::array::from_fn(|_| TilingWindow::mock().call());
+    let split = SplitContainer::mock()
+      .tiling_containers(vec![
+        unfocused.clone().into(),
+        focused.clone().into(),
+      ])
+      .call();
+    let workspace = Workspace::mock()
+      .tiling_containers(vec![beside.into(), split.into()])
+      .call();
+    let state = mock_state(vec![workspace.clone()]);
+    set_focused_descendant(&focused.clone().into(), None);
+
+    for moved in [unfocused, focused.clone()] {
+      move_container_within_tree(
+        &moved.into(),
+        &workspace.clone().into(),
+        0,
+        &state,
+      )
+      .unwrap();
+      assert_eq!(state.focused_container(), Some(focused.clone().into()));
+    }
+  }
 }

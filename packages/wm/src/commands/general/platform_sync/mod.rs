@@ -66,6 +66,7 @@ pub fn platform_sync(
 
   state.queue_layout_changes();
   unmanage_embedded_windows(state)?;
+  state.queue_moved_focus();
 
   crate::covered_tiles::sync_covered_tiles(state);
 

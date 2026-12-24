@@ -65,7 +65,10 @@ pub fn update_stack_state(
   }
 
   if had_focus {
-    focus_within_workspace(stack);
+    set_focused_descendant(
+      &stack.clone().into(),
+      Some(&workspace.clone().into()),
+    );
   }
 
   if matches!(target_state, WindowState::Fullscreen(_)) {
@@ -244,18 +247,6 @@ fn has_workspace_focus(
         .parent()
         .is_some_and(|parent| parent.id() == stack.id())
     })
-}
-
-/// Makes `stack` the most recently focused container within its
-/// workspace.
-fn focus_within_workspace(stack: &StackContainer) {
-  let top_ancestor = stack
-    .self_and_ancestors()
-    .find(|ancestor| ancestor.parent().is_some_and(|p| p.is_workspace()));
-
-  if let Some(top_ancestor) = top_ancestor {
-    set_focused_descendant(&stack.clone().into(), Some(&top_ancestor));
-  }
 }
 
 #[cfg(test)]

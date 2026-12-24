@@ -245,9 +245,9 @@ impl WindowManager {
 }
 
 /// Commands focusing `window`, picked on the screen of monitor `monitor`:
-/// switching to its workspace first unless that is `focused_workspace`,
-/// since a window-level focus doesn't switch the displayed workspace on
-/// its own.
+/// switching to its workspace first unless that is `focused_workspace`. A
+/// window-level focus only does so for a hidden one, so a workspace shown
+/// on another monitor wouldn't count as switched to.
 fn focus_window_commands(
   window: &WindowContainer,
   monitor: u128,
@@ -333,8 +333,6 @@ fn window_of(state: &WmState, hwnd: isize) -> Option<WindowContainer> {
     .find(|window| window.native().id().0 == hwnd)
 }
 
-/// `focus --workspace <name>`, for a workspace readied by
-/// `prepare_target`; the special workspace too, which it has summoned.
 /// Brings a picked minimized window back, as `toggle-minimized` does:
 /// focusing it alone leaves it minimized. Others are returned as they are.
 fn restore_if_minimized(
@@ -350,6 +348,8 @@ fn restore_if_minimized(
   update_window_state(window, restored, state, config)
 }
 
+/// `focus --workspace <name>`, for a workspace readied by
+/// `prepare_target`; the special workspace too, which it has summoned.
 fn focus_workspace_command(name: String) -> InvokeCommand {
   InvokeCommand::Focus(InvokeFocusCommand {
     workspace: Some(name),

@@ -142,7 +142,8 @@ the window, so the popup would otherwise stay invisible.
   matching window joins it wherever it opens.
 - A matching window is attached straight into the stack, with no tiling
   step in between, and becomes its active tab. It only takes focus if the
-  OS made it the foreground window, i.e. you opened it yourself.
+  OS made it the foreground window, i.e. you opened it yourself, or if no
+  other window has it.
 - A window that only gets a matching title after it was placed, e.g. one
   its app shows before giving it a title, joins the stack then, once. Reloading the config also applies the rules to windows that
   are already open.

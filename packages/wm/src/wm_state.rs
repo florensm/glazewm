@@ -100,6 +100,9 @@ pub struct WmState {
   /// Windows the WM asked the OS to focus, awaiting their focus event.
   pub focus_requests: crate::focus_requests::FocusRequests,
 
+  /// The focused container as of the last sync.
+  synced_focus: Option<Uuid>,
+
   /// Backdrop and border overlay windows keyed by managed-window UUID.
   ///
   /// Each overlay is a `WS_POPUP` window rooting a
@@ -187,6 +190,7 @@ impl WmState {
       is_paused: false,
       is_focus_synced: false,
       focus_requests: crate::focus_requests::FocusRequests::default(),
+      synced_focus: None,
       has_initialized: false,
       event_tx,
       exit_tx,
@@ -544,6 +548,24 @@ impl WmState {
       .or_else(|| self.recent_workspace_name.clone())
   }
 
+  /// Queues a focus change if focus moved with the tree alone since the
+  /// last sync: onto a window put on the empty workspace that had it, or
+  /// elsewhere as its monitor was unplugged.
+  pub fn queue_moved_focus(&mut self) {
+    let focused = self.focused_container().map(|focused| focused.id());
+    let is_moved = focused != self.synced_focus;
+    self.synced_focus = focused;
+
+    // Not after focus the OS moved itself, nor away from a window that
+    // isn't managed.
+    if is_moved
+      && self.is_focus_synced
+      && !self.pending_sync.needs_focused_effect_update()
+    {
+      self.pending_sync.queue_focus_change();
+    }
+  }
+
   /// Queues a redraw of the windows the layout shows, hides or places
   /// elsewhere than it last did.
   ///
@@ -863,7 +885,7 @@ mod tests {
 
   use super::WmState;
   use crate::{
-    commands::container::set_focused_descendant,
+    commands::container::{attach_container, set_focused_descendant},
     layout::{is_shown, target_rect},
     models::{
       Monitor, StackContainer, TilingWindow, Workspace, WorkspaceTarget,
@@ -911,6 +933,26 @@ mod tests {
       .workspace_by_target(origin, target, config)
       .expect("workspace target")
       .0
+  }
+
+  #[test]
+  fn focus_moves_onto_a_window_put_on_the_focused_workspace() {
+    for is_focus_synced in [true, false] {
+      let workspace = Workspace::mock().call();
+      let mut state = mock_state(vec![workspace.clone()]);
+      state.is_focus_synced = is_focus_synced;
+      state.queue_moved_focus();
+      state.pending_sync.clear();
+
+      let window = TilingWindow::mock().call();
+      attach_container(&window.into(), &workspace.into(), None).unwrap();
+      state.queue_moved_focus();
+      assert_eq!(state.pending_sync.needs_focus_update(), is_focus_synced);
+
+      state.pending_sync.clear();
+      state.queue_moved_focus();
+      assert!(!state.pending_sync.needs_focus_update());
+    }
   }
 
   #[test]
