@@ -556,13 +556,20 @@ impl UserConfig {
         .iter()
         .any(|workspace| workspace.config().name == workspace_name);
 
-    is_available.then(|| WorkspaceConfig {
-      name: workspace_name.to_string(),
-      display_name: None,
-      bind_to_monitor: None,
-      keep_alive: false,
-      layout: None,
-    })
+    is_available
+      .then(|| undeclared_workspace_config(workspace_name.to_string()))
+  }
+
+  /// Config for a workspace beyond the ones declared in the user config,
+  /// whether or not dynamic workspaces are enabled, for a monitor that
+  /// would be left without one.
+  pub fn extra_workspace_config(
+    &self,
+    active_workspaces: &[Workspace],
+  ) -> WorkspaceConfig {
+    undeclared_workspace_config(
+      self.next_dynamic_workspace_name(active_workspaces),
+    )
   }
 
   /// Name for a new dynamic workspace.
@@ -608,6 +615,16 @@ impl UserConfig {
     }
 
     configs.into_iter()
+  }
+}
+
+fn undeclared_workspace_config(name: String) -> WorkspaceConfig {
+  WorkspaceConfig {
+    name,
+    display_name: None,
+    bind_to_monitor: None,
+    keep_alive: false,
+    layout: None,
   }
 }
 

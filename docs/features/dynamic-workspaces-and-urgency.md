@@ -34,6 +34,9 @@ other non-`keep_alive` workspace.
 Configured workspaces are always preferred. With `1`–`9` declared, the
 first dynamic workspace is `10`, and only once all nine are in use.
 
+A monitor always shows a workspace. With every configured one in use
+elsewhere, it gets one like this even with the feature off.
+
 ### Commands
 
 | Command | Behaviour |

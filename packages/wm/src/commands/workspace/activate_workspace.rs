@@ -14,7 +14,7 @@ use crate::{
 /// Activates a workspace on the target monitor.
 ///
 /// If no workspace name is provided, the first suitable workspace defined
-/// in the user's config will be used.
+/// in the user's config will be used, or else one beyond those.
 ///
 /// If no target monitor is provided, the workspace is activated on
 /// whichever monitor it is bound to, or the currently focused monitor.
@@ -123,23 +123,21 @@ fn workspace_config(
         )
         })
     }
-    None => target_monitor
-      .and_then(|target_monitor| {
-        config.workspace_config_for_monitor(
-          &target_monitor,
-          &state.workspaces(),
-        )
-      })
-      .or_else(|| {
-        config.next_inactive_workspace_config(&state.workspaces())
-      })
-      .cloned()
-      .or_else(|| {
-        config.dynamic_workspace_config(
-          &config.next_dynamic_workspace_name(&state.workspaces()),
-          &state.workspaces(),
-        )
-      })
-      .context("No workspace config available to activate workspace."),
+    None => Ok(
+      target_monitor
+        .and_then(|target_monitor| {
+          config.workspace_config_for_monitor(
+            &target_monitor,
+            &state.workspaces(),
+          )
+        })
+        .or_else(|| {
+          config.next_inactive_workspace_config(&state.workspaces())
+        })
+        .cloned()
+        .unwrap_or_else(|| {
+          config.extra_workspace_config(&state.workspaces())
+        }),
+    ),
   }
 }
