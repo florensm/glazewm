@@ -74,7 +74,7 @@ pub fn process_hot_corner(
   let is_button_held = [MouseButton::Left, MouseButton::Right]
     .iter()
     .any(|button| state.dispatcher.is_mouse_down(button));
-  if is_button_held || state.overview.is_shown() {
+  if is_button_held || state.is_paused || state.overview.is_shown() {
     return Ok(());
   }
 

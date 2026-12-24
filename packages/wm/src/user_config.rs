@@ -589,27 +589,25 @@ impl UserConfig {
   /// and pause state.
   ///
   /// When paused, only the configs with `InvokeCommand::WmTogglePause` are
-  /// returned so that unpausing remains possible.
+  /// returned so that unpausing remains possible, including the ones
+  /// outside the binding mode, which may have none itself.
   pub fn active_keybinding_configs(
     &self,
     binding_modes: &[wm_common::BindingModeConfig],
     is_paused: bool,
   ) -> impl Iterator<Item = KeybindingConfig> {
-    let source_configs = if let Some(first_mode) = binding_modes.first() {
-      &first_mode.keybindings
-    } else {
-      &self.value.keybindings
-    }
-    .clone();
+    let mode = binding_modes.first().map(|mode| &mode.keybindings);
+    let base = &self.value.keybindings;
 
-    source_configs.into_iter().filter(move |kb| {
-      if is_paused {
-        kb.commands
-          .contains(&wm_common::InvokeCommand::WmTogglePause)
-      } else {
-        true
-      }
-    })
+    let mut configs = mode.unwrap_or(base).clone();
+    if is_paused {
+      configs.extend(mode.and(Some(base)).into_iter().flatten().cloned());
+      configs.retain(|config| {
+        config.commands.contains(&InvokeCommand::WmTogglePause)
+      });
+    }
+
+    configs.into_iter()
   }
 }
 
@@ -1137,5 +1135,32 @@ stack:
 
     assert!(rule.send_keys_on_join.is_empty());
     assert_eq!(rule.duplicates, wm_common::DuplicateTabs::Keep);
+  }
+
+  #[test]
+  fn a_binding_mode_without_a_pause_key_can_be_unpaused() {
+    let config = UserConfig::from_parsed(sample_config());
+    let mode = config
+      .value
+      .binding_modes
+      .iter()
+      .find(|mode| {
+        !mode.keybindings.iter().any(|keybinding| {
+          keybinding.commands.contains(&InvokeCommand::WmTogglePause)
+        })
+      })
+      .cloned()
+      .unwrap();
+    let active = |is_paused| {
+      config
+        .active_keybinding_configs(std::slice::from_ref(&mode), is_paused)
+        .collect::<Vec<_>>()
+    };
+
+    assert_eq!(active(false).len(), mode.keybindings.len());
+    assert!(!active(true).is_empty());
+    assert!(active(true).iter().all(|keybinding| {
+      keybinding.commands.contains(&InvokeCommand::WmTogglePause)
+    }));
   }
 }

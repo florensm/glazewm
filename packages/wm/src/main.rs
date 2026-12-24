@@ -414,37 +414,36 @@ fn handle_wm_event(
 ) -> anyhow::Result<()> {
   tracing::debug!("Received WM event: {:?}", wm_event);
 
-  // Disable mouse listener when the WM is paused.
-  if let WmEvent::PauseChanged { is_paused } = wm_event {
-    let _ = listeners.mouse.enable(!is_paused);
-    listeners.grab.arm(!is_paused);
-  }
-
   if let WmEvent::UserConfigChanged { .. } = wm_event {
     listeners.grab.configure(grab::settings(config));
   }
 
   // Update keybinding and mouse listeners on config changes. While
-  // paused, only the bindings that unpause are taken from apps.
+  // paused, only the bindings that unpause are taken from apps, and the
+  // mouse isn't listened to.
   if matches!(
     wm_event,
     WmEvent::UserConfigChanged { .. }
       | WmEvent::BindingModesChanged { .. }
       | WmEvent::PauseChanged { .. }
   ) {
+    let is_paused = wm.state.is_paused;
+
     listeners.keybinding.update(
       &config
-        .active_keybinding_configs(
-          &wm.state.binding_modes,
-          wm.state.is_paused,
-        )
+        .active_keybinding_configs(&wm.state.binding_modes, is_paused)
         .flat_map(|kb| kb.bindings)
         .collect::<Vec<_>>(),
     );
+    listeners.grab.arm(!is_paused);
 
+    // In this order, as setting the events enables the listener.
     listeners
       .mouse
       .set_enabled_events(mouse_event_kinds(config))?;
+    if is_paused {
+      listeners.mouse.enable(false)?;
+    }
   }
 
   if let Err(err) = ipc_server.process_event(wm_event) {

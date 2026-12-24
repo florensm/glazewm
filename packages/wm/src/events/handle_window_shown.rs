@@ -86,7 +86,8 @@ fn reconcile_shown_tab(
   let is_on_displayed_workspace =
     window.workspace().is_some_and(|ws| ws.is_displayed());
 
-  if !is_inactive_stack_child(window)
+  if state.is_paused
+    || !is_inactive_stack_child(window)
     || !is_hidden
     || !is_on_displayed_workspace
     || state.animation_manager.has_active_surrogate(&window.id())
@@ -144,7 +145,9 @@ fn show_owner_tab(
     traits::CommonGetters,
   };
 
-  let Some(owner_id) = native_window.owner_window_id() else {
+  let Some(owner_id) =
+    native_window.owner_window_id().filter(|_| !state.is_paused)
+  else {
     return Ok(());
   };
 

@@ -53,9 +53,12 @@ pub fn manage_window(
   // by `platform_sync` for their target position; tiling windows are
   // uncloaked by the slide-in animation.
   //
+  // Not while paused, when no sync comes to uncloak it.
+  //
   // Held by a guard so that every early return between here and a
   // successful hand-off undoes the cloak. See `CloakGuard`.
-  let cloak_guard = CloakGuard::cloak(&native_window);
+  let cloak_guard =
+    (!state.is_paused).then(|| CloakGuard::cloak(&native_window));
 
   native_properties.measure_min_width(&native_window);
 
@@ -155,7 +158,9 @@ pub fn manage_window(
     // The window is managed and queued for redraw, so `platform_sync`
     // (non-tiling) or the slide-in animation (tiling) now owns the
     // uncloak. Every earlier return leaves the guard to undo it.
-    cloak_guard.release();
+    if let Some(cloak_guard) = cloak_guard {
+      cloak_guard.release();
+    }
   }
   // Otherwise the window was detached by an `ignore` rule, and the guard
   // uncloaks it so that it displays normally without GlazeWM managing it.
