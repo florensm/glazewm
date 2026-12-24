@@ -33,7 +33,7 @@ pub fn detach_window_for_close(
     std::time::Instant::now(),
   );
 
-  detach_window(window, state)
+  detach_and_refocus(window, state)
 }
 
 #[allow(clippy::needless_pass_by_value)]
@@ -41,6 +41,13 @@ pub fn unmanage_window(
   window: WindowContainer,
   state: &mut WmState,
 ) -> anyhow::Result<()> {
+  drop_visuals(&window, state);
+  detach_and_refocus(&window, state)
+}
+
+/// Ends the animations of a `window` that leaves the tree, and drops what
+/// is drawn along with it.
+pub(super) fn drop_visuals(window: &WindowContainer, state: &mut WmState) {
   state.animation_manager.remove_animation(&window.id());
   // Here rather than in `platform_sync`, which an unfocused window's
   // removal may not lead to (see below).
@@ -64,20 +71,45 @@ pub fn unmanage_window(
   if window.active_drag().is_some() {
     crate::drop_indicator::hide_drop_indicator(state);
   }
-
-  detach_window(&window, state)
 }
 
-/// Detaches `window` from the container tree, reflows its siblings and
-/// moves focus on from it.
-fn detach_window(
+/// Detaches `window` from the container tree and moves focus on from it.
+fn detach_and_refocus(
+  window: &WindowContainer,
+  state: &mut WmState,
+) -> anyhow::Result<()> {
+  // Get container to switch focus to after the window has been removed.
+  let focus_target = state.focus_target_after_removal(window);
+
+  detach_window(window, state)?;
+  emit_unmanaged(window, state);
+
+  // Reassign focus to suitable target.
+  if let Some(focus_target) = focus_target {
+    set_focused_descendant(&focus_target, None);
+    state.pending_sync.queue_focus_change();
+    state.unmanaged_or_minimized_timestamp =
+      Some(std::time::Instant::now());
+  }
+
+  Ok(())
+}
+
+pub(super) fn emit_unmanaged(window: &WindowContainer, state: &WmState) {
+  state.emit_event(WmEvent::WindowUnmanaged {
+    unmanaged_id: window.id(),
+    #[allow(clippy::cast_possible_wrap, clippy::unnecessary_cast)]
+    unmanaged_handle: window.native().id().0 as isize,
+  });
+}
+
+/// Detaches `window` from the container tree and reflows its siblings.
+pub(super) fn detach_window(
   window: &WindowContainer,
   state: &mut WmState,
 ) -> anyhow::Result<()> {
   let ancestors = window.ancestors().collect::<Vec<_>>();
 
-  // Get container to switch focus to after the window has been removed.
-  let focus_target = state.focus_target_after_removal(window);
   let other_tabs = other_stack_tabs(window);
   let is_stacked = is_stacked(window);
 
@@ -94,20 +126,6 @@ fn detach_window(
   // For example, in the layout V[1 H[2]] where container 1 is detached to
   // become V[H[2]], this will then need to be flattened to V[2].
   flatten_redundant_splits(&ancestors)?;
-
-  state.emit_event(WmEvent::WindowUnmanaged {
-    unmanaged_id: window.id(),
-    #[allow(clippy::cast_possible_wrap, clippy::unnecessary_cast)]
-    unmanaged_handle: window.native().id().0 as isize,
-  });
-
-  // Reassign focus to suitable target.
-  if let Some(focus_target) = focus_target {
-    set_focused_descendant(&focus_target, None);
-    state.pending_sync.queue_focus_change();
-    state.unmanaged_or_minimized_timestamp =
-      Some(std::time::Instant::now());
-  }
 
   // Sibling containers need to be redrawn if the window was tiling.
   if window.state() == WindowState::Tiling {
