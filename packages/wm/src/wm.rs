@@ -1354,7 +1354,7 @@ impl WindowManager {
         wm_event
       );
 
-      if let Err(err) = ipc_server.process_event(wm_event) {
+      if let Err(err) = ipc_server.process_event(&wm_event) {
         tracing::warn!("{:?}", err);
       }
     }

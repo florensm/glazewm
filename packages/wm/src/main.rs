@@ -320,7 +320,7 @@ async fn start_wm(
       },
       Some(wm_event) = wm.event_rx.recv() => {
         handle_wm_event(
-          wm_event,
+          &wm_event,
           &wm,
           &config,
           &mut listeners,
@@ -376,7 +376,7 @@ fn mouse_event_kinds(config: &UserConfig) -> &'static [MouseEventKind] {
 /// Runs an IPC message. Errors are answered to the client rather than
 /// shown.
 fn handle_ipc_message(
-  (message, response_tx, disconnection_tx): IpcMessage,
+  (message, response_tx): IpcMessage,
   ipc_server: &mut IpcServer,
   wm: &mut WindowManager,
   config: &mut UserConfig,
@@ -385,13 +385,9 @@ fn handle_ipc_message(
   wm_platform::perf::mark_input();
   let _scope = wm_platform::perf::scope(wm_platform::perf::Stage::Command);
 
-  if let Err(err) = ipc_server.process_message(
-    message,
-    &response_tx,
-    &disconnection_tx,
-    wm,
-    config,
-  ) {
+  if let Err(err) =
+    ipc_server.process_message(message, &response_tx, wm, config)
+  {
     tracing::error!("{:?}", err);
   }
 }
@@ -399,7 +395,7 @@ fn handle_ipc_message(
 /// Forwards a WM event to IPC subscribers, and updates the listeners when
 /// it changes what they listen for.
 fn handle_wm_event(
-  wm_event: WmEvent,
+  wm_event: &WmEvent,
   wm: &WindowManager,
   config: &UserConfig,
   listeners: &mut Listeners,
@@ -549,7 +545,7 @@ fn catch_up_before_frame(
     }
 
     if let Ok(wm_event) = wm.event_rx.try_recv() {
-      handle_wm_event(wm_event, wm, config, listeners, ipc_server)?;
+      handle_wm_event(&wm_event, wm, config, listeners, ipc_server)?;
       continue;
     }
 

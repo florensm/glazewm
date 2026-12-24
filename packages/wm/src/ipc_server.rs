@@ -1,11 +1,11 @@
-use std::{iter, net::SocketAddr};
+use std::{iter, net::SocketAddr, time::Duration};
 
 use anyhow::{bail, Context};
 use clap::Parser;
 use futures_util::{SinkExt, StreamExt};
 use tokio::{
   net::{TcpListener, TcpStream},
-  sync::{broadcast, mpsc},
+  sync::mpsc,
   task,
 };
 use tokio_tungstenite::{accept_async, tungstenite::Message};
@@ -25,34 +25,99 @@ use crate::{
   wm::WindowManager,
 };
 
-/// IPC message, with the channels to answer its client on.
-pub type IpcMessage = (
-  String,
-  mpsc::UnboundedSender<Message>,
-  broadcast::Sender<()>,
-);
+/// IPC message, with the channel to answer its client on.
+pub type IpcMessage = (String, mpsc::UnboundedSender<Message>);
+
+/// How long to wait before accepting connections again after failing to.
+const ACCEPT_RETRY_DELAY: Duration = Duration::from_millis(100);
 
 pub struct IpcServer {
   abort_handle: task::AbortHandle,
   pub message_rx: mpsc::UnboundedReceiver<IpcMessage>,
-  _event_rx: broadcast::Receiver<(SubscribableEvent, WmEvent)>,
-  event_tx: broadcast::Sender<(SubscribableEvent, WmEvent)>,
-  _unsubscribe_rx: broadcast::Receiver<Uuid>,
-  unsubscribe_tx: broadcast::Sender<Uuid>,
+  subscriptions: Subscriptions,
+}
+
+/// Clients' subscriptions to WM events.
+#[derive(Default)]
+struct Subscriptions(Vec<Subscription>);
+
+struct Subscription {
+  id: Uuid,
+  events: Vec<SubscribableEvent>,
+
+  /// Closed once its client disconnects.
+  response_tx: mpsc::UnboundedSender<Message>,
+}
+
+impl Subscriptions {
+  fn add(
+    &mut self,
+    events: Vec<SubscribableEvent>,
+    response_tx: mpsc::UnboundedSender<Message>,
+  ) -> Uuid {
+    let id = Uuid::new_v4();
+    self.0.push(Subscription {
+      id,
+      events,
+      response_tx,
+    });
+    id
+  }
+
+  fn remove(&mut self, id: Uuid) {
+    self.0.retain(|subscription| subscription.id != id);
+  }
+
+  /// Sends `event` to the clients subscribed to it, forgetting those that
+  /// disconnected.
+  fn send(
+    &mut self,
+    event_type: &SubscribableEvent,
+    event: &WmEvent,
+  ) -> anyhow::Result<()> {
+    self
+      .0
+      .retain(|subscription| !subscription.response_tx.is_closed());
+
+    for subscription in &self.0 {
+      if subscription.events.contains(event_type)
+        || subscription.events.contains(&SubscribableEvent::All)
+      {
+        let message = IpcServer::to_event_subscription_msg(
+          subscription.id,
+          event.clone(),
+        )?;
+
+        // Fails only if the client disconnected since.
+        let _ = subscription.response_tx.send(message);
+      }
+    }
+
+    Ok(())
+  }
 }
 
 impl IpcServer {
   pub async fn start() -> anyhow::Result<Self> {
     let (message_tx, message_rx) = mpsc::unbounded_channel();
-    let (event_tx, _event_rx) = broadcast::channel(16);
-    let (unsubscribe_tx, _unsubscribe_rx) = broadcast::channel(16);
 
     let server_addr = format!("127.0.0.1:{DEFAULT_IPC_PORT}");
     let server = TcpListener::bind(server_addr.clone()).await?;
     info!("IPC server started on: '{}'.", server_addr);
 
     let task = task::spawn(async move {
-      while let Ok((stream, addr)) = server.accept().await {
+      loop {
+        // Fails for a client that is gone by now, or while the system is
+        // short of resources, neither of which ends the server.
+        let (stream, addr) = match server.accept().await {
+          Ok(connection) => connection,
+          Err(err) => {
+            warn!("Failed to accept an IPC connection: {err}");
+            tokio::time::sleep(ACCEPT_RETRY_DELAY).await;
+            continue;
+          }
+        };
+
         let message_tx = message_tx.clone();
 
         task::spawn(async move {
@@ -67,13 +132,8 @@ impl IpcServer {
 
     Ok(Self {
       abort_handle: task.abort_handle(),
-      #[allow(clippy::used_underscore_binding)]
-      _event_rx,
-      event_tx,
       message_rx,
-      unsubscribe_tx,
-      #[allow(clippy::used_underscore_binding)]
-      _unsubscribe_rx,
+      subscriptions: Subscriptions::default(),
     })
   }
 
@@ -90,7 +150,6 @@ impl IpcServer {
 
     let (mut outgoing, mut incoming) = ws_stream.split();
     let (response_tx, mut response_rx) = mpsc::unbounded_channel();
-    let (disconnection_tx, _) = broadcast::channel(16);
 
     let res = async {
       loop {
@@ -105,7 +164,6 @@ impl IpcServer {
                   message_tx.send((
                     message.to_text()?.to_string(),
                     response_tx.clone(),
-                    disconnection_tx.clone(),
                   ))?;
                 }
               }
@@ -123,18 +181,13 @@ impl IpcServer {
 
     info!("IPC disconnection from: {}.", addr);
 
-    // Fails only when no event subscription of this connection is
-    // listening, which leaves nothing to notify.
-    let _ = disconnection_tx.send(());
-
     res
   }
 
   pub fn process_message(
-    &self,
+    &mut self,
     message: String,
     response_tx: &mpsc::UnboundedSender<Message>,
-    disconnection_tx: &broadcast::Sender<()>,
     wm: &mut WindowManager,
     config: &mut UserConfig,
   ) -> anyhow::Result<()> {
@@ -146,13 +199,7 @@ impl IpcServer {
       app_command
         .map_err(anyhow::Error::msg)
         .and_then(|app_command| {
-          self.handle_app_command(
-            app_command,
-            response_tx,
-            disconnection_tx,
-            wm,
-            config,
-          )
+          self.handle_app_command(app_command, response_tx, wm, config)
         });
 
     // Respond to the client with the result of the command.
@@ -167,10 +214,9 @@ impl IpcServer {
 
   #[allow(clippy::too_many_lines)]
   fn handle_app_command(
-    &self,
+    &mut self,
     app_command: AppCommand,
     response_tx: &mpsc::UnboundedSender<Message>,
-    disconnection_tx: &broadcast::Sender<()>,
     wm: &mut WindowManager,
     config: &mut UserConfig,
   ) -> anyhow::Result<ClientResponseData> {
@@ -257,60 +303,16 @@ impl IpcServer {
         })
       }
       AppCommand::Sub { events } => {
-        let subscription_id = Uuid::new_v4();
-        info!("New event subscription {}: {:?}", subscription_id, events);
-
-        let response_tx = response_tx.clone();
-        let mut event_rx = self.event_tx.subscribe();
-        let mut unsubscribe_rx = self.unsubscribe_tx.subscribe();
-        let mut disconnection_rx = disconnection_tx.subscribe();
-
-        task::spawn(async move {
-          loop {
-            tokio::select! {
-              Ok(()) = disconnection_rx.recv() => {
-                break;
-              }
-              Ok(id) = unsubscribe_rx.recv() => {
-                if id == subscription_id {
-                  break;
-                }
-              }
-              Ok((event_type, event)) = event_rx.recv() => {
-                // Check whether the event is one of the subscribed events.
-                if events.contains(&event_type)
-                  || events.contains(&SubscribableEvent::All)
-                {
-                  let send_result = Self::to_event_subscription_msg(
-                    subscription_id,
-                    event,
-                  )
-                  .and_then(|event_msg| {
-                    response_tx
-                      .send(event_msg)
-                      .map_err(anyhow::Error::from)
-                  });
-
-                  if let Err(err) = send_result {
-                    warn!("Error emitting WM event: {}", err);
-                    break;
-                  }
-                }
-              }
-            }
-          }
-        });
+        info!("New event subscription: {:?}", events);
+        let subscription_id =
+          self.subscriptions.add(events, response_tx.clone());
 
         ClientResponseData::EventSubscribe(EventSubscribeData {
           subscription_id,
         })
       }
       AppCommand::Unsub { subscription_id } => {
-        self
-          .unsubscribe_tx
-          .send(subscription_id)
-          .context("Failed to unsubscribe from event.")?;
-
+        self.subscriptions.remove(subscription_id);
         ClientResponseData::EventUnsubscribe
       }
       AppCommand::Start { .. } => bail!("Unsupported IPC command."),
@@ -353,7 +355,7 @@ impl IpcServer {
     Ok(Message::Text(message_json.into()))
   }
 
-  pub fn process_event(&mut self, event: WmEvent) -> anyhow::Result<()> {
+  pub fn process_event(&mut self, event: &WmEvent) -> anyhow::Result<()> {
     let event_type = match event {
       WmEvent::ApplicationExiting => SubscribableEvent::ApplicationExiting,
       WmEvent::BindingModesChanged { .. } => {
@@ -392,12 +394,7 @@ impl IpcServer {
       WmEvent::PauseChanged { .. } => SubscribableEvent::PauseChanged,
     };
 
-    self
-      .event_tx
-      .send((event_type, event))
-      .map_err(|err| anyhow::anyhow!("Failed to send event: {}", err))?;
-
-    Ok(())
+    self.subscriptions.send(&event_type, event)
   }
 
   pub fn stop(&self) {
@@ -409,5 +406,55 @@ impl IpcServer {
 impl Drop for IpcServer {
   fn drop(&mut self) {
     self.stop();
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use tokio::sync::mpsc;
+  use wm_common::{SubscribableEvent, WmEvent};
+
+  use super::Subscriptions;
+
+  fn pause(subscriptions: &mut Subscriptions) {
+    subscriptions
+      .send(
+        &SubscribableEvent::PauseChanged,
+        &WmEvent::PauseChanged { is_paused: true },
+      )
+      .expect("event is sent");
+  }
+
+  #[test]
+  fn a_burst_of_events_reaches_a_client_that_reads_them_later() {
+    let mut subscriptions = Subscriptions::default();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    subscriptions.add(vec![SubscribableEvent::PauseChanged], tx);
+
+    for _ in 0..100 {
+      pause(&mut subscriptions);
+    }
+
+    let received = std::iter::from_fn(|| rx.try_recv().ok()).count();
+    assert_eq!(received, 100);
+  }
+
+  #[test]
+  fn events_go_to_subscribed_clients_until_they_leave() {
+    let mut subscriptions = Subscriptions::default();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let (other_tx, mut other_rx) = mpsc::unbounded_channel();
+    let id = subscriptions.add(vec![SubscribableEvent::All], tx);
+    subscriptions.add(vec![SubscribableEvent::FocusChanged], other_tx);
+
+    pause(&mut subscriptions);
+    assert!(rx.try_recv().is_ok());
+    assert!(other_rx.try_recv().is_err());
+
+    subscriptions.remove(id);
+    drop(other_rx);
+    pause(&mut subscriptions);
+    assert!(rx.try_recv().is_err());
+    assert!(subscriptions.0.is_empty());
   }
 }

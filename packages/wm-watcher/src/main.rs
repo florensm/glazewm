@@ -15,14 +15,8 @@ async fn main() -> anyhow::Result<()> {
 
   let mut client = IpcClient::connect().await?;
 
-  // Get handles to windows that are already open on watcher launch.
-  let mut managed_handles = query_initial_windows(&mut client)
-    .await?
-    .into_iter()
-    .map(|window| window.handle)
-    .collect::<Vec<_>>();
-
   // Update window handles on window manage/unmanage events.
+  let mut managed_handles = Vec::new();
   let subscribe_res =
     watch_managed_handles(&mut client, &mut managed_handles).await;
 
@@ -111,6 +105,13 @@ async fn watch_managed_handles(
     })
     .context("No subscription ID in watcher event subscription.")?;
 
+  // Get handles to windows that are already open on watcher launch. Once
+  // subscribed, for none managed in between to be missed, and through
+  // another client, since waiting for a response skips events.
+  let initial_windows =
+    query_initial_windows(&mut IpcClient::connect().await?).await?;
+  handles.extend(initial_windows.into_iter().map(|window| window.handle));
+
   loop {
     let event_data = client
       .event_subscription(&subscription_id)
@@ -133,7 +134,7 @@ async fn watch_managed_handles(
       Some(WmEvent::ApplicationExiting) => {
         return Ok(());
       }
-      Some(_) => unreachable!(),
+      Some(_) => {}
       None => {
         anyhow::bail!("IPC connection closed unexpectedly.")
       }

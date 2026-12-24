@@ -91,12 +91,16 @@ impl IpcClient {
     Ok(())
   }
 
+  /// Waits and returns the subscription's next event, or `None` once the
+  /// connection has closed. A message that can't be parsed is skipped.
   pub async fn event_subscription(
     &mut self,
     subscription_id: &Uuid,
   ) -> Option<EventSubscriptionMessage> {
-    while let Ok(response) = self.next_message().await {
-      if let ServerMessage::EventSubscription(event_sub) = response {
+    while let Ok(text) = self.next_text().await {
+      if let Ok(ServerMessage::EventSubscription(event_sub)) =
+        serde_json::from_str(&text)
+      {
         if &event_sub.subscription_id == subscription_id {
           return Some(event_sub);
         }
