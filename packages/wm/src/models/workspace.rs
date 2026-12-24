@@ -18,7 +18,9 @@ use crate::{
   models::{
     Container, DirectionContainer, TilingContainer, WindowContainer,
   },
-  traits::{CommonGetters, PositionGetters, TilingDirectionGetters},
+  traits::{
+    inner_gaps_px, CommonGetters, PositionGetters, TilingDirectionGetters,
+  },
 };
 
 #[derive(Clone)]
@@ -190,6 +192,21 @@ impl Workspace {
     }
   }
 
+  /// The rect it has while it has more than one tile.
+  pub fn multi_window_rect(&self) -> anyhow::Result<Rect> {
+    self.workspace_rect_with_gap_config(
+      &self.0.borrow().gaps_config.outer_gap,
+    )
+  }
+
+  /// Horizontal and vertical gaps between its tiles, in pixels.
+  pub fn inner_gaps(&self) -> anyhow::Result<(i32, i32)> {
+    let monitor =
+      self.monitor().context("Workspace has no parent monitor.")?;
+
+    Ok(inner_gaps_px(&self.0.borrow().gaps_config, &monitor))
+  }
+
   /// Factor pixel gaps are scaled by on the workspace's monitor: its DPI
   /// scale with `gaps.scale_with_dpi`, else 1.
   pub fn gaps_scale_factor(&self) -> anyhow::Result<f32> {
@@ -231,10 +248,7 @@ impl Workspace {
   /// and `single_window_outer_gap` config values.
   pub fn max_workspace_rect(&self) -> anyhow::Result<Rect> {
     let gaps_config = &self.0.borrow().gaps_config;
-
-    // Get the workspace rect using `outer_gap`.
-    let multi_window_rect =
-      self.workspace_rect_with_gap_config(&gaps_config.outer_gap)?;
+    let multi_window_rect = self.multi_window_rect()?;
 
     let Some(single_gap) = &gaps_config.single_window_outer_gap else {
       return Ok(multi_window_rect);

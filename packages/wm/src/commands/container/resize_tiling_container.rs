@@ -32,6 +32,19 @@ pub fn resize_tiling_container(
   grow_containers(&tiling_siblings, -size_delta);
 }
 
+/// Tiling sizes of containers of `sizes` once one of `size` is put among
+/// them at `index`, which they make room for.
+pub fn sizes_with(sizes: &[f32], index: usize, size: f32) -> Vec<f32> {
+  if sizes.is_empty() {
+    return vec![1.];
+  }
+
+  let size = size_among(size, sizes.len());
+  let mut sizes = grown_sizes(sizes, -size);
+  sizes.insert(index.min(sizes.len()), size);
+  sizes
+}
+
 /// The closest to `size` a container can be with `sibling_count` siblings,
 /// which need the minimum size each, as it does.
 #[allow(clippy::cast_precision_loss)]

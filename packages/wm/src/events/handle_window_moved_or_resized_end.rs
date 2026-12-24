@@ -7,23 +7,25 @@ use wm_platform::{Point, Rect, ResizeEdges};
 use crate::{
   commands::{
     container::{
+      flatten_child_split_containers, flatten_split_container,
       move_container_within_tree, set_focused_descendant,
-      wrap_in_container,
     },
     window::{join_stack, update_window_state},
   },
   events::{float_for_drag, update_floating_window_position},
   layout::{
-    column_drop::drop_into_column,
     edge_resize::drag_and_hold,
     scrolling::{column_of, ColumnHold},
-    window_drop::{tab_bar_at, window_drop, window_drop_on, WindowDrop},
+    window_drop::{
+      dragged_tile, stack_drop, window_drop, window_drop_on, DropPlace,
+      WindowDrop,
+    },
   },
   models::{
-    Container, NonTilingWindow, SplitContainer, TilingWindow,
+    Container, InsertionTarget, NonTilingWindow, TilingWindow,
     WindowContainer, Workspace,
   },
-  traits::{CommonGetters, TilingDirectionGetters, WindowGetters},
+  traits::{CommonGetters, WindowGetters},
   user_config::UserConfig,
   wm_state::WmState,
 };
@@ -269,13 +271,12 @@ fn drop_as_tiling_window(
 
   let drop = window_drop(moved_window, mouse_pos, state)?
     .context("Couldn't find workspace for window drop.")?;
-  put_dropped_window(moved_window, drop, state, config)
+  put_dropped_window(moved_window, &drop, state, config)
 }
 
 /// Moves tiling `window` to where dragging it with the mouse to `point`
-/// on `workspace` and letting go puts it, displayed or not: beside the
-/// window there, into the column there, or into the workspace if empty.
-/// A window of a stack brings its whole stack along.
+/// on `workspace` and letting go puts it, displayed or not (see
+/// `WindowDrop`). A window of a stack brings its whole stack along.
 pub fn place_tiling_window(
   window: &TilingWindow,
   workspace: &Workspace,
@@ -290,8 +291,8 @@ pub fn place_tiling_window(
     .and_then(|container| NonTilingWindow::try_from(container).ok())
     .context("Window didn't float to be placed.")?;
 
-  let drop = window_drop_on(&floating, workspace.clone(), point, state)?;
-  put_dropped_window(&floating, drop, state, config)?;
+  let drop = window_drop_on(workspace.clone(), point)?;
+  put_dropped_window(&floating, &drop, state, config)?;
   Ok(())
 }
 
@@ -299,103 +300,75 @@ pub fn place_tiling_window(
 /// `drop` says.
 fn put_dropped_window(
   moved_window: &NonTilingWindow,
-  drop: WindowDrop,
+  drop: &WindowDrop,
   state: &mut WmState,
   config: &UserConfig,
 ) -> anyhow::Result<WindowContainer> {
-  // A window of a stack carries its whole stack.
-  let moved_stack = moved_window
-    .parent()
-    .and_then(|parent| parent.as_stack().cloned());
+  let tile = dragged_tile(moved_window);
+  let workspace = &drop.workspace;
 
-  // The container that ends up where the window is dropped.
-  let dropped = |window: &WindowContainer| -> Container {
-    moved_stack
-      .clone()
-      .map_or_else(|| window.clone().into(), Into::into)
-  };
+  // Still floating as it crosses to another workspace, so the layout it
+  // came from isn't touched again.
+  if tile.workspace().map(|ws| ws.id()) != Some(workspace.id()) {
+    move_container_within_tree(
+      &tile,
+      &workspace.clone().into(),
+      workspace.child_count(),
+      state,
+    )?;
+  }
 
-  match drop {
-    WindowDrop::Column { workspace, drop } => {
-      let moved_window = update_window_state(
-        moved_window.clone().into(),
-        WindowState::Tiling,
-        state,
-        config,
-      )?;
+  let origin = InsertionTarget::previous_of(&tile);
+  if let Some(request) = drop.view_request(&tile) {
+    workspace.request_view(request);
+  }
 
-      drop_into_column(&dropped(&moved_window), &drop, state, config)?;
-      state.pending_sync.queue_container_to_redraw(workspace);
-
-      Ok(moved_window)
+  let insertion_target = drop.make_room(&tile, &config.value.gaps)?;
+  match &tile {
+    Container::Stack(stack) => {
+      stack.set_insertion_target(insertion_target);
     }
-    WindowDrop::Into(parent) => {
-      let moved: Container = if let Some(stack) = &moved_stack {
-        stack.set_insertion_target(None);
-        stack.clone().into()
-      } else {
-        moved_window.set_insertion_target(None);
-        moved_window.clone().into()
-      };
+    _ => moved_window.set_insertion_target(insertion_target),
+  }
 
-      move_container_within_tree(&moved, &parent.into(), 0, state)?;
+  let tiled_window = update_window_state(
+    moved_window.clone().into(),
+    WindowState::Tiling,
+    state,
+    config,
+  )?;
 
-      update_window_state(
-        moved_window.as_window_container()?,
-        WindowState::Tiling,
-        state,
-        config,
-      )
-    }
-    WindowDrop::Beside {
-      parent,
-      target,
-      position,
-      should_split,
-    } => {
-      let moved_window = update_window_state(
-        moved_window.clone().into(),
-        WindowState::Tiling,
-        state,
-        config,
-      )?;
+  if !matches!(drop.place, DropPlace::Back) {
+    flatten_left_split(origin.as_ref())?;
 
-      let moved = dropped(&moved_window);
+    // Splitting the only tile leaves the split the only child.
+    flatten_child_split_containers(&workspace.clone().into())?;
+  }
 
-      if should_split {
-        let split_container = SplitContainer::new(
-          parent.tiling_direction().inverse(),
-          config.value.gaps.clone(),
-        );
+  state
+    .pending_sync
+    .queue_containers_to_redraw(workspace.tiling_children());
 
-        wrap_in_container(
-          &split_container,
-          &parent.clone().into(),
-          &[target],
-        )?;
+  Ok(tiled_window)
+}
 
-        move_container_within_tree(
-          &moved,
-          &split_container.into(),
-          usize::from(!position.is_before()),
-          state,
-        )?;
-      } else {
-        let target_index =
-          target.index() + usize::from(!position.is_before());
+/// Flattens the split at `origin`, which a tile was dragged out of, if it
+/// has a single tile left. That tile would have new windows open along the
+/// split otherwise.
+fn flatten_left_split(
+  origin: Option<&InsertionTarget>,
+) -> anyhow::Result<()> {
+  let left_split = origin
+    .and_then(|origin| origin.target_parent.as_split())
+    .filter(|split| {
+      !split.is_detached()
+        && split.child_count() == 1
+        && !split.children()[0].is_split()
+    });
 
-        move_container_within_tree(
-          &moved,
-          &parent.clone().into(),
-          target_index,
-          state,
-        )?;
-      }
-
-      state.pending_sync.queue_container_to_redraw(parent);
-
-      Ok(moved_window)
-    }
+  match left_split {
+    Some(split) => flatten_split_container(split.clone()),
+    None => Ok(()),
   }
 }
 
@@ -409,9 +382,7 @@ fn drop_onto_tab_bar(
   state: &mut WmState,
   config: &UserConfig,
 ) -> anyhow::Result<bool> {
-  let own_stack = window.parent().and_then(|p| p.as_stack().cloned());
-
-  let Some(target) = tab_bar_at(cursor, own_stack.as_ref(), state) else {
+  let Some(target) = stack_drop(window, cursor, state) else {
     return Ok(false);
   };
 
@@ -420,8 +391,12 @@ fn drop_onto_tab_bar(
     window.as_window_container()?
   );
 
-  let moved = own_stack
-    .map_or_else(|| vec![window.clone().into()], |stack| stack.windows());
+  let tile = dragged_tile(window);
+  let origin = InsertionTarget::previous_of(&tile);
+  let moved = match &tile {
+    Container::Stack(stack) => stack.windows(),
+    _ => vec![window.clone().into()],
+  };
 
   // Kept in their order, wherever they go among the tabs.
   let first_index =
@@ -446,6 +421,7 @@ fn drop_onto_tab_bar(
       set_focused_descendant(&joined.into(), None);
     }
   }
+  flatten_left_split(origin.as_ref())?;
 
   state
     .pending_sync
@@ -463,7 +439,7 @@ mod tests {
     ActiveDrag, ActiveDragOperation, FloatingStateConfig, Layout,
     WindowState,
   };
-  use wm_platform::{LengthValue, Point, Rect};
+  use wm_platform::{LengthValue, Point, Rect, RectDelta};
 
   use super::{
     drop_as_tiling_window, handle_window_moved_or_resized_end,
@@ -478,16 +454,17 @@ mod tests {
     layout::{
       is_hidden_in_layout,
       scrolling::sync_view,
-      window_drop::{window_drop, WindowDrop},
+      window_drop::{dragged_tile, window_drop},
     },
     models::{
-      Monitor, NonTilingWindow, StackContainer, TilingContainer,
-      TilingWindow, WindowContainer, Workspace,
+      tile_of, Monitor, NonTilingWindow, SplitContainer, StackContainer,
+      TilingContainer, TilingWindow, WindowContainer, Workspace,
     },
     test_utils::{
-      child_ids, mock_bounds, mock_config,
-      mock_gapped_column as vertical_split, mock_gapped_window as window,
-      mock_inner_gaps, mock_working_area, MOCK_MONITOR_WIDTH,
+      child_ids, is_near, mock_bounds,
+      mock_gapped_column as vertical_split, mock_gapped_config as config,
+      mock_gapped_window as window, mock_inner_gaps, mock_working_area,
+      MOCK_MONITOR_WIDTH,
     },
     traits::{
       CommonGetters, PositionGetters, TilingSizeGetters, WindowGetters,
@@ -496,13 +473,6 @@ mod tests {
     wm_state::WmState,
   };
 
-  /// Default config, with the windows' gaps.
-  fn config() -> UserConfig {
-    let mut config = mock_config();
-    config.value.gaps = mock_inner_gaps();
-    config
-  }
-
   /// A scrolling workspace of `columns`, each half the 1680px width.
   fn scrolling(columns: Vec<TilingContainer>) -> Workspace {
     Workspace::mock()
@@ -510,6 +480,13 @@ mod tests {
       .gaps_config(mock_inner_gaps())
       .tiling_containers(columns)
       .call()
+  }
+
+  /// Stack of `tabs` with the windows' gaps.
+  fn stack(tabs: Vec<TilingContainer>) -> StackContainer {
+    let stack = StackContainer::mock().tiling_containers(tabs).call();
+    stack.set_gaps_config(mock_inner_gaps());
+    stack
   }
 
   /// Never dropped, which would restore its mock windows via Win32 calls.
@@ -546,12 +523,25 @@ mod tests {
     update_drag_state(&window.clone().into(), &moved, state, config)
       .unwrap();
 
-    state
+    let floating = state
       .container_by_id(window.id())
       .and_then(|container| NonTilingWindow::try_from(container).ok())
-      .unwrap()
+      .unwrap();
+    sync_views(state);
+    floating
   }
 
+  /// Scrolls the scrolling workspaces as every sync does.
+  fn sync_views(state: &WmState) {
+    for workspace in state.workspaces() {
+      if workspace.layout() == Layout::Scrolling {
+        sync_view(&workspace).unwrap();
+      }
+    }
+  }
+
+  /// Drops `window`, dragged by its center, at `(x, y)`, where it has to
+  /// land as the drop indicator shows.
   fn drop_at(
     window: &NonTilingWindow,
     x: i32,
@@ -559,11 +549,50 @@ mod tests {
     state: &mut WmState,
     config: &UserConfig,
   ) -> WindowContainer {
+    let point = Point { x, y };
+    window.update_native_properties(|properties| {
+      let (width, height) =
+        (properties.frame.width(), properties.frame.height());
+      properties.frame =
+        Rect::from_xy(x - width / 2, y - height / 2, width, height);
+    });
+
+    let shown = window_drop(window, &point, state)
+      .unwrap()
+      .unwrap()
+      .landing_rect(&dragged_tile(window))
+      .unwrap();
+
     let dropped =
-      drop_as_tiling_window(window, &Point { x, y }, state, config)
-        .unwrap();
+      drop_as_tiling_window(window, &point, state, config).unwrap();
     dropped.set_active_drag(None);
+    sync_views(state);
+
+    let rect = tile(&dropped).to_rect().unwrap();
+    assert!(
+      is_near(&rect, &shown),
+      "({x}, {y}): {shown:?} shown, {rect:?} landed"
+    );
+
     dropped
+  }
+
+  /// `window` as it is in the tree now.
+  fn tiling_window(
+    window: &TilingWindow,
+    state: &WmState,
+  ) -> TilingWindow {
+    state
+      .container_by_id(window.id())
+      .and_then(|container| container.as_tiling_window().cloned())
+      .unwrap()
+  }
+
+  fn rects(windows: &[TilingWindow], state: &WmState) -> Vec<Rect> {
+    windows
+      .iter()
+      .map(|window| tiling_window(window, state).to_rect().unwrap())
+      .collect()
   }
 
   fn assert_size(container: &impl TilingSizeGetters, size: f32) {
@@ -571,8 +600,8 @@ mod tests {
     assert!((actual - size).abs() < 1e-3, "{actual} != {size}");
   }
 
-  fn tiling(window: &WindowContainer) -> TilingContainer {
-    window.as_tiling_container().unwrap()
+  fn tile(window: &WindowContainer) -> TilingContainer {
+    tile_of(window.as_container().as_tiling_window().unwrap())
   }
 
   #[test]
@@ -637,7 +666,7 @@ mod tests {
     );
     assert_size(&first, 0.3);
     assert_size(&last, 0.3);
-    assert_size(&tiling(&dropped), 0.3);
+    assert_size(&tile(&dropped), 0.3);
   }
 
   #[test]
@@ -654,13 +683,14 @@ mod tests {
     set_focused_descendant(&top.clone().into(), None);
 
     let floating = start_drag(&top, &mut state, &config);
+    assert!(!column.is_detached(), "kept for it to go back to");
+
+    // Low in the middle of the left column.
+    let dropped = drop_at(&floating, 330, 900, &mut state, &config);
 
     // The column left with a single row is that row again.
     assert!(column.is_detached());
-    assert_eq!(child_ids(&workspace)[..2], [left.id(), bottom.id()]);
     assert_size(&bottom, 0.7);
-
-    let dropped = drop_at(&floating, 100, 900, &mut state, &config);
 
     let new_column = left.parent().unwrap();
     assert_eq!(new_column.parent().unwrap().id(), workspace.id());
@@ -671,12 +701,33 @@ mod tests {
   }
 
   #[test]
-  fn dragging_a_stacked_row_leaves_no_single_row_column() {
+  fn a_window_dropped_on_a_column_becomes_one_of_its_own() {
+    // Its left and right side, and the middle, where a row would go below
+    // or above others only near the top or bottom.
+    for (x, index) in [(100, 0), (380, 0), (450, 1), (750, 1)] {
+      let windows = [window(), window(), window()];
+      let workspace =
+        scrolling(windows.iter().map(|w| w.clone().into()).collect());
+      let (mut state, config) =
+        (state(vec![monitor(&workspace, 0)]), config());
+      set_focused_descendant(&windows[2].clone().into(), None);
+      set_focused_descendant(&windows[0].clone().into(), None);
+      sync_views(&state);
+
+      let floating = start_drag(&windows[2], &mut state, &config);
+      let dropped = drop_at(&floating, x, 500, &mut state, &config);
+
+      assert_eq!(workspace.child_count(), 3);
+      assert_eq!(dropped.index(), index, "at {x}");
+      assert_size(&tile(&dropped), 0.5);
+    }
+  }
+
+  #[test]
+  fn dropping_a_stacked_row_leaves_no_single_row_column() {
     let (left, tab, other_tab, bottom) =
       (window(), window(), window(), window());
-    let stack = StackContainer::mock()
-      .tiling_containers(vec![tab.clone().into(), other_tab.into()])
-      .call();
+    let stack = stack(vec![tab.clone().into(), other_tab.into()]);
     let column = vertical_split(vec![stack.into(), bottom.clone().into()]);
     let workspace = scrolling(vec![left.into(), column.clone().into()]);
     column.set_tiling_size(0.7);
@@ -684,8 +735,10 @@ mod tests {
       (state(vec![monitor(&workspace, 0)]), config());
     set_focused_descendant(&tab.clone().into(), None);
 
-    start_drag(&tab, &mut state, &config);
+    let floating = start_drag(&tab, &mut state, &config);
+    let dropped = drop_at(&floating, 20, 500, &mut state, &config);
 
+    assert_eq!(tile(&dropped).index(), 0);
     assert!(column.is_detached());
     assert_eq!(bottom.parent().unwrap().id(), workspace.id());
     assert_size(&bottom, 0.7);
@@ -857,7 +910,7 @@ mod tests {
         .unwrap();
 
     assert_eq!(moved.index(), 1);
-    assert_size(&tiling(&moved), 0.7);
+    assert_size(&tile(&moved), 0.7);
   }
 
   #[test]
@@ -888,7 +941,7 @@ mod tests {
     let dropped = drop_at(&floating, 1600, 500, &mut state, &config);
 
     assert_eq!(child_ids(&workspace), vec![column.id(), dropped.id()]);
-    assert_size(&tiling(&dropped), 0.5);
+    assert_size(&tile(&dropped), 0.5);
     assert_size(&column, 0.6);
     assert_size(&split_right, 1.);
 
@@ -908,6 +961,108 @@ mod tests {
     assert_eq!(child_ids(&workspace), vec![column.id()]);
     assert_size(&column, 0.6);
   }
+
+  /// Windows side by side on a workspace that splits, or below each other
+  /// in its only child.
+  fn split_workspace(
+    windows: &[TilingWindow],
+    is_nested: bool,
+  ) -> Workspace {
+    let tiles = windows.iter().map(|w| w.clone().into()).collect();
+    Workspace::mock()
+      .gaps_config(mock_inner_gaps())
+      .tiling_containers(if is_nested {
+        vec![vertical_split(tiles).into()]
+      } else {
+        tiles
+      })
+      .call()
+  }
+
+  #[test]
+  fn a_window_dragged_past_its_neighbour_lands_right_beside_it() {
+    let config = config();
+
+    // On the right side of the second window, then the left side of the
+    // third, the first being dragged off: 0..830 and 850..1680.
+    for x in [700, 900] {
+      let windows = [window(), window(), window()];
+      let workspace = split_workspace(&windows, false);
+      windows[0].set_tiling_size(0.2);
+      windows[1].set_tiling_size(0.4);
+      windows[2].set_tiling_size(0.4);
+      let mut state = state(vec![monitor(&workspace, 0)]);
+      set_focused_descendant(&windows[0].clone().into(), None);
+
+      let floating = start_drag(&windows[0], &mut state, &config);
+      let dropped = drop_at(&floating, x, 500, &mut state, &config);
+
+      assert_eq!(
+        child_ids(&workspace),
+        vec![windows[1].id(), dropped.id(), windows[2].id()]
+      );
+      assert_size(&tile(&dropped), 0.2);
+      assert_size(&windows[1], 0.4);
+      assert_size(&windows[2], 0.4);
+    }
+  }
+
+  #[test]
+  fn a_window_dropped_in_the_middle_of_another_shares_its_slot() {
+    let windows = [window(), window(), window()];
+    let workspace = split_workspace(&windows, true);
+    let (mut state, config) =
+      (state(vec![monitor(&workspace, 0)]), config());
+    set_focused_descendant(&windows[0].clone().into(), None);
+
+    let floating = start_drag(&windows[0], &mut state, &config);
+    state.pending_sync.clear();
+    let dropped = drop_at(&floating, 1200, 245, &mut state, &config);
+
+    let row = windows[1].parent().unwrap();
+    assert_eq!(child_ids(&row), vec![windows[1].id(), dropped.id()]);
+    assert_eq!(child_ids(&workspace), vec![row.id(), windows[2].id()]);
+
+    let redrawn = state.windows_to_redraw();
+    for window in &windows {
+      assert!(redrawn.iter().any(|other| other.id() == window.id()));
+    }
+  }
+
+  #[test]
+  fn a_window_dropped_on_another_monitor_leaves_its_own_layout_alone() {
+    let windows = [window(), window(), window()];
+    let workspace = split_workspace(&windows, true);
+    let other = window();
+    let other_workspace =
+      split_workspace(std::slice::from_ref(&other), false);
+    let (mut state, config) = (
+      state(vec![
+        monitor(&workspace, 0),
+        monitor(&other_workspace, MOCK_MONITOR_WIDTH),
+      ]),
+      config(),
+    );
+    set_focused_descendant(&windows[0].clone().into(), None);
+
+    let floating = start_drag(&windows[0], &mut state, &config);
+    let dropped = drop_at(
+      &floating,
+      MOCK_MONITOR_WIDTH + 100,
+      500,
+      &mut state,
+      &config,
+    );
+
+    assert_eq!(
+      child_ids(&other_workspace),
+      vec![dropped.id(), other.id()]
+    );
+    assert_size(&other, 0.5);
+    assert_size(&windows[1], 0.5);
+    assert_size(&windows[2], 0.5);
+  }
+
   #[test]
   fn placing_a_window_puts_it_where_dropping_it_there_would() {
     let (moved, left, right) = (window(), window(), window());
@@ -941,8 +1096,11 @@ mod tests {
   }
 
   #[test]
-  fn the_drop_indicator_shows_the_half_a_window_drops_beside() {
-    let (left, right, moved) = (window(), window(), window());
+  fn a_window_dropped_along_an_edge_goes_beside_all_there() {
+    let windows = [window(), window(), window(), window()];
+    let [left, top, bottom, moved] = &windows;
+    let right =
+      vertical_split(vec![top.clone().into(), bottom.clone().into()]);
     let workspace = Workspace::mock()
       .gaps_config(mock_inner_gaps())
       .tiling_containers(vec![
@@ -955,71 +1113,174 @@ mod tests {
       (state(vec![monitor(&workspace, 0)]), config());
     set_focused_descendant(&moved.clone().into(), None);
 
-    let floating = start_drag(&moved, &mut state, &config);
-
-    // Near the right edge of the right window.
-    let rect = right.to_rect().unwrap();
-    let point = Point {
-      x: rect.right - 10,
-      y: rect.center_point().y,
-    };
-
-    let drop = window_drop(&floating, &point, &state).unwrap().unwrap();
-    assert!(matches!(drop, WindowDrop::Beside { .. }));
-    assert_eq!(
-      drop.indicator_rect().unwrap(),
-      Rect::from_ltrb(
-        rect.center_point().x,
-        rect.top,
-        rect.right,
-        rect.bottom
-      )
-    );
-
-    let dropped =
-      drop_at(&floating, point.x, point.y, &mut state, &config);
+    // Along the right edge that the two on the right share.
+    let floating = start_drag(moved, &mut state, &config);
+    let dropped = drop_at(&floating, 1670, 700, &mut state, &config);
     assert_eq!(
       child_ids(&workspace),
-      vec![left.id(), right.id(), dropped.id()]
+      vec![left.id(), right.id(), moved.id()]
+    );
+
+    // Along the bottom edge, all the way across.
+    let dropped = dropped.as_container().as_tiling_window().cloned();
+    let floating = start_drag(&dropped.unwrap(), &mut state, &config);
+    let dropped = drop_at(&floating, 400, 995, &mut state, &config);
+
+    let others = left.parent().unwrap();
+    assert_eq!(child_ids(&others), vec![left.id(), right.id()]);
+    assert_eq!(child_ids(&workspace), vec![others.id(), moved.id()]);
+    assert_eq!(
+      dropped.to_rect().unwrap(),
+      Rect::from_xy(0, 510, 1680, 490)
     );
   }
 
   #[test]
-  fn the_drop_indicator_shows_a_new_column_past_the_strip_end() {
-    let (first, moved, last) = (window(), window(), window());
-    let workspace = scrolling(vec![
-      first.clone().into(),
-      moved.clone().into(),
-      last.clone().into(),
-    ]);
-    first.set_tiling_size(0.3);
-    moved.set_tiling_size(0.3);
-    last.set_tiling_size(0.3);
-    let (mut state, config) =
-      (state(vec![monitor(&workspace, 0)]), config());
-    set_focused_descendant(&moved.clone().into(), None);
+  fn a_tile_dropped_where_it_was_picked_up_goes_back_there() {
+    for is_scrolling in [false, true] {
+      let windows = [window(), window(), window(), window()];
+      let [left, top, bottom, right] = &windows;
+      let column =
+        vertical_split(vec![top.clone().into(), bottom.clone().into()]);
+      let tiles = vec![
+        left.clone().into(),
+        column.clone().into(),
+        right.clone().into(),
+      ];
+      let workspace = if is_scrolling {
+        scrolling(tiles)
+      } else {
+        Workspace::mock()
+          .gaps_config(mock_inner_gaps())
+          .tiling_containers(tiles)
+          .call()
+      };
+      left.set_tiling_size(0.5);
+      column.set_tiling_size(0.3);
+      right.set_tiling_size(0.2);
+      top.set_tiling_size(0.3);
+      bottom.set_tiling_size(0.7);
+      let (mut state, config) =
+        (state(vec![monitor(&workspace, 0)]), config());
+      sync_views(&state);
 
-    let floating = start_drag(&moved, &mut state, &config);
+      for window in &windows {
+        let window = tiling_window(window, &state);
+        set_focused_descendant(&window.clone().into(), None);
+        sync_views(&state);
+        let before = rects(&windows, &state);
+        let center = window.to_rect().unwrap().center_point();
 
-    let point = Point { x: 1300, y: 500 };
-    let drop = window_drop(&floating, &point, &state).unwrap().unwrap();
-    let rect = last.to_rect().unwrap();
+        let floating = start_drag(&window, &mut state, &config);
+        drop_at(
+          &floating,
+          center.x + 20,
+          center.y - 20,
+          &mut state,
+          &config,
+        );
 
-    assert!(matches!(drop, WindowDrop::Column { .. }));
-    assert_eq!(
-      drop.indicator_rect().unwrap(),
-      Rect::from_ltrb(
-        rect.center_point().x,
-        rect.top,
-        rect.right,
-        rect.bottom
-      )
+        assert_eq!(rects(&windows, &state), before);
+      }
+      assert_eq!(
+        child_ids(&workspace),
+        vec![left.id(), column.id(), right.id()]
+      );
+    }
+  }
+
+  /// A workspace of `windows` to drag about: side by side, in nested
+  /// splits, with a stack, one alone in a split, or in columns.
+  fn varied_workspace(kind: usize, windows: &[TilingWindow]) -> Workspace {
+    let tile = |index: usize| -> TilingContainer {
+      let window = windows[index].clone();
+      #[allow(clippy::cast_precision_loss)]
+      window.set_tiling_size((index + 1) as f32 / 10.);
+      window.into()
+    };
+    let row = |tiles| {
+      SplitContainer::mock()
+        .gaps_config(mock_inner_gaps())
+        .tiling_containers(tiles)
+        .call()
+    };
+
+    let (layout, tiles) = match kind {
+      0 => (Layout::Split, (0..4).map(tile).collect()),
+      1 => (
+        Layout::Split,
+        vec![
+          tile(0),
+          vertical_split(vec![
+            tile(1),
+            row(vec![tile(2), tile(3)]).into(),
+          ])
+          .into(),
+        ],
+      ),
+      2 => (
+        Layout::Split,
+        vec![
+          vertical_split(vec![tile(0)]).into(),
+          vertical_split(vec![
+            stack(vec![tile(1), tile(2)]).into(),
+            tile(3),
+          ])
+          .into(),
+        ],
+      ),
+      3 => (Layout::Scrolling, (0..4).map(tile).collect()),
+      _ => (
+        Layout::Scrolling,
+        vec![
+          vertical_split(vec![tile(0), tile(1)]).into(),
+          stack(vec![tile(2), tile(3)]).into(),
+        ],
+      ),
+    };
+
+    let mut gaps = mock_inner_gaps();
+    gaps.outer_gap = RectDelta::new(
+      LengthValue::from_px(10),
+      LengthValue::from_px(10),
+      LengthValue::from_px(10),
+      LengthValue::from_px(10),
     );
+    gaps.single_window_outer_gap = Some(RectDelta::new(
+      LengthValue::from_px(50),
+      LengthValue::from_px(50),
+      LengthValue::from_px(50),
+      LengthValue::from_px(50),
+    ));
 
-    drop_at(&floating, point.x, point.y, &mut state, &config);
-    assert_eq!(
-      child_ids(&workspace),
-      vec![first.id(), last.id(), moved.id()]
-    );
+    Workspace::mock()
+      .layout(layout)
+      .gaps_config(gaps)
+      .tiling_containers(tiles)
+      .call()
+  }
+
+  /// `drop_at` checks each.
+  #[test]
+  fn tiles_land_where_the_indicator_shows() {
+    let config = config();
+
+    for kind in 0..5 {
+      for moved in 0..4 {
+        for x in (-30..1720).step_by(97) {
+          for y in (-30..1040).step_by(105) {
+            let windows = [window(), window(), window(), window()];
+            let workspace = varied_workspace(kind, &windows);
+            let mut state = state(vec![monitor(&workspace, 0)]);
+            set_focused_descendant(&windows[moved].clone().into(), None);
+            sync_views(&state);
+
+            let floating =
+              start_drag(&windows[moved], &mut state, &config);
+            drop_at(&floating, x, y, &mut state, &config);
+          }
+        }
+      }
+    }
   }
 }

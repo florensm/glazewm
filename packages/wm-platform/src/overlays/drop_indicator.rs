@@ -1,20 +1,20 @@
 use windows::Win32::Foundation::HWND;
 
 use crate::{
+  companion::is_above,
   overlays::window::{OverlayKind, OverlayWindow},
   platform_impl::composition::DropIndicatorVisual,
-  window_class, Color, Rect,
+  Color, Rect,
 };
 
 /// Highlights where a dragged window will land: a rounded rectangle washed
 /// with an accent color and outlined in it, gliding from one drop target
 /// to the next.
 ///
-/// Its window covers the whole monitor the target is on, so the rectangle
-/// can glide anywhere on it while the window stays put. Being that large,
-/// it would otherwise answer `WindowFromPoint` for the whole monitor (see
-/// `NativeBorderOverlay`); it is only shown while the mouse button is held
-/// for a drag, when the WM's own point queries are off.
+/// It is in front of every window, the dragged one included, which often
+/// covers most of the place it lands in. Its window covers the whole
+/// monitor the target is on, so the rectangle can glide anywhere on it
+/// while the window stays put.
 pub struct NativeDropIndicator {
   /// The indicator's visual tree. Declared before `window`: fields drop
   /// in declaration order, and the tree must go before the `HWND` it is
@@ -62,17 +62,26 @@ impl NativeDropIndicator {
     self.window.is_visible()
   }
 
-  /// Shows the indicator at `rect` on the monitor at `viewport`, behind
-  /// `anchor` (the dragged window). Glides there when already shown on
-  /// that monitor.
-  pub fn show(&mut self, rect: &Rect, viewport: &Rect, anchor: HWND) {
+  /// Shows the indicator at `rect` on the monitor at `viewport`, for a
+  /// drag of `dragged`. Glides there when already shown on that monitor.
+  pub fn show(&mut self, rect: &Rect, viewport: &Rect, dragged: HWND) {
     let target = rect.translate_to_coordinates(
       rect.x() - viewport.x(),
       rect.y() - viewport.y(),
     );
 
     if self.window.is_visible() && &self.viewport == viewport {
-      if self.target.as_ref() != Some(&target) {
+      let is_moving = self.target.as_ref() != Some(&target);
+
+      // Other windows are raised during a drag too, the dragged one first
+      // of all.
+      if is_moving || is_above(dragged, self.window.hwnd()) {
+        if let Err(err) = self.window.place_on_top(viewport) {
+          tracing::warn!("Drop indicator raise failed: {err}");
+        }
+      }
+
+      if is_moving {
         if let Err(err) = self.composition.glide_to(&target) {
           tracing::warn!("Drop indicator glide failed: {err}");
         }
@@ -96,11 +105,8 @@ impl NativeDropIndicator {
       return;
     }
 
-    // Behind the dragged window, which is often in the topmost band once
-    // it floats for the drag.
-    window_class::match_z_band(self.window.hwnd(), anchor);
-
-    if !self.window.place(viewport, anchor) {
+    if let Err(err) = self.window.place_on_top(viewport) {
+      tracing::warn!("{err}");
       return;
     }
 

@@ -794,7 +794,7 @@ mod tests {
     models::{
       Monitor, NonTilingWindow, TilingWindow, WindowContainer, Workspace,
     },
-    test_utils::{mock_config, mock_inner_gaps},
+    test_utils::{child_ids, mock_config, mock_inner_gaps},
     traits::{
       CommonGetters, PositionGetters, TilingSizeGetters, WindowGetters,
     },
@@ -985,7 +985,8 @@ mod tests {
   /// done directly.
   #[test]
   fn a_cancelled_move_tiles_its_floated_window_back() {
-    let (mut state, [left, middle, _]) = setup();
+    let (mut state, windows) = setup();
+    let [left, middle, right] = &windows;
     let config = mock_config();
     let native = middle.native().clone();
     start(
@@ -998,10 +999,11 @@ mod tests {
     .unwrap();
     assert!(state.grab.grab.is_some());
 
+    let start_frame = target(middle);
     middle.set_active_drag(Some(ActiveDrag {
       operation: Some(ActiveDragOperation::Move),
       is_from_floating: false,
-      initial_position: target(&middle),
+      initial_position: start_frame.clone(),
     }));
     float_for_drag(&middle.clone().into(), false, &mut state, &config)
       .unwrap();
@@ -1009,14 +1011,23 @@ mod tests {
     assert!(matches!(floated, WindowContainer::NonTilingWindow(_)));
     assert!(floated.active_drag().is_some());
 
+    // The listener has put it back before it reports the end.
+    floated.update_native_properties(|properties| {
+      properties.frame = start_frame;
+    });
+
     finish(GrabEnd::Cancelled, None, &mut state, &config).unwrap();
 
     let dropped = state.window_from_native(&native).unwrap();
     assert!(matches!(dropped, WindowContainer::TilingWindow(_)));
     assert!(dropped.active_drag().is_none());
-    let workspace = left.workspace().unwrap();
-    assert_eq!(dropped.workspace().map(|w| w.id()), Some(workspace.id()));
-    assert_eq!(workspace.tiling_children().count(), 3);
+    assert_eq!(
+      child_ids(&left.workspace().unwrap()),
+      [left.id(), dropped.id(), right.id()]
+    );
+    for tile in left.workspace().unwrap().tiling_children() {
+      assert!((tile.tiling_size() - 1. / 3.).abs() < 1e-4);
+    }
     assert!(state.grab.grab.is_none());
   }
 

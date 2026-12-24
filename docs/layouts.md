@@ -35,8 +35,8 @@ A column is one window, windows stacked top to bottom, or a [stack](stacks.md) o
   column. Past the strip's end, focus goes on to the monitor that way.
 - `move --direction left/right` moves the whole column along the strip, and past its end onto the
   monitor that way. `up/down` moves the window within its column.
-- Drop a window on the top or bottom half of a column to join it, or between columns for a new
-  column.
+- Drop a window on a column for a new column beside it. To join the column instead, drop it near the
+  top or bottom of one of its windows, around the middle.
 - Resizing a column only changes its own width; the others slide along.
 - `toggle-tiling-direction` does nothing: columns always run left to right.
 
@@ -78,9 +78,22 @@ A column is one window, windows stacked top to bottom, or a [stack](stacks.md) o
 ## Dragging windows
 
 Dragging a tiling window's border moves only that edge: the neighbour on that side gives or takes
-the room. While a tiling window is dragged, a highlight shows where it lands
-([drop indicator](config/General.md#drop-indicator)). [Grab and move](grab-and-move.md) does the
-same from anywhere on the window.
+the room. [Grab and move](grab-and-move.md) does the same from anywhere on the window.
+
+While a tiling window is dragged, a highlight shows the exact place and size it gets when dropped
+([drop indicator](config/General.md#drop-indicator)). In `split` and `dwindle`, it depends on where
+the cursor is on the window below it:
+
+| Cursor | Drops it |
+| --- | --- |
+| On the left or right third | Beside that window. |
+| In the middle | Above or below it, in the same place. |
+| At an edge shared with other windows | Beside all of them, e.g. along a whole side of the screen. |
+| On a tab bar | Into that stack, in any layout. |
+| Close to where the drag started | Back as it was, in any layout. `escape` does too. |
+
+For windows placed top to bottom, the top and bottom thirds are for beside, and the middle for left
+or right.
 
 ---
 

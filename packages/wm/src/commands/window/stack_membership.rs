@@ -280,12 +280,14 @@ pub fn float_out_of_stack(
         },
         prev_sibling_count: stack.tiling_siblings().count()
           + usize::from(!was_only_tab),
+        prev_scroll_offset: workspace.scroll_offset(),
       };
       let tab_target = InsertionTarget {
         target_parent: stack.clone().into(),
         target_index: window.index(),
         prev_tiling_size: window.tiling_size(),
         prev_sibling_count: window.tiling_siblings().count(),
+        prev_scroll_offset: workspace.scroll_offset(),
       };
 
       detach_container(window.clone().into())?;

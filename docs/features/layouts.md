@@ -38,9 +38,11 @@ tabs. New windows open as a column right of the focused one.
 - `move --direction left/right` moves the whole focused column along the
   strip, and past either end onto the monitor that way. `up/down` moves
   the window within its column, or its tab within its stack.
-- Dragging a window onto a column joins it above or below, depending on
-  the half it is dropped on; dropping it between columns or past either
-  end makes a new column.
+- A window dropped on the strip becomes a column of its own, beside the
+  column under the cursor, on the nearer side. To join that column
+  instead, drop it on the top or bottom third of one of its windows,
+  within the middle third of the column's width: it goes above or below
+  that window (see [dragging windows](#dragging-windows)).
 - Resizing a column's width (`resize --width`, `size --width`) leaves the
   other columns alone. Dragging its left edge resizes it leftwards,
   keeping its right edge in place. A resize with the mouse
@@ -129,8 +131,28 @@ by the mouse land at once, without animations, and so do the windows
 around them. `grab_and_move` does the same from anywhere on a window
 ([grab-and-move.md](grab-and-move.md)).
 
-While a tiling window is dragged, a highlight shows where it will land if
-dropped: the half of the window or column it goes beside, or all of an
-empty workspace. Any dragged window over a stack's tab bar highlights the
-stack it would join. The highlight glides from one spot to the next as
-the cursor moves. Options: [drop indicator](../config/General.md#drop-indicator).
+While a tiling window is dragged, a highlight shows where it lands if
+dropped: the very place and size it gets there, with the windows around it
+having made room and a scrolling layout's view having moved to show it. It
+is in front of every window, the dragged one included, and glides from one
+spot to the next as the cursor moves.
+Options: [drop indicator](../config/General.md#drop-indicator).
+
+In `split` and `dwindle`, it goes by where the cursor is on the window (or
+stack) under it, or else the nearest one:
+
+| Cursor | Drops it |
+| --- | --- |
+| On an outer third, along the direction the windows there run in: left or right for windows side by side | Beside that window, all of its siblings making room. |
+| On the middle third | Into that window's own place, which the two then share: above or below it for windows side by side, left or right of it for windows top to bottom. |
+| Within 40px (more on scaled monitors) of an edge that the window has in common with those around it | Beside them all, e.g. next to a whole split; nearest the edge, along that whole side of the workspace. For the top edge, above it instead: dragged by its title bar, a window has the cursor just below the top edges it passes. |
+| On an empty workspace | Onto all of it. |
+
+In every layout:
+
+- Over a stack's tab bar, any dragged window joins the stack, which the
+  highlight covers. A floating one can only be dropped into the layout
+  this way.
+- Dropped within 40px (more on scaled monitors) of where it was, a window
+  goes back to its place, with every size as it was, and so it does on
+  `escape`.

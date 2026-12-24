@@ -3,12 +3,14 @@
 
 use anyhow::Context;
 use wm_common::ActiveDragOperation;
-use wm_platform::{NativeDropIndicator, Rect};
+use wm_platform::{NativeDropIndicator, Point, Rect};
 
 use crate::{
   commands::general::corner_scale,
-  layout::window_drop::{tab_bar_at, window_drop},
-  models::WindowContainer,
+  layout::window_drop::{
+    dragged_tile, stack_drop, stack_rect_after, window_drop,
+  },
+  models::{WindowContainer, Workspace},
   traits::{CommonGetters, PositionGetters, WindowGetters},
   user_config::UserConfig,
   wm_state::WmState,
@@ -90,6 +92,25 @@ fn drop_preview(
     return Ok(None);
   }
 
+  let cursor = state.dispatcher.cursor_position()?;
+  let Some((rect, workspace)) = landing_rect(window, &cursor, state)?
+  else {
+    return Ok(None);
+  };
+
+  let viewport = workspace.monitor().context("No monitor.")?.to_rect()?;
+  Ok(rect.intersection(&viewport).map(|rect| (rect, viewport)))
+}
+
+/// Rect that `window`, being dragged, gets if dropped with the mouse at
+/// `cursor`, or that of the stack it joins, and the workspace it is on.
+///
+/// Returns `None` if it doesn't go into the tiling layout there.
+pub fn landing_rect(
+  window: &WindowContainer,
+  cursor: &Point,
+  state: &WmState,
+) -> anyhow::Result<Option<(Rect, Workspace)>> {
   let WindowContainer::NonTilingWindow(window) = window else {
     return Ok(None);
   };
@@ -102,30 +123,19 @@ fn drop_preview(
     return Ok(None);
   }
 
-  let cursor = state.dispatcher.cursor_position()?;
-  let own_stack = window
-    .parent()
-    .and_then(|parent| parent.as_stack().cloned());
-
   // In the drop's own order: a tab bar takes any dragged window, and only
   // a window floated for the drag goes back into tiling.
-  let (rect, monitor) =
-    if let Some(stack) = tab_bar_at(&cursor, own_stack.as_ref(), state) {
-      (stack.to_rect()?, stack.monitor())
-    } else if drag.is_from_floating {
-      return Ok(None);
-    } else {
-      let Some(drop) = window_drop(window, &cursor, state)? else {
-        return Ok(None);
-      };
+  let tile = dragged_tile(window);
+  if let Some(stack) = stack_drop(window, cursor, state) {
+    let workspace = stack.workspace().context("No workspace.")?;
+    return Ok(Some((stack_rect_after(&stack, &tile)?, workspace)));
+  }
 
-      (
-        drop.indicator_rect()?,
-        drop.workspace().and_then(|workspace| workspace.monitor()),
-      )
-    };
+  if drag.is_from_floating {
+    return Ok(None);
+  }
 
-  let viewport = monitor.context("No monitor.")?.to_rect()?;
-
-  Ok(rect.intersection(&viewport).map(|rect| (rect, viewport)))
+  window_drop(window, cursor, state)?
+    .map(|drop| Ok((drop.landing_rect(&tile)?, drop.workspace)))
+    .transpose()
 }

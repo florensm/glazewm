@@ -9,11 +9,11 @@ use windows::{
     Foundation::{E_ACCESSDENIED, HWND},
     UI::WindowsAndMessaging::{
       DestroyWindow, GetClassNameW, GetWindow, SetLayeredWindowAttributes,
-      SetWindowPos, ShowWindow, GW_HWNDPREV, HWND_BOTTOM, LWA_ALPHA,
-      SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSENDCHANGING,
-      SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, WS_EX_LAYERED,
-      WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
-      WS_EX_TRANSPARENT,
+      SetWindowPos, ShowWindow, GW_HWNDPREV, HWND_BOTTOM, HWND_TOPMOST,
+      LWA_ALPHA, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE,
+      SWP_NOSENDCHANGING, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
+      SW_HIDE, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
+      WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
     },
   },
 };
@@ -45,8 +45,8 @@ impl OverlayKind {
 
   /// Whether `hwnd` is a backdrop or border overlay window.
   ///
-  /// Leaves out the drop indicator, which isn't kept behind a window of
-  /// its own, so that a window's overlays settle above it.
+  /// Leaves out the drop indicator, which is in front of every window
+  /// rather than behind one of its own.
   pub(crate) fn is_overlay(hwnd: HWND) -> bool {
     let mut buf = [0u16; 32];
     // SAFETY: `buf` outlives the call; a stale `hwnd` just returns 0.
@@ -60,11 +60,16 @@ impl OverlayKind {
     })
   }
 
-  /// Whether its window is layered, so it can be hidden by its alpha
-  /// while thumbnails of it still draw it (see
-  /// [`OverlayWindow::set_alpha`]).
+  /// Whether its window is layered. That lets a border or backdrop source
+  /// be hidden by its alpha while thumbnails of it still draw it (see
+  /// [`OverlayWindow::set_alpha`]), and keeps the drop indicator, which
+  /// covers a whole monitor in front of everything, out of
+  /// `WindowFromPoint`.
   fn is_layered(self) -> bool {
-    matches!(self, Self::Border | Self::BackdropSource)
+    matches!(
+      self,
+      Self::Border | Self::BackdropSource | Self::DropIndicator
+    )
   }
 
   fn registered(self) -> &'static OnceLock<()> {
@@ -94,7 +99,8 @@ impl OverlayKind {
 
 /// The Win32 window behind an overlay (backdrop, border or drop
 /// indicator): a click-through popup, rendered entirely by a composition
-/// visual tree, kept directly behind an anchor window in z-order.
+/// visual tree, kept directly behind an anchor window in z-order, or in
+/// front of every window.
 ///
 /// Destroys the window on drop. An overlay must drop its visual tree
 /// first, since that is rooted to this `HWND`.
@@ -104,8 +110,9 @@ pub(crate) struct OverlayWindow {
 
   kind: OverlayKind,
 
-  /// Window this overlay was last placed behind. Tracked so callers can
-  /// skip a `SetWindowPos` when neither it nor the rect changed.
+  /// What this overlay was last placed behind: a window, or one of the
+  /// `HWND_*` places in the z-order. Tracked so callers can skip a
+  /// `SetWindowPos` when neither it nor the rect changed.
   anchor: isize,
 
   /// Whether the window is shown. Tracked rather than inferred from a
@@ -235,11 +242,28 @@ impl OverlayWindow {
     &mut self,
     rect: &Rect,
   ) -> crate::Result<()> {
+    self.place_at(rect, HWND_BOTTOM)
+  }
+
+  /// Shows the window at `rect` in front of every other window, the
+  /// always-on-top ones included.
+  ///
+  /// Those raised later still go in front of it.
+  pub(crate) fn place_on_top(&mut self, rect: &Rect) -> crate::Result<()> {
+    self.place_at(rect, HWND_TOPMOST)
+  }
+
+  /// Shows the window at `rect`, at `insert_after` in the z-order.
+  fn place_at(
+    &mut self,
+    rect: &Rect,
+    insert_after: HWND,
+  ) -> crate::Result<()> {
     // SAFETY: `self.hwnd()` is valid for the lifetime of `self`.
     unsafe {
       SetWindowPos(
         self.hwnd(),
-        HWND_BOTTOM,
+        insert_after,
         rect.x(),
         rect.y(),
         rect.width(),
@@ -254,7 +278,7 @@ impl OverlayWindow {
       ))
     })?;
 
-    self.anchor = HWND_BOTTOM.0;
+    self.anchor = insert_after.0;
     self.is_visible = true;
     Ok(())
   }

@@ -4,7 +4,6 @@
 //! `Layout` decides where new windows join it and how rects are computed
 //! from it.
 
-pub mod column_drop;
 mod dwindle;
 pub mod edge_resize;
 mod geometry;

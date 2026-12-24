@@ -3,9 +3,12 @@ use wm_common::TilingDirection;
 use wm_platform::Rect;
 
 use super::scrolling;
-use crate::traits::{
-  CommonGetters, PositionGetters, TilingDirectionGetters,
-  TilingSizeGetters,
+use crate::{
+  models::Container,
+  traits::{
+    CommonGetters, PositionGetters, TilingDirectionGetters,
+    TilingSizeGetters,
+  },
 };
 
 /// Rect of the slot at `index` of `area`, which containers of the tiling
@@ -60,6 +63,37 @@ where
     return scrolling::column_rect(container, &workspace);
   }
 
+  let parent = container.parent().context("No parent.")?;
+  rect_in_parent(container, &parent.to_rect()?)
+}
+
+/// Rect of a container once `ancestor`, which it is in or is, has `rect`.
+pub(super) fn rect_within(
+  container: &Container,
+  ancestor: &Container,
+  rect: &Rect,
+) -> anyhow::Result<Rect> {
+  if container == ancestor {
+    return Ok(rect.clone());
+  }
+
+  let parent = container
+    .parent()
+    .context("Container is not in its ancestor.")?;
+  let parent_rect = rect_within(&parent, ancestor, rect)?;
+
+  rect_in_parent(&container.as_tiling_container()?, &parent_rect)
+}
+
+/// Rect of a tiling container, other than a column, whose parent has
+/// `parent_rect`.
+fn rect_in_parent<T>(
+  container: &T,
+  parent_rect: &Rect,
+) -> anyhow::Result<Rect>
+where
+  T: TilingSizeGetters,
+{
   let parent = container
     .parent()
     .and_then(|parent| parent.as_direction_container().ok())
@@ -82,13 +116,7 @@ where
     .map(TilingSizeGetters::tiling_size)
     .collect::<Vec<_>>();
 
-  Ok(slot_rect(
-    &parent.to_rect()?,
-    &direction,
-    inner_gap,
-    &sizes,
-    index,
-  ))
+  Ok(slot_rect(parent_rect, &direction, inner_gap, &sizes, index))
 }
 
 #[cfg(test)]

@@ -7,10 +7,31 @@ use wm_common::{GapsConfig, TilingDirection};
 use super::{CommonGetters, TilingDirectionGetters};
 use crate::{
   layout::scrolling::column_workspace,
-  models::{Container, DirectionContainer, TilingContainer},
+  models::{Container, DirectionContainer, Monitor, TilingContainer},
 };
 
 pub const MIN_TILING_SIZE: f32 = 0.01;
+
+/// The horizontal and vertical gaps `gaps_config` puts between the windows
+/// on `monitor`, in pixels.
+pub fn inner_gaps_px(
+  gaps_config: &GapsConfig,
+  monitor: &Monitor,
+) -> (i32, i32) {
+  let properties = monitor.native_properties();
+  let scale_factor = if gaps_config.scale_with_dpi {
+    properties.scale_factor
+  } else {
+    1.
+  };
+
+  let to_px =
+    |length| gaps_config.inner_gap.to_px(length, Some(scale_factor));
+  (
+    to_px(properties.bounds.height()),
+    to_px(properties.bounds.width()),
+  )
+}
 
 #[delegatable_trait]
 pub trait TilingSizeGetters: CommonGetters {
@@ -25,23 +46,7 @@ pub trait TilingSizeGetters: CommonGetters {
   /// Gets the horizontal and vertical gaps between windows in pixels.
   fn inner_gaps(&self) -> anyhow::Result<(i32, i32)> {
     let monitor = self.monitor().context("No monitor.")?;
-    let monitor_rect = monitor.native_properties().bounds;
-    let gaps_config = self.gaps_config();
-
-    let scale_factor = if gaps_config.scale_with_dpi {
-      monitor.native_properties().scale_factor
-    } else {
-      1.
-    };
-
-    Ok((
-      gaps_config
-        .inner_gap
-        .to_px(monitor_rect.height(), Some(scale_factor)),
-      gaps_config
-        .inner_gap
-        .to_px(monitor_rect.width(), Some(scale_factor)),
-    ))
+    Ok(inner_gaps_px(&self.gaps_config(), &monitor))
   }
 
   /// Gets the container to resize when resizing a tiling window.

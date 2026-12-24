@@ -733,23 +733,6 @@ impl WmState {
       .or(Some(workspace.into()))
   }
 
-  /// Returns all containers that contain the given point.
-  #[allow(clippy::unused_self)]
-  pub fn containers_at_point(
-    &self,
-    origin_container: &Container,
-    point: &Point,
-  ) -> Vec<Container> {
-    origin_container
-      .descendants()
-      .filter(|descendant| {
-        descendant
-          .to_rect()
-          .is_ok_and(|rect| rect.contains_point(point))
-      })
-      .collect()
-  }
-
   /// Returns the monitor that contains the given point.
   pub fn monitor_at_point(&self, point: &Point) -> Option<Monitor> {
     self

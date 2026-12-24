@@ -38,9 +38,10 @@ window's size.
 A move is a title-bar drag in all but how it starts: the window follows
 the cursor, a tiling window floats once it has moved 10px, the drop
 indicator shows where it lands, and dropping it tiles it there, onto a
-stack's tab bar, or onto another monitor. A stacked window takes its
-stack and tab bar along. A floating window just moves. Across monitors of
-different DPI, the app rescales as it crosses, as in a title-bar drag.
+stack's tab bar, or onto another monitor (see
+[dragging windows](layouts.md#dragging-windows)). A stacked window takes
+its stack and tab bar along. A floating window just moves. Across monitors
+of different DPI, the app rescales as it crosses, as in a title-bar drag.
 
 ## Resizing
 

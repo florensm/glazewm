@@ -14,6 +14,7 @@
 
 use std::ops::RangeInclusive;
 
+use anyhow::Context;
 use uuid::Uuid;
 use wm_common::{
   CenterFocusedColumn, ColumnWidth, Layout, ScrollingLayoutConfig,
@@ -64,7 +65,14 @@ pub fn column_of(
 /// its struts. Columns still show past it, so a column scrolled to its
 /// edge leaves the one beside it peeking out over the strut.
 pub fn view_rect(workspace: &Workspace) -> anyhow::Result<Rect> {
-  let rect = workspace.to_rect()?;
+  view_rect_within(workspace, &workspace.to_rect()?)
+}
+
+/// `view_rect` of `workspace` while it has `rect`.
+fn view_rect_within(
+  workspace: &Workspace,
+  rect: &Rect,
+) -> anyhow::Result<Rect> {
   let struts = workspace.scrolling_struts();
   let scale_factor = workspace.gaps_scale_factor()?;
   let strut =
@@ -207,36 +215,51 @@ where
   }
 
   let (gap, _) = column.inner_gaps()?;
-  let total = view_rect(workspace)?.width() + gap;
-
-  #[allow(clippy::cast_precision_loss)]
-  Ok((width.amount + gap as f32) / total as f32)
+  size_of_width(width.amount, workspace, gap)
 }
 
-/// Size of `column` as it joins `workspace`'s strip:
+/// Size giving a column of `workspace` `gap` apart from its neighbours a
+/// width of `width` pixels.
+#[allow(clippy::cast_precision_loss)]
+fn size_of_width(
+  width: f32,
+  workspace: &Workspace,
+  gap: i32,
+) -> anyhow::Result<f32> {
+  let total = view_rect(workspace)?.width() + gap;
+  Ok((width + gap as f32) / total as f32)
+}
+
+/// Size of `tile` as it joins `workspace`'s strip as a column:
 /// `default_column_width`, or with `"window"` the width its windows have
 /// now (for a just-opened window, the size its app gave it).
 pub fn default_column_size(
-  column: &TilingContainer,
+  tile: &impl CommonGetters,
   workspace: &Workspace,
 ) -> f32 {
   let width = match workspace.scrolling_config().default_column_width {
     ColumnWidth::Length(width) => width,
-    ColumnWidth::Window => match windows_width(column) {
+    ColumnWidth::Window => match windows_width(tile) {
       Some(width) => LengthValue::from_px(width),
       // Only an empty column has no windows, and it isn't kept.
       None => return 0.5,
     },
   };
 
+  let size = match width.unit {
+    LengthUnit::Percentage => Ok(width.amount),
+    LengthUnit::Pixel => workspace
+      .inner_gaps()
+      .and_then(|(gap, _)| size_of_width(width.amount, workspace, gap)),
+  };
+
   // A detached workspace has no width to measure pixels against.
-  column_size(column, workspace, &width)
-    .map_or(1., |size| size.clamp(MIN_COLUMN_SIZE, 1.))
+  size.map_or(1., |size| size.clamp(MIN_COLUMN_SIZE, 1.))
 }
 
-/// Width of the screen area `column`'s windows cover now.
-fn windows_width(column: &TilingContainer) -> Option<i32> {
-  column
+/// Width of the screen area `tile`'s windows cover now.
+fn windows_width(tile: &impl CommonGetters) -> Option<i32> {
+  tile
     .self_and_descendants()
     .filter_map(|container| container.as_window_container().ok())
     .map(|window| window.native_properties().frame)
@@ -296,12 +319,7 @@ pub struct Strip {
 impl Strip {
   pub fn new(workspace: &Workspace) -> anyhow::Result<Self> {
     let view_width = view_rect(workspace)?.width();
-    let mut strip = Self {
-      ids: Vec::new(),
-      starts: vec![0],
-      widths: Vec::new(),
-      view_width,
-    };
+    let mut strip = Self::empty(view_width);
 
     for column in workspace.tiling_children() {
       let (gap, _) = column.inner_gaps()?;
@@ -311,6 +329,15 @@ impl Strip {
     }
 
     Ok(strip)
+  }
+
+  fn empty(view_width: i32) -> Self {
+    Self {
+      ids: Vec::new(),
+      starts: vec![0],
+      widths: Vec::new(),
+      view_width,
+    }
   }
 
   /// Adds a column of `width` at the end, `gap` from the next one.
@@ -500,6 +527,10 @@ pub enum ViewRequest {
   /// Show the active column with its left edge `x` from the view's left
   /// edge exactly, even partly hidden (see `ColumnHold`).
   HoldActive { x: i32 },
+
+  /// Scroll back to `offset`, or as close to that as shows the active
+  /// column whole.
+  ScrollTo { offset: i32 },
 }
 
 impl StripView {
@@ -638,6 +669,9 @@ impl StripView {
         strip.fit(active, strip.start(active) - x)
       }
       (Some(ViewRequest::HoldActive { x }), _) => strip.start(active) - x,
+      (Some(ViewRequest::ScrollTo { offset }), _) => {
+        strip.fit(active, offset)
+      }
       (Some(ViewRequest::KeepCamera { from }), _) => {
         strip.offset_for(active, base, Some(from), config)
       }
@@ -746,6 +780,85 @@ fn focused_index(workspace: &Workspace, strip: &Strip) -> Option<usize> {
     .next()
     .and_then(|child| child.as_tiling_container().ok())
     .and_then(|column| strip.index_of(column.id()))
+}
+
+/// Where a tile dropped on a scrolling workspace goes on its strip.
+#[derive(Clone, Debug)]
+pub(super) enum StripSlot {
+  /// A column of its own at `index`, of `size`.
+  New { index: usize, size: f32 },
+
+  /// This column, as a row of it.
+  In(TilingContainer),
+}
+
+/// Rect that the column holding `tile` gets once it is dropped on
+/// `slot` of `workspace`, which has `rect` by then, and the next sync has
+/// moved the view for it, as `request` asks or else as ever.
+pub(super) fn column_rect_after_drop(
+  tile: &Container,
+  slot: &StripSlot,
+  workspace: &Workspace,
+  rect: &Rect,
+  request: Option<ViewRequest>,
+) -> anyhow::Result<Rect> {
+  let view_rect = view_rect_within(workspace, rect)?;
+  let view_width = view_rect.width();
+  let (gap, _) = workspace.inner_gaps()?;
+
+  let mut columns = workspace
+    .tiling_children()
+    .map(|column| {
+      let size = column.tiling_size();
+      Ok((column.id(), width_on_strip(&column, size, view_width)?))
+    })
+    .collect::<anyhow::Result<Vec<_>>>()?;
+
+  let min_width = min_width(tile, view_width);
+  let index = match slot {
+    StripSlot::New { index, size } => {
+      let size = size.clamp(MIN_COLUMN_SIZE, 1.);
+      let width = width_for_size(size, view_width, gap).max(min_width);
+      let index = (*index).min(columns.len());
+      columns.insert(index, (tile.id(), width));
+      index
+    }
+    StripSlot::In(column) => {
+      let index = columns
+        .iter()
+        .position(|(id, _)| *id == column.id())
+        .context("Column is not on the strip.")?;
+      columns[index].1 = columns[index].1.max(min_width);
+      index
+    }
+  };
+
+  let mut strip = Strip::empty(view_width);
+  for (id, width) in columns {
+    strip.push(id, width, gap);
+  }
+
+  // It is as recently focused where it is dropped as where it was.
+  let own_workspace =
+    tile.workspace().filter(|own| own.id() == workspace.id());
+  let focused = if tile.has_focus(own_workspace.map(Into::into)) {
+    Some(index)
+  } else {
+    focused_index(workspace, &strip)
+  };
+
+  let mut view = workspace.strip_view();
+  if let Some(request) = request {
+    view.request(request);
+  }
+  view.update(&strip, focused, &workspace.scrolling_config());
+
+  Ok(Rect::from_xy(
+    view_rect.x() - view.offset + strip.start(index),
+    view_rect.y(),
+    strip.widths[index],
+    view_rect.height(),
+  ))
 }
 
 /// Moves `workspace`'s view for what changed since the last sync (see

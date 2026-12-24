@@ -202,8 +202,9 @@ window_behavior:
 
 ### Drop indicator
 
-Highlight where a dragged window will land: the half of a window it goes beside, a stack it
-joins, or an empty workspace.
+Highlight where a dragged window will land, in front of every window: the exact place and size it
+gets when dropped there, or the stack it joins. See
+[dragging windows](../layouts.md#dragging-windows).
 
 - `enabled`: default `true`.
 - `color`: a [color](Colors.md). Default: the focused window's border color.

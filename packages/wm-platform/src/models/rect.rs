@@ -267,18 +267,15 @@ impl Rect {
     )
   }
 
+  /// Distance from `point` to the closest point of the rect, which is 0
+  /// within it.
   #[must_use]
   pub fn distance_to_point(&self, point: &Point) -> f32 {
-    let dx = (self.x() - point.x)
-      .abs()
-      .max((self.x() + self.width() - point.x).abs());
-
-    let dy = (self.y() - point.y)
-      .abs()
-      .max((self.y() + self.height() - point.y).abs());
+    let dx = (self.left - point.x).max(point.x - self.right).max(0);
+    let dy = (self.top - point.y).max(point.y - self.bottom).max(0);
 
     #[allow(clippy::cast_precision_loss)]
-    ((dx * dx + dy * dy) as f32).sqrt()
+    (dx as f32).hypot(dy as f32)
   }
 
   /// Returns the union of this rect and another rect.
@@ -343,6 +340,16 @@ mod tests {
       rect.intersection(&Rect::from_ltrb(100, 0, 200, 100)),
       None
     );
+  }
+
+  #[test]
+  fn distance_to_point_is_from_the_closest_edge() {
+    let rect = Rect::from_ltrb(100, 100, 300, 200);
+    let distance = |x, y| rect.distance_to_point(&Point { x, y });
+
+    assert!(distance(110, 190) < f32::EPSILON);
+    assert!((distance(90, 150) - 10.).abs() < f32::EPSILON);
+    assert!((distance(303, 204) - 5.).abs() < f32::EPSILON);
   }
 
   #[test]

@@ -20,7 +20,8 @@ general:
 ## Moving
 
 A tiling window floats once it moves, a highlight shows where it lands, and dropping it tiles it
-there. Drop it on a tab bar to join that stack, or on another monitor. A stacked window takes its
+there ([where exactly](layouts.md#dragging-windows)). Drop it on a tab bar to join that stack, or on
+another monitor. Dropped close to where it was, it goes back as it was. A stacked window takes its
 stack along.
 
 ## Resizing

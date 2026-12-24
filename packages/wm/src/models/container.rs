@@ -192,14 +192,6 @@ impl PartialEq for TilingContainer {
 
 impl Eq for TilingContainer {}
 
-impl TilingContainer {
-  /// Returns `true` if this is a `TilingContainer::TilingWindow`.
-  #[must_use]
-  pub fn is_tiling_window(&self) -> bool {
-    matches!(self, Self::TilingWindow(_))
-  }
-}
-
 impl PartialEq for WindowContainer {
   fn eq(&self, other: &Self) -> bool {
     self.id() == other.id()
