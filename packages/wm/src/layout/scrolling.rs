@@ -244,6 +244,18 @@ fn windows_width(column: &TilingContainer) -> Option<i32> {
     .map(|covered| covered.width())
 }
 
+/// Has the view treat `replacement` as the same column as `column`, if
+/// that is one, whose place on the strip it is about to take: the split
+/// or stack that a window is wrapped in for others to join it, or the last
+/// window left in one.
+pub fn hand_over_column(column: &impl CommonGetters, replacement: Uuid) {
+  if let Some(workspace) = column_workspace(column) {
+    workspace.update_strip_view(|view| {
+      view.replace_column(column.id(), replacement);
+    });
+  }
+}
+
 /// A new tiling window becomes a column right of the focused one.
 pub(super) fn insertion_target(workspace: &Workspace) -> Insertion {
   let index = active_column(workspace)
@@ -499,6 +511,19 @@ impl StripView {
 
   pub fn request(&mut self, request: ViewRequest) {
     self.request = Some(request);
+  }
+
+  /// See [`hand_over_column`].
+  fn replace_column(&mut self, column: Uuid, replacement: Uuid) {
+    let ids = (self.known.iter_mut())
+      .chain(self.anchor.iter_mut().map(|anchor| &mut anchor.column))
+      .chain(self.return_to.iter_mut().map(|placed| &mut placed.column))
+      .chain(self.preset_widths.iter_mut().map(|p| &mut p.container))
+      .chain(self.maximized.iter_mut().map(|(id, _)| id));
+
+    for id in ids.filter(|id| **id == column) {
+      *id = replacement;
+    }
   }
 
   /// Which of `count` preset widths `column` was last set to, if it
@@ -1098,7 +1123,8 @@ mod tests {
   use crate::{
     commands::container::{
       attach_container, detach_container, flatten_child_split_containers,
-      resize_tiling_container, set_focused_descendant,
+      flatten_split_container, resize_tiling_container,
+      set_focused_descendant, wrap_in_container,
     },
     layout::{attach, insertion_target},
     models::{
@@ -1967,5 +1993,36 @@ mod tests {
 
     view.update(&self::strip(&[]), None, &fit());
     assert_eq!(view, StripView::default());
+  }
+
+  #[test]
+  fn the_view_follows_a_column_as_windows_join_and_leave_it() {
+    let (_state, workspace, [first, ..]) = setup();
+    let followed =
+      || workspace.strip_view().anchor.map(|anchor| anchor.column);
+    workspace.update_strip_view(|view| {
+      view.set_size_before_maximize(first.id(), 0.4);
+    });
+    assert_eq!(followed(), Some(first.id()));
+
+    let column = SplitContainer::mock()
+      .tiling_direction(TilingDirection::Vertical)
+      .call();
+    wrap_in_container(
+      &column,
+      &workspace.clone().into(),
+      &[first.clone().into()],
+    )
+    .unwrap();
+    assert_eq!(followed(), Some(column.id()));
+
+    flatten_split_container(column).unwrap();
+    assert_eq!(followed(), Some(first.id()));
+    assert_eq!(
+      workspace.update_strip_view(|view| {
+        view.take_size_before_maximize(first.id())
+      }),
+      Some(0.4)
+    );
   }
 }

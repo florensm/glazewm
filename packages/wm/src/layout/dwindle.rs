@@ -11,7 +11,9 @@ use wm_platform::{Point, Rect};
 
 use super::Insertion;
 use crate::{
-  commands::container::{attach_container, wrap_in_container},
+  commands::container::{
+    attach_container, flatten_splits_of_only_child, wrap_in_container,
+  },
   models::{Container, SplitContainer, TilingContainer, Workspace},
   traits::{
     CommonGetters, PositionGetters, TilingDirectionGetters,
@@ -109,6 +111,9 @@ pub(super) fn attach_split(
   is_before: bool,
   config: &UserConfig,
 ) -> anyhow::Result<()> {
+  // Such a split could otherwise be turned the way its parent runs.
+  flatten_splits_of_only_child(&target.clone().into())?;
+
   let parent = target
     .parent()
     .and_then(|parent| parent.as_direction_container().ok())
@@ -138,7 +143,7 @@ pub(super) fn attach_split(
     return Ok(());
   }
 
-  // An only child turns its parent instead of nesting a split in it.
+  // An only child turns its workspace instead of nesting a split in it.
   if target.tiling_siblings().count() == 0 {
     parent.set_tiling_direction(direction.clone());
     return attach_container(child, &parent.into(), Some(index));
@@ -163,7 +168,7 @@ mod tests {
     models::{
       Container, Monitor, SplitContainer, TilingWindow, Workspace,
     },
-    test_utils::mock_config as config,
+    test_utils::{child_ids, mock_config as config, mock_state},
     traits::{
       CommonGetters, PositionGetters, TilingDirectionGetters,
       TilingSizeGetters,
@@ -300,5 +305,32 @@ mod tests {
     assert!((first.tiling_size() - 0.35).abs() < 1e-4);
     assert!((third.tiling_size() - 0.35).abs() < 1e-4);
     assert!((second.tiling_size() - 0.3).abs() < 1e-4);
+  }
+
+  #[test]
+  fn a_window_alone_in_a_split_is_halved_in_its_parent() {
+    let (left, right) =
+      (TilingWindow::mock().call(), TilingWindow::mock().call());
+    let column = SplitContainer::mock()
+      .tiling_direction(TilingDirection::Vertical)
+      .tiling_containers(vec![right.clone().into()])
+      .call();
+    let workspace = Workspace::mock()
+      .layout(Layout::Dwindle)
+      .tiling_containers(vec![left.clone().into(), column.clone().into()])
+      .call();
+    let state = mock_state(vec![workspace.clone()]);
+    left.set_tiling_size(0.2);
+    column.set_tiling_size(0.8);
+    set_focused_descendant(&right.clone().into(), None);
+
+    let opened = open(&state, &workspace, None);
+
+    assert_eq!(
+      child_ids(&workspace),
+      vec![left.id(), right.id(), opened.id()]
+    );
+    assert!((right.tiling_size() - 0.4).abs() < 1e-4);
+    assert!((opened.tiling_size() - 0.4).abs() < 1e-4);
   }
 }

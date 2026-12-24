@@ -3,8 +3,7 @@ use wm_common::{WindowState, WmEvent};
 
 use crate::{
   commands::container::{
-    detach_container, flatten_child_split_containers,
-    set_focused_descendant,
+    detach_container, flatten_redundant_splits, set_focused_descendant,
   },
   models::{other_stack_tabs, WindowContainer},
   traits::{CommonGetters, WindowGetters},
@@ -75,8 +74,7 @@ fn detach_window(
   window: &WindowContainer,
   state: &mut WmState,
 ) -> anyhow::Result<()> {
-  // Create iterator of parent, grandparent, and great-grandparent.
-  let ancestors = window.ancestors().take(3).collect::<Vec<_>>();
+  let ancestors = window.ancestors().collect::<Vec<_>>();
 
   // Get container to switch focus to after the window has been removed.
   let focus_target = state.focus_target_after_removal(window);
@@ -95,9 +93,7 @@ fn detach_window(
   // After detaching the container, flatten any redundant split containers.
   // For example, in the layout V[1 H[2]] where container 1 is detached to
   // become V[H[2]], this will then need to be flattened to V[2].
-  for ancestor in ancestors.iter().rev() {
-    flatten_child_split_containers(ancestor)?;
-  }
+  flatten_redundant_splits(&ancestors)?;
 
   state.emit_event(WmEvent::WindowUnmanaged {
     unmanaged_id: window.id(),
@@ -161,13 +157,20 @@ pub fn unmanage_if_embedded(
 
 #[cfg(test)]
 mod tests {
+  use wm_platform::Rect;
+
   use super::unmanage_window;
   use crate::{
     commands::container::{attach_container, set_focused_descendant},
     models::{
-      Monitor, NonTilingWindow, StackContainer, TilingWindow, Workspace,
+      Monitor, NonTilingWindow, SplitContainer, StackContainer,
+      TilingWindow, Workspace,
     },
-    traits::CommonGetters,
+    test_utils::{
+      is_near, mock_gapped_column, mock_gapped_window, mock_inner_gaps,
+      mock_state,
+    },
+    traits::{CommonGetters, PositionGetters},
     wm_state::WmState,
   };
 
@@ -196,5 +199,32 @@ mod tests {
 
     assert!(stack.is_detached());
     assert!(state.pending_sync.needs_tab_bar_update());
+  }
+
+  #[test]
+  fn closing_a_window_only_moves_those_taking_its_place() {
+    let [left, top, third, fourth] =
+      std::array::from_fn(|_| mock_gapped_window());
+    let row = SplitContainer::mock()
+      .gaps_config(mock_inner_gaps())
+      .tiling_containers(vec![third.clone().into(), fourth.into()])
+      .call();
+    let column = mock_gapped_column(vec![top.clone().into(), row.into()]);
+    let workspace = Workspace::mock()
+      .gaps_config(mock_inner_gaps())
+      .tiling_containers(vec![left.clone().into(), column.into()])
+      .call();
+    let mut state = mock_state(vec![workspace.clone()]);
+    let (left_rect, third_rect) =
+      (left.to_rect().unwrap(), third.to_rect().unwrap());
+
+    unmanage_window(top.into(), &mut state).unwrap();
+
+    // The row is no longer below anything, and part of the workspace's.
+    assert_eq!(workspace.tiling_children().count(), 3);
+    assert!(is_near(&left.to_rect().unwrap(), &left_rect));
+    let grown =
+      Rect::from_ltrb(third_rect.left, 0, third_rect.right, 1000);
+    assert!(is_near(&third.to_rect().unwrap(), &grown));
   }
 }

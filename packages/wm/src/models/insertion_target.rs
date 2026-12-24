@@ -1,9 +1,11 @@
 use crate::{
   layout::scrolling::column_workspace,
   models::{Container, TilingContainer},
-  traits::CommonGetters,
+  traits::{CommonGetters, TilingSizeGetters},
 };
 
+/// Where a tile goes in the tiling layout, e.g. where it was before it
+/// left it.
 #[derive(Debug, Clone)]
 pub struct InsertionTarget {
   pub target_parent: Container,
@@ -13,6 +15,20 @@ pub struct InsertionTarget {
 }
 
 impl InsertionTarget {
+  /// The place of `tile` in the layout, to put it back there once it has
+  /// left.
+  pub fn of(tile: &TilingContainer) -> Option<Self> {
+    // The splits it is alone in are dropped as it leaves.
+    let slot = own_slot(tile);
+
+    Some(Self {
+      target_parent: slot.parent()?,
+      target_index: slot.index(),
+      prev_tiling_size: slot.tiling_size(),
+      prev_sibling_count: slot.tiling_siblings().count(),
+    })
+  }
+
   /// Tiling size for `container`, put back into the tree, to take up the
   /// same share of its parent as before.
   ///
@@ -30,4 +46,20 @@ impl InsertionTarget {
 
     self.prev_tiling_size * size_scale
   }
+}
+
+/// `tile`, or the outermost of the splits that hold nothing else, which
+/// have the same rect.
+pub fn own_slot(tile: &TilingContainer) -> TilingContainer {
+  let mut slot = tile.clone();
+
+  while let Some(split) = slot
+    .parent()
+    .and_then(|parent| parent.as_split().cloned())
+    .filter(|split| split.child_count() == 1)
+  {
+    slot = split.into();
+  }
+
+  slot
 }

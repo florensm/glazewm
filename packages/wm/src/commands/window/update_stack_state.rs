@@ -4,16 +4,14 @@ use wm_common::WindowState;
 
 use crate::{
   commands::container::{
-    attach_container, detach_container, flatten_child_split_containers,
-    resize_tiling_container, set_focused_descendant,
+    attach_container, detach_container, resize_tiling_container,
+    set_focused_descendant,
   },
   models::{
     slot_beside, Container, InsertionTarget, StackContainer,
     WindowContainer, Workspace,
   },
-  traits::{
-    CommonGetters, PositionGetters, TilingSizeGetters, WindowGetters,
-  },
+  traits::{CommonGetters, PositionGetters, WindowGetters},
   user_config::UserConfig,
   wm_state::WmState,
 };
@@ -94,14 +92,7 @@ fn untile_stack(
   workspace: &Workspace,
   target_state: &WindowState,
 ) -> anyhow::Result<()> {
-  let parent = stack.parent().context("No parent.")?;
-
-  stack.set_insertion_target(Some(InsertionTarget {
-    target_parent: parent,
-    target_index: stack.index(),
-    prev_tiling_size: stack.tiling_size(),
-    prev_sibling_count: stack.tiling_siblings().count(),
-  }));
+  stack.set_insertion_target(InsertionTarget::of(&stack.clone().into()));
 
   // Floated windows keep the floating size of the active window, all in
   // one place.
@@ -110,13 +101,9 @@ fn untile_stack(
     .and_then(|child| child.as_window_container().ok())
     .map(|window| window.floating_placement());
 
-  let ancestors = stack.ancestors().take(3).collect::<Vec<_>>();
+  // A split left with a single child stays, for the stack to go back to,
+  // as for a window.
   detach_container(stack.clone().into())?;
-
-  // E.g. a split left with a single child.
-  for ancestor in ancestors.iter().rev() {
-    flatten_child_split_containers(ancestor)?;
-  }
 
   for window in stack.windows() {
     if let WindowContainer::TilingWindow(window) = &window {

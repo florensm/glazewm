@@ -162,25 +162,32 @@ impl Workspace {
     self.0.borrow_mut().border_inset = border_inset;
   }
 
+  /// Its tiles: tiling windows, and tiling stacks as one each.
+  pub fn tiles(&self) -> impl Iterator<Item = TilingContainer> {
+    self
+      .descendants()
+      .filter_map(|container| container.as_tiling_container().ok())
+      .filter(|container| match container {
+        TilingContainer::Split(_) => false,
+        TilingContainer::Stack(_) => true,
+        TilingContainer::TilingWindow(window) => window
+          .parent()
+          .is_none_or(|parent| parent.as_stack().is_none()),
+      })
+  }
+
   /// Effective outer gaps for this workspace.
   ///
-  /// Uses `single_window_outer_gap` when the workspace has a single tiling
-  /// window, otherwise falls back to `outer_gap`.
+  /// Uses `single_window_outer_gap` when the workspace has a single tile,
+  /// otherwise falls back to `outer_gap`.
   pub fn outer_gaps(&self) -> RectDelta {
-    let is_single_window = self.tiling_children().nth(1).is_none();
-
     let gaps_config = &self.0.borrow().gaps_config;
-    let gaps = if is_single_window {
-      gaps_config
-        .single_window_outer_gap
-        .as_ref()
-        .unwrap_or(&gaps_config.outer_gap)
-    } else {
-      &gaps_config.outer_gap
-    };
 
     // TODO: Should this be scaled by the monitor's DPI?
-    gaps.clone()
+    match &gaps_config.single_window_outer_gap {
+      Some(gap) if self.tiles().nth(1).is_none() => gap.clone(),
+      _ => gaps_config.outer_gap.clone(),
+    }
   }
 
   /// Factor pixel gaps are scaled by on the workspace's monitor: its DPI
@@ -303,5 +310,56 @@ impl std::fmt::Display for Workspace {
       self.tiling_direction(),
       self.layout(),
     )
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use wm_common::GapsConfig;
+  use wm_platform::{LengthValue, RectDelta};
+
+  use super::Workspace;
+  use crate::models::{
+    SplitContainer, StackContainer, TilingContainer, TilingWindow,
+  };
+
+  #[test]
+  fn the_single_window_gap_is_for_a_single_tile() {
+    let two_windows = || {
+      [(); 2]
+        .map(|()| TilingWindow::mock().call().into())
+        .to_vec()
+    };
+    let gap = |px: i32| {
+      let length = LengthValue::from_px(px);
+      RectDelta::new(
+        length.clone(),
+        length.clone(),
+        length.clone(),
+        length,
+      )
+    };
+    let top_gap = |tile: TilingContainer| {
+      Workspace::mock()
+        .gaps_config(GapsConfig {
+          outer_gap: gap(10),
+          single_window_outer_gap: Some(gap(5)),
+          ..GapsConfig::default()
+        })
+        .tiling_containers(vec![tile])
+        .call()
+        .outer_gaps()
+        .top
+    };
+
+    let stack = StackContainer::mock()
+      .tiling_containers(two_windows())
+      .call();
+    assert_eq!(top_gap(stack.into()), LengthValue::from_px(5));
+
+    let split = SplitContainer::mock()
+      .tiling_containers(two_windows())
+      .call();
+    assert_eq!(top_gap(split.into()), LengthValue::from_px(10));
   }
 }

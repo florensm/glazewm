@@ -5,8 +5,8 @@ use wm_common::WindowState;
 use crate::{
   commands::{
     container::{
-      move_container_within_tree, replace_container,
-      resize_tiling_container,
+      emit_focused_container_moved, move_container_within_tree,
+      relocate_container, replace_container, resize_tiling_container,
     },
     window::update_stack_state,
   },
@@ -14,7 +14,7 @@ use crate::{
     slot_beside, Container, InsertionTarget, StackContainer,
     WindowContainer,
   },
-  traits::{CommonGetters, TilingSizeGetters, WindowGetters},
+  traits::{CommonGetters, WindowGetters},
   user_config::UserConfig,
   wm_state::WmState,
 };
@@ -142,7 +142,7 @@ fn set_tiling(
       insertion_target
         .target_parent
         .workspace()
-        .is_some_and(|workspace| workspace.is_displayed())
+        .is_some_and(|target| target.id() == workspace.id())
         && insertion_target
           .target_parent
           .as_stack()
@@ -179,12 +179,10 @@ fn set_tiling(
     window.index(),
   )?;
 
-  move_container_within_tree(
-    &tiling_window.clone().into(),
-    &target_parent,
-    target_index,
-    state,
-  )?;
+  // No split is flattened, as its size goes by the siblings it has in
+  // `target_parent`.
+  let tiling_container: Container = tiling_window.clone().into();
+  relocate_container(&tiling_container, &target_parent, target_index)?;
 
   if let Some(insertion_target) = &insertion_target {
     let tiling_window = tiling_window.clone().into();
@@ -192,9 +190,13 @@ fn set_tiling(
     resize_tiling_container(&tiling_window, target_size);
   }
 
+  emit_focused_container_moved(&tiling_container, state)?;
+
+  // Not only `target_parent`'s children: the workspace's outer gaps go by
+  // how many tiles it has.
   state
     .pending_sync
-    .queue_containers_to_redraw(target_parent.tiling_children())
+    .queue_containers_to_redraw(workspace.tiling_children())
     .queue_workspace_to_reorder(workspace);
 
   Ok(tiling_window.into())
@@ -261,12 +263,7 @@ fn set_non_tiling(
 
       let non_tiling_window = window.to_non_tiling(
         target_state.clone(),
-        Some(InsertionTarget {
-          target_parent: parent.clone(),
-          target_index: window.index(),
-          prev_tiling_size: window.tiling_size(),
-          prev_sibling_count: window.tiling_siblings().count(),
-        }),
+        InsertionTarget::of(&window.clone().into()),
       );
 
       // Non-tiling windows should always be direct children of the
@@ -311,15 +308,21 @@ fn set_non_tiling(
 
 #[cfg(test)]
 mod tests {
-  use wm_common::WindowState;
+  use wm_common::{FloatingStateConfig, WindowState};
 
   use super::update_window_state;
   use crate::{
-    commands::container::set_focused_descendant,
-    models::{
-      Monitor, NonTilingWindow, StackContainer, TilingWindow, Workspace,
+    commands::container::{
+      resize_tiling_container, set_focused_descendant,
     },
-    test_utils::mock_config,
+    models::{
+      Monitor, NonTilingWindow, SplitContainer, StackContainer,
+      TilingWindow, WindowContainer, Workspace,
+    },
+    test_utils::{
+      assert_unmoved, mock_config, mock_gapped_column, mock_gapped_config,
+      mock_gapped_window, mock_inner_gaps, mock_state, window_rects,
+    },
     traits::CommonGetters,
     wm_state::WmState,
   };
@@ -358,5 +361,73 @@ mod tests {
 
     // Dropping it would restore its mock windows via Win32 calls.
     std::mem::forget(state);
+  }
+
+  /// Floats `window` and tiles it again, which has to put every window of
+  /// `workspace` back where it was.
+  fn assert_returns(window: &TilingWindow, workspace: &Workspace) {
+    let mut state = mock_state(vec![workspace.clone()]);
+    let config = mock_gapped_config();
+    set_focused_descendant(&window.clone().into(), None);
+    let before = window_rects(workspace);
+    let mut window: WindowContainer = window.clone().into();
+
+    for target in [
+      WindowState::Floating(FloatingStateConfig::default()),
+      WindowState::Tiling,
+    ] {
+      window =
+        update_window_state(window, target, &mut state, &config).unwrap();
+    }
+
+    assert_unmoved(workspace, &before);
+  }
+
+  #[test]
+  fn a_window_alone_in_a_split_goes_back_there() {
+    let [left, middle, right] =
+      std::array::from_fn(|_| mock_gapped_window());
+    let split = mock_gapped_column(vec![middle.clone().into()]);
+    let workspace = Workspace::mock()
+      .gaps_config(mock_inner_gaps())
+      .tiling_containers(vec![left.into(), split.into(), right.into()])
+      .call();
+
+    assert_returns(&middle, &workspace);
+  }
+
+  #[test]
+  fn a_window_goes_back_to_its_share_of_a_split() {
+    let [left, top, bottom] =
+      std::array::from_fn(|_| mock_gapped_window());
+    let column =
+      mock_gapped_column(vec![top.clone().into(), bottom.into()]);
+    resize_tiling_container(&top.clone().into(), 0.3);
+    let workspace = Workspace::mock()
+      .gaps_config(mock_inner_gaps())
+      .tiling_containers(vec![left.into(), column.into()])
+      .call();
+
+    assert_returns(&top, &workspace);
+  }
+
+  #[test]
+  fn a_stack_goes_back_above_windows_side_by_side() {
+    let [left, tab, third, fourth] =
+      std::array::from_fn(|_| mock_gapped_window());
+    let stack = StackContainer::mock()
+      .tiling_containers(vec![tab.clone().into()])
+      .call();
+    let row = SplitContainer::mock()
+      .gaps_config(mock_inner_gaps())
+      .tiling_containers(vec![third.into(), fourth.into()])
+      .call();
+    let column = mock_gapped_column(vec![stack.into(), row.into()]);
+    let workspace = Workspace::mock()
+      .gaps_config(mock_inner_gaps())
+      .tiling_containers(vec![left.into(), column.into()])
+      .call();
+
+    assert_returns(&tab, &workspace);
   }
 }

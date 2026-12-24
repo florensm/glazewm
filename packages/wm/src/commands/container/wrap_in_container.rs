@@ -3,6 +3,7 @@ use std::collections::VecDeque;
 use anyhow::Context;
 
 use crate::{
+  layout::scrolling::hand_over_column,
   models::{Container, TilingContainer},
   traits::{CommonGetters, TilingSizeGetters},
 };
@@ -14,6 +15,10 @@ pub fn wrap_in_container(
   target_parent: &Container,
   target_children: &[TilingContainer],
 ) -> anyhow::Result<()> {
+  if let [column] = target_children {
+    hand_over_column(column, container.id());
+  }
+
   let starting_index = target_children
     .iter()
     .map(CommonGetters::index)

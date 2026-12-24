@@ -108,9 +108,9 @@ pub trait CommonGetters {
   }
 
   fn self_and_descendants(&self) -> Descendants {
-    let mut stack = self.children();
-    stack.push_front(self.as_container());
-    Descendants { stack }
+    Descendants {
+      stack: VecDeque::from([self.as_container()]),
+    }
   }
 
   /// Children in order of last focus.
@@ -294,7 +294,8 @@ impl Iterator for Ancestors {
   }
 }
 
-/// An iterator over descendants of a given container.
+/// An iterator over descendants of a given container, in layout order:
+/// each is followed by its own, then by its next sibling.
 pub struct Descendants {
   stack: VecDeque<Container>,
 }
@@ -303,11 +304,13 @@ impl Iterator for Descendants {
   type Item = Container;
 
   fn next(&mut self) -> Option<Container> {
-    if let Some(container) = self.stack.pop_front() {
-      self.stack.extend(container.children());
-      return Some(container);
+    let container = self.stack.pop_front()?;
+
+    for child in container.children().into_iter().rev() {
+      self.stack.push_front(child);
     }
-    None
+
+    Some(container)
   }
 }
 
@@ -392,8 +395,35 @@ mod tests {
   use super::CommonGetters;
   use crate::{
     commands::container::set_focused_descendant,
-    models::{NonTilingWindow, TilingWindow, Workspace},
+    models::{NonTilingWindow, SplitContainer, TilingWindow, Workspace},
   };
+
+  #[test]
+  fn self_and_descendants_walks_every_container_once_in_order() {
+    let [left, middle, right] =
+      std::array::from_fn(|_| TilingWindow::mock().call());
+    let split = SplitContainer::mock()
+      .tiling_containers(vec![left.clone().into(), middle.clone().into()])
+      .call();
+    let workspace = Workspace::mock()
+      .tiling_containers(vec![split.clone().into(), right.clone().into()])
+      .call();
+
+    let ids = workspace
+      .self_and_descendants()
+      .map(|container| container.id())
+      .collect::<Vec<_>>();
+    assert_eq!(
+      ids,
+      vec![
+        workspace.id(),
+        split.id(),
+        left.id(),
+        middle.id(),
+        right.id()
+      ]
+    );
+  }
 
   #[test]
   fn child_focus_order_walks_every_child_once() {

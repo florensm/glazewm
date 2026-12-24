@@ -17,7 +17,7 @@ use super::scrolling::{
 };
 use crate::{
   models::{
-    Container, DirectionContainer, TilingContainer, TilingWindow,
+    tile_of, Container, DirectionContainer, TilingContainer, TilingWindow,
     Workspace,
   },
   traits::{
@@ -75,10 +75,7 @@ pub fn drag_tiling_edges(
   delta: (i32, i32),
 ) -> anyhow::Result<Vec<Container>> {
   // A stacked window's edges are its stack's.
-  let unit = match window.parent().and_then(|p| p.as_stack().cloned()) {
-    Some(stack) => TilingContainer::Stack(stack),
-    None => window.clone().into(),
-  };
+  let unit = tile_of(window);
 
   let axes = [
     (true, edges.left, edges.right, delta.0),

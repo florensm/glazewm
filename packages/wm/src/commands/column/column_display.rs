@@ -1,3 +1,4 @@
+use anyhow::Context;
 use wm_common::{ColumnDisplay, TilingDirection};
 
 use super::{unwrap_single_row, ColumnPlace};
@@ -9,7 +10,8 @@ use crate::{
     },
     window::{join_stack, new_stack},
   },
-  models::{Container, SplitContainer, TilingContainer},
+  layout::scrolling::column_of,
+  models::{tile_of, Container, SplitContainer, TilingContainer},
   traits::{CommonGetters, TilingDirectionGetters},
   user_config::UserConfig,
   wm_state::WmState,
@@ -27,6 +29,11 @@ pub fn set_column_display(
   state: &mut WmState,
   config: &UserConfig,
 ) -> anyhow::Result<()> {
+  // A column of a single row is shown as that row.
+  if let Some((column, _)) = column_of(container) {
+    unwrap_single_row(&column)?;
+  }
+
   let Some(place) = ColumnPlace::of(container) else {
     return Ok(());
   };
@@ -84,24 +91,23 @@ pub fn set_column_display(
         .filter_map(|descendant| descendant.as_tiling_window().cloned())
         .collect::<Vec<_>>();
 
-      let Some(first) = windows.first() else {
+      let Some(first) = windows.first().map(tile_of) else {
         return Ok(());
       };
 
-      let stack = new_stack(config);
-      let first_parent = first
-        .parent()
-        .ok_or_else(|| anyhow::anyhow!("Window has no parent."))?;
-      wrap_in_container(&stack, &first_parent, &[first.clone().into()])?;
+      // A row can be a stack already, which the others then join.
+      let stack = if let TilingContainer::Stack(stack) = first {
+        stack
+      } else {
+        let stack = new_stack(config);
+        let parent = first.parent().context("Row has no parent.")?;
+        wrap_in_container(&stack, &parent, &[first])?;
+        stack
+      };
 
-      for window in windows.iter().skip(1) {
-        join_stack(
-          window.clone().into(),
-          &stack,
-          stack.child_count(),
-          state,
-          config,
-        )?;
+      for window in windows {
+        let index = stack.child_count();
+        join_stack(window.into(), &stack, index, state, config)?;
       }
 
       // The stack, alone in the column's split now, is the column.
@@ -130,8 +136,10 @@ mod tests {
   use super::set_column_display;
   use crate::{
     commands::container::set_focused_descendant,
-    models::{Monitor, SplitContainer, TilingWindow, Workspace},
-    test_utils::{child_ids, mock_config},
+    models::{
+      Monitor, SplitContainer, StackContainer, TilingWindow, Workspace,
+    },
+    test_utils::{child_ids, mock_config, mock_state},
     traits::{CommonGetters, TilingDirectionGetters, TilingSizeGetters},
     wm_state::WmState,
   };
@@ -213,5 +221,34 @@ mod tests {
     )
     .unwrap();
     assert_eq!(child_ids(&workspace), vec![window.id()]);
+  }
+
+  #[test]
+  fn the_tabs_of_a_stacked_row_are_joined_by_the_other_rows() {
+    let windows =
+      std::array::from_fn::<_, 3, _>(|_| TilingWindow::mock().call());
+    let [tab, other_tab, bottom] = windows.clone();
+    let stack = StackContainer::mock()
+      .tiling_containers(vec![tab.clone().into(), other_tab.into()])
+      .call();
+    let column = SplitContainer::mock()
+      .tiling_direction(TilingDirection::Vertical)
+      .tiling_containers(vec![stack.clone().into(), bottom.into()])
+      .call();
+    let workspace = Workspace::mock()
+      .layout(Layout::Scrolling)
+      .tiling_containers(vec![column.into()])
+      .call();
+    let mut state = mock_state(vec![workspace.clone()]);
+    let config = mock_config();
+    let ids = windows.map(|window| window.id());
+
+    set_column_display(&tab.clone().into(), None, &mut state, &config)
+      .unwrap();
+    assert_eq!(child_ids(&workspace), vec![stack.id()]);
+    assert_eq!(child_ids(&stack), ids);
+
+    set_column_display(&tab.into(), None, &mut state, &config).unwrap();
+    assert_eq!(child_ids(&workspace.children()[0]), ids);
   }
 }

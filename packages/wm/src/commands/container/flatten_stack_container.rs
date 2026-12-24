@@ -3,6 +3,7 @@ use std::collections::VecDeque;
 use anyhow::Context;
 
 use crate::{
+  layout::scrolling::{column_workspace, hand_over_column},
   models::StackContainer,
   traits::{CommonGetters, TilingSizeGetters},
 };
@@ -10,7 +11,8 @@ use crate::{
 /// Removes a `StackContainer` from the tree and moves its children into
 /// the parent container.
 ///
-/// The stack's size is split evenly between its children.
+/// The stack's size is split evenly between its children, or in a
+/// scrolling layout kept by each, as a column of its own.
 #[allow(clippy::needless_pass_by_value)]
 pub fn flatten_stack_container(
   stack: StackContainer,
@@ -18,11 +20,20 @@ pub fn flatten_stack_container(
   let parent = stack.parent().context("No parent.")?;
 
   // Tabs all fill the stack, so their own tiling sizes carry no layout
-  // information. Split the stack's slot evenly instead.
+  // information.
   #[allow(clippy::cast_precision_loss)]
-  let child_size = stack.tiling_size() / stack.child_count().max(1) as f32;
+  let child_size = if column_workspace(&stack).is_some() {
+    stack.tiling_size()
+  } else {
+    stack.tiling_size() / stack.child_count().max(1) as f32
+  };
 
-  let updated_children = stack.children().into_iter().inspect(|child| {
+  let children = stack.children();
+  if children.len() == 1 {
+    hand_over_column(&stack, children[0].id());
+  }
+
+  let updated_children = children.into_iter().inspect(|child| {
     *child.borrow_parent_mut() = Some(parent.clone());
 
     if let Ok(tiling_child) = child.as_tiling_container() {

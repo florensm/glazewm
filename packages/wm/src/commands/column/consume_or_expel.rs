@@ -360,4 +360,27 @@ mod tests {
     expel_window_from_column(&lone, &mut state).unwrap();
     assert_eq!(child_ids(&workspace), vec![split.id(), bottom.id()]);
   }
+
+  #[test]
+  fn windows_side_by_side_are_expelled_into_a_column_each() {
+    let windows =
+      std::array::from_fn::<_, 3, _>(|_| TilingWindow::mock().call());
+    let [top, left, right] = &windows;
+    let row = SplitContainer::mock()
+      .tiling_containers(vec![left.clone().into(), right.clone().into()])
+      .call();
+    let split = SplitContainer::mock()
+      .tiling_direction(TilingDirection::Vertical)
+      .tiling_containers(vec![top.clone().into(), row.into()])
+      .call();
+    let (mut state, workspace) = setup(vec![split.into()], top);
+
+    expel_window_from_column(&top.clone().into(), &mut state).unwrap();
+
+    assert_eq!(
+      child_ids(&workspace),
+      windows.each_ref().map(CommonGetters::id)
+    );
+    assert!((left.tiling_size() - top.tiling_size() / 2.).abs() < 1e-4);
+  }
 }

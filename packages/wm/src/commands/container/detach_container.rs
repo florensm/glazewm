@@ -1,10 +1,12 @@
 use anyhow::Context;
 
-use super::{flatten_split_container, flatten_stack_container};
+use super::{
+  flatten_splits_of_only_child, flatten_stack_container, grow_containers,
+};
 use crate::{
   layout::scrolling::column_workspace,
   models::Container,
-  traits::{CommonGetters, TilingSizeGetters, MIN_TILING_SIZE},
+  traits::{CommonGetters, TilingSizeGetters},
 };
 
 /// Removes a container from the tree.
@@ -59,16 +61,9 @@ pub fn detach_container(child_to_remove: Container) -> anyhow::Result<()> {
     return Ok(());
   }
 
-  // Flatten the parent split container if it'll be empty after removing
-  // the child.
-  if let Some(split_parent) = child_to_remove
-    .parent()
-    .and_then(|parent| parent.as_split().cloned())
-  {
-    if split_parent.child_count() == 1 {
-      flatten_split_container(split_parent)?;
-    }
-  }
+  // Flatten the split containers that'll be empty after removing the
+  // child.
+  flatten_splits_of_only_child(&child_to_remove)?;
 
   let parent = child_to_remove.parent().context("No parent.")?;
   let is_column = column_workspace(&child_to_remove).is_some();
@@ -90,21 +85,41 @@ pub fn detach_container(child_to_remove: Container) -> anyhow::Result<()> {
   {
     let tiling_siblings = parent.tiling_children().collect::<Vec<_>>();
 
-    // TODO: Share logic with `resize_tiling_container`.
-    let available_size =
-      tiling_siblings.iter().fold(0.0, |sum, container| {
-        sum + container.tiling_size() - MIN_TILING_SIZE
-      });
-
-    // Adjust size of the siblings based on the freed up space.
-    for sibling in &tiling_siblings {
-      let resize_factor =
-        (sibling.tiling_size() - MIN_TILING_SIZE) / available_size;
-
-      let size_delta = resize_factor * child_to_remove.tiling_size();
-      sibling.set_tiling_size(sibling.tiling_size() + size_delta);
-    }
+    grow_containers(&tiling_siblings, child_to_remove.tiling_size());
   }
 
   Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+  use wm_common::TilingDirection;
+
+  use super::detach_container;
+  use crate::{
+    models::{SplitContainer, TilingWindow, Workspace},
+    test_utils::child_ids,
+    traits::{CommonGetters, TilingSizeGetters},
+  };
+
+  #[test]
+  fn splits_nested_around_the_only_window_go_with_it() {
+    let (left, right) =
+      (TilingWindow::mock().call(), TilingWindow::mock().call());
+    let inner = SplitContainer::mock()
+      .tiling_containers(vec![right.clone().into()])
+      .call();
+    let outer = SplitContainer::mock()
+      .tiling_direction(TilingDirection::Vertical)
+      .tiling_containers(vec![inner.into()])
+      .call();
+    let workspace = Workspace::mock()
+      .tiling_containers(vec![left.clone().into(), outer.into()])
+      .call();
+
+    detach_container(right.into()).unwrap();
+
+    assert_eq!(child_ids(&workspace), vec![left.id()]);
+    assert!((left.tiling_size() - 1.).abs() < 1e-4);
+  }
 }

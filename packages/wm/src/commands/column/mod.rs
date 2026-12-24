@@ -25,8 +25,8 @@ pub(crate) use crate::layout::scrolling::focused_window_in;
 use crate::{
   commands::{
     container::{
-      flatten_split_container, move_container_within_tree,
-      wrap_in_container,
+      flatten_child_split_containers, flatten_split_container,
+      move_container_within_tree, wrap_in_container,
     },
     window::{join_stack, new_stack},
   },
@@ -212,5 +212,6 @@ pub(crate) fn insert_column(
 
   moved.set_tiling_size(size);
 
-  Ok(())
+  // A row of windows side by side becomes a column of each.
+  flatten_child_split_containers(&workspace.clone().into())
 }

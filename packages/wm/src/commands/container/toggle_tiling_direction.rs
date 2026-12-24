@@ -3,7 +3,9 @@ use wm_common::{Layout, TilingDirection, WmEvent};
 
 use super::{flatten_split_container, wrap_in_container};
 use crate::{
-  models::{Container, DirectionContainer, SplitContainer, TilingWindow},
+  models::{
+    tile_of, Container, DirectionContainer, SplitContainer, TilingWindow,
+  },
   traits::{CommonGetters, TilingDirectionGetters},
   user_config::UserConfig,
   wm_state::WmState,
@@ -25,7 +27,7 @@ pub fn toggle_tiling_direction(
 
   let direction_container = match container {
     Container::TilingWindow(tiling_window) => {
-      toggle_window_direction(tiling_window, config)
+      toggle_window_direction(&tiling_window, config)
     }
     Container::Workspace(workspace) => {
       workspace
@@ -46,17 +48,20 @@ pub fn toggle_tiling_direction(
 }
 
 fn toggle_window_direction(
-  tiling_window: TilingWindow,
+  tiling_window: &TilingWindow,
   config: &UserConfig,
 ) -> anyhow::Result<DirectionContainer> {
-  let parent = tiling_window
+  // A stack holds windows only, so a tab's whole stack is split off.
+  let tile = tile_of(tiling_window);
+
+  let parent = tile
     .direction_container()
     .context("No direction container.")?;
 
   // If the window is an only child, then either change the tiling
   // direction of its parent workspace or flatten its parent split
   // container.
-  if tiling_window.tiling_siblings().count() == 0 {
+  if tile.tiling_siblings().count() == 0 {
     return match parent {
       DirectionContainer::Workspace(workspace) => {
         workspace
@@ -67,7 +72,7 @@ fn toggle_window_direction(
       DirectionContainer::Split(split_container) => {
         flatten_split_container(split_container.clone())?;
 
-        tiling_window
+        tile
           .direction_container()
           .context("No direction container.")
       }
@@ -80,11 +85,7 @@ fn toggle_window_direction(
     config.value.gaps.clone(),
   );
 
-  wrap_in_container(
-    &split_container,
-    &parent.into(),
-    &[tiling_window.into()],
-  )?;
+  wrap_in_container(&split_container, &parent.into(), &[tile])?;
 
   Ok(split_container.into())
 }
@@ -112,11 +113,54 @@ mod tests {
 
   use super::{set_tiling_direction, toggle_tiling_direction};
   use crate::{
-    models::{Monitor, SplitContainer, TilingWindow, Workspace},
+    models::{
+      Monitor, SplitContainer, StackContainer, TilingWindow, Workspace,
+    },
     test_utils::{child_ids, mock_config},
-    traits::CommonGetters,
+    traits::{CommonGetters, TilingDirectionGetters},
     wm_state::WmState,
   };
+
+  #[test]
+  fn splits_off_the_whole_stack_of_a_tab() {
+    let (alone, tab, other_tab) = (
+      TilingWindow::mock().call(),
+      TilingWindow::mock().call(),
+      TilingWindow::mock().call(),
+    );
+    let stack = StackContainer::mock()
+      .tiling_containers(vec![
+        tab.clone().into(),
+        other_tab.clone().into(),
+      ])
+      .call();
+    let workspace = Workspace::mock()
+      .tiling_containers(vec![alone.clone().into(), stack.clone().into()])
+      .call();
+    let mut state = WmState::mock(vec![Monitor::mock()
+      .workspaces(vec![workspace.clone()])
+      .call()]);
+    let config = mock_config();
+
+    toggle_tiling_direction(tab.clone().into(), &mut state, &config)
+      .unwrap();
+
+    let split = stack.parent().unwrap();
+    assert_eq!(child_ids(&workspace), vec![alone.id(), split.id()]);
+    assert_eq!(
+      split
+        .as_split()
+        .map(TilingDirectionGetters::tiling_direction),
+      Some(TilingDirection::Vertical)
+    );
+    assert_eq!(child_ids(&stack), vec![tab.id(), other_tab.id()]);
+    assert_eq!(tab.parent().map(|p| p.id()), Some(stack.id()));
+
+    // The only tile in its split now, so toggling back removes the split.
+    toggle_tiling_direction(tab.clone().into(), &mut state, &config)
+      .unwrap();
+    assert_eq!(child_ids(&workspace), vec![alone.id(), stack.id()]);
+  }
 
   #[test]
   fn does_nothing_in_a_scrolling_layout() {

@@ -24,33 +24,146 @@ pub fn resize_tiling_container(
     return;
   }
 
-  // Prevent the container from being smaller than the minimum size, and
-  // larger than the space available from sibling containers.
-  #[allow(clippy::cast_precision_loss)]
-  let clamped_target_size = target_size.clamp(
-    MIN_TILING_SIZE,
-    1. - (tiling_siblings.len() as f32 * MIN_TILING_SIZE),
-  );
+  let clamped_target_size = size_among(target_size, tiling_siblings.len());
 
   let size_delta = clamped_target_size - container_to_resize.tiling_size();
   container_to_resize.set_tiling_size(clamped_target_size);
 
-  // Get available tiling size amongst siblings.
-  let available_size =
-    tiling_siblings.iter().fold(0.0, |sum, container| {
-      sum + container.tiling_size() - MIN_TILING_SIZE
-    });
+  grow_containers(&tiling_siblings, -size_delta);
+}
 
-  // Distribute the available tiling size amongst its siblings.
-  for sibling in &tiling_siblings {
-    // Get percentage of resize that affects this container. Siblings are
-    // resized in proportion to their current size (i.e. larger containers
-    // are shrunk more).
-    let resize_factor =
-      (sibling.tiling_size() - MIN_TILING_SIZE) / available_size;
+/// The closest to `size` a container can be with `sibling_count` siblings,
+/// which need the minimum size each, as it does.
+#[allow(clippy::cast_precision_loss)]
+fn size_among(size: f32, sibling_count: usize) -> f32 {
+  let max = 1. - sibling_count as f32 * MIN_TILING_SIZE;
+  size.min(max).max(MIN_TILING_SIZE)
+}
 
-    let size_delta = resize_factor * size_delta;
+/// Grows `containers` by `size_delta` in total, or shrinks them if it is
+/// negative.
+pub(super) fn grow_containers(
+  containers: &[TilingContainer],
+  size_delta: f32,
+) {
+  let sizes = containers
+    .iter()
+    .map(TilingSizeGetters::tiling_size)
+    .collect::<Vec<_>>();
 
-    sibling.set_tiling_size(sibling.tiling_size() - size_delta);
+  for (container, size) in
+    containers.iter().zip(grown_sizes(&sizes, size_delta))
+  {
+    container.set_tiling_size(size);
+  }
+}
+
+/// `sizes` grown by `size_delta` in total, or shrunk if it is negative.
+///
+/// Each takes a share in proportion to its size above the minimum, so
+/// larger ones shrink more and none past the minimum. Sizes all at the
+/// minimum already have no such proportion, and grow evenly.
+fn grown_sizes(sizes: &[f32], size_delta: f32) -> Vec<f32> {
+  // Below a pixel on any monitor, so only rounding is left of it.
+  const NEGLIGIBLE_SIZE: f32 = 1e-4;
+
+  let above_min = |size: &f32| (size - MIN_TILING_SIZE).max(0.);
+  let total_above_min = sizes.iter().map(above_min).sum::<f32>();
+
+  #[allow(clippy::cast_precision_loss)]
+  let even_share = 1. / sizes.len() as f32;
+
+  sizes
+    .iter()
+    .map(|size| {
+      let share = if total_above_min > NEGLIGIBLE_SIZE {
+        above_min(size) / total_above_min
+      } else {
+        even_share
+      };
+      size + share * size_delta
+    })
+    .collect()
+}
+
+#[cfg(test)]
+mod tests {
+  use super::resize_tiling_container;
+  use crate::{
+    commands::container::detach_container,
+    models::{TilingWindow, Workspace},
+    traits::TilingSizeGetters,
+  };
+
+  /// A window taking up all the room its two siblings can give, and the
+  /// siblings.
+  fn setup() -> (Workspace, [TilingWindow; 3]) {
+    let windows = [
+      TilingWindow::mock().call(),
+      TilingWindow::mock().call(),
+      TilingWindow::mock().call(),
+    ];
+    let workspace = Workspace::mock()
+      .tiling_containers(
+        windows.iter().map(|window| window.clone().into()).collect(),
+      )
+      .call();
+    resize_tiling_container(&windows[0].clone().into(), 1.);
+
+    (workspace, windows)
+  }
+
+  fn assert_sizes(windows: &[TilingWindow], expected: &[f32]) {
+    let sizes = windows
+      .iter()
+      .map(TilingSizeGetters::tiling_size)
+      .collect::<Vec<_>>();
+    assert!(
+      sizes
+        .iter()
+        .zip(expected)
+        .all(|(size, expected)| (size - expected).abs() < 1e-3),
+      "{sizes:?} != {expected:?}"
+    );
+  }
+
+  #[test]
+  fn siblings_at_the_minimum_grow_again_as_the_window_shrinks() {
+    let (_workspace, windows) = setup();
+    assert_sizes(&windows, &[0.98, 0.01, 0.01]);
+
+    resize_tiling_container(&windows[0].clone().into(), 0.5);
+    assert_sizes(&windows, &[0.5, 0.25, 0.25]);
+  }
+
+  #[test]
+  fn siblings_at_the_minimum_share_the_room_of_a_removed_window() {
+    let (_workspace, windows) = setup();
+
+    detach_container(windows[0].clone().into()).unwrap();
+    assert_sizes(&windows[1..], &[0.5, 0.5]);
+  }
+
+  #[test]
+  fn the_last_window_left_at_the_minimum_takes_all_room() {
+    let (_workspace, windows) = setup();
+    detach_container(windows[2].clone().into()).unwrap();
+    resize_tiling_container(&windows[1].clone().into(), 0.);
+    assert_sizes(&windows[..2], &[0.99, 0.01]);
+
+    detach_container(windows[0].clone().into()).unwrap();
+    assert_sizes(&windows[1..2], &[1.]);
+  }
+
+  #[test]
+  fn resizing_there_and_back_restores_the_siblings() {
+    let (_workspace, windows) = setup();
+    windows[0].set_tiling_size(0.2);
+    windows[1].set_tiling_size(0.5);
+    windows[2].set_tiling_size(0.3);
+
+    resize_tiling_container(&windows[0].clone().into(), 0.6);
+    resize_tiling_container(&windows[0].clone().into(), 0.2);
+    assert_sizes(&windows, &[0.2, 0.5, 0.3]);
   }
 }

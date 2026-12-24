@@ -3,6 +3,8 @@
 //! This module provides default values and helper functions used by the
 //! mock builders in the model modules.
 
+use std::{collections::HashMap, mem::ManuallyDrop};
+
 use bon::bon;
 use uuid::Uuid;
 use wm_common::{
@@ -19,7 +21,7 @@ use crate::{
     NonTilingWindow, SplitContainer, StackContainer, TilingContainer,
     TilingWindow, Workspace,
   },
-  traits::{CommonGetters, TilingSizeGetters},
+  traits::{CommonGetters, PositionGetters, TilingSizeGetters},
   user_config::UserConfig,
   wm_state::WmState,
 };
@@ -108,6 +110,13 @@ pub fn mock_inner_gaps() -> GapsConfig {
   }
 }
 
+/// Config like `mock_config`, with `mock_inner_gaps`.
+pub fn mock_gapped_config() -> UserConfig {
+  let mut config = mock_config();
+  config.value.gaps = mock_inner_gaps();
+  config
+}
+
 /// Tiling window with `mock_inner_gaps`.
 pub fn mock_gapped_window() -> TilingWindow {
   TilingWindow::mock().gaps_config(mock_inner_gaps()).call()
@@ -148,6 +157,52 @@ pub fn scrolling_column_setup() -> (WmState, Workspace, [TilingWindow; 4])
   set_focused_descendant(&bottom.into(), None);
 
   (state, workspace, windows)
+}
+
+/// State with a monitor showing the first of `workspaces`, never dropped,
+/// which would restore its mock windows via Win32 calls.
+pub fn mock_state(workspaces: Vec<Workspace>) -> ManuallyDrop<WmState> {
+  let monitor = Monitor::mock().workspaces(workspaces).call();
+  ManuallyDrop::new(WmState::mock(vec![monitor]))
+}
+
+/// Rect of every window of `workspace`, by id.
+pub fn window_rects(workspace: &Workspace) -> HashMap<Uuid, Rect> {
+  workspace
+    .descendants()
+    .filter_map(|container| container.as_window_container().ok())
+    .map(|window| (window.id(), window.to_rect().unwrap()))
+    .collect()
+}
+
+/// Whether `a` and `b` are the same but for rounding.
+pub fn is_near(a: &Rect, b: &Rect) -> bool {
+  [
+    a.left - b.left,
+    a.top - b.top,
+    a.right - b.right,
+    a.bottom - b.bottom,
+  ]
+  .iter()
+  .all(|difference| difference.abs() <= 1)
+}
+
+/// Asserts that every window of `workspace` is where `before` has it.
+#[track_caller]
+pub fn assert_unmoved(
+  workspace: &Workspace,
+  before: &HashMap<Uuid, Rect>,
+) {
+  let after = window_rects(workspace);
+  assert_eq!(after.len(), before.len());
+
+  for (id, rect) in after {
+    assert!(
+      is_near(&rect, &before[&id]),
+      "{:?} -> {rect:?}",
+      before[&id]
+    );
+  }
 }
 
 /// Ids of `container`'s children, in order.

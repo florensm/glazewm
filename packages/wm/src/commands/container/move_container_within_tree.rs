@@ -2,7 +2,7 @@ use anyhow::Context;
 use wm_common::{VecDequeExt, WmEvent};
 
 use super::{
-  attach_container, detach_container, flatten_child_split_containers,
+  attach_container, detach_container, flatten_redundant_splits,
   set_focused_descendant,
 };
 use crate::{models::Container, traits::CommonGetters, wm_state::WmState};
@@ -26,10 +26,41 @@ pub fn move_container_within_tree(
   target_index: usize,
   state: &WmState,
 ) -> anyhow::Result<()> {
-  // Create iterator of parent, grandparent, and great-grandparent.
-  let ancestors =
-    container_to_move.ancestors().take(3).collect::<Vec<_>>();
+  let ancestors = container_to_move.ancestors().collect::<Vec<_>>();
+  let is_within_ancestor = ancestors.contains(target_parent);
 
+  relocate_container(container_to_move, target_parent, target_index)?;
+
+  // After moving the container, flatten any redundant split containers.
+  // For example, in the layout V[1 H[2]] where container 1 is moved down
+  // to become V[H[1 2]], this will then need to be flattened to V[1 2].
+  if !is_within_ancestor {
+    flatten_redundant_splits(&ancestors)?;
+  }
+
+  emit_focused_container_moved(container_to_move, state)
+}
+
+pub fn emit_focused_container_moved(
+  container: &Container,
+  state: &WmState,
+) -> anyhow::Result<()> {
+  if container.has_focus(None) {
+    state.emit_event(WmEvent::FocusedContainerMoved {
+      focused_container: container.to_dto()?,
+    });
+  }
+
+  Ok(())
+}
+
+/// Moves a container like `move_container_within_tree`, but leaves split
+/// containers as they are.
+pub fn relocate_container(
+  container_to_move: &Container,
+  target_parent: &Container,
+  target_index: usize,
+) -> anyhow::Result<()> {
   // Get lowest common ancestor (LCA) between `container_to_move` and
   // `target_parent`. This could be the `target_parent` itself.
   let lowest_common_ancestor =
@@ -43,24 +74,7 @@ pub fn move_container_within_tree(
       .borrow_children_mut()
       .shift_to_index(target_index, container_to_move.clone());
 
-    if container_to_move.has_focus(None) {
-      state.emit_event(WmEvent::FocusedContainerMoved {
-        focused_container: container_to_move.to_dto()?,
-      });
-    }
-
     return Ok(());
-  }
-
-  // Handle case where target parent is the LCA. For example, when swapping
-  // sibling containers or moving a container to a direct ancestor.
-  if *target_parent == lowest_common_ancestor {
-    return move_to_lowest_common_ancestor(
-      container_to_move,
-      &lowest_common_ancestor,
-      target_index,
-      state,
-    );
   }
 
   // Get ancestor of `container_to_move` that is a direct child of the LCA.
@@ -72,6 +86,32 @@ pub fn move_container_within_tree(
     })
     .context("Failed to get ancestor of container to move.")?;
 
+  // Get whether the container is the focused descendant in its original
+  // subtree from the LCA.
+  let is_focused_descendant = *container_to_move
+    == container_to_move_ancestor
+    || container_to_move
+      .has_focus(Some(container_to_move_ancestor.clone()));
+
+  let original_focus_index = container_to_move_ancestor.focus_index();
+
+  // Handle case where target parent is the LCA. For example, when moving a
+  // container to a direct ancestor.
+  if *target_parent == lowest_common_ancestor {
+    detach_container(container_to_move.clone())?;
+    attach_container(
+      container_to_move,
+      target_parent,
+      Some(target_index),
+    )?;
+
+    target_parent
+      .borrow_child_focus_order_mut()
+      .shift_to_index(original_focus_index, container_to_move.id());
+
+    return Ok(());
+  }
+
   // Likewise, get ancestor of `target_parent` that is a direct child of
   // the LCA.
   let target_parent_ancestor = target_parent
@@ -81,16 +121,8 @@ pub fn move_container_within_tree(
     })
     .context("Failed to get ancestor of target parent.")?;
 
-  // Get whether the container is the focused descendant in its original
-  // subtree from the LCA.
-  let is_focused_descendant = *container_to_move
-    == container_to_move_ancestor
-    || container_to_move
-      .has_focus(Some(container_to_move_ancestor.clone()));
-
   // Get whether the ancestor of `container_to_move` appears before
   // `target_parent`'s ancestor in the child focus order of the LCA.
-  let original_focus_index = container_to_move_ancestor.focus_index();
   let is_subtree_focused =
     original_focus_index < target_parent_ancestor.focus_index();
 
@@ -118,56 +150,6 @@ pub fn move_container_within_tree(
     lowest_common_ancestor
       .borrow_child_focus_order_mut()
       .shift_to_index(original_focus_index, target_parent_ancestor.id());
-  }
-
-  // After moving the container, flatten any redundant split containers.
-  // For example, in the layout V[1 H[2]] where container 1 is moved down
-  // to become V[H[1 2]], this will then need to be flattened to V[1 2].
-  for ancestor in ancestors.iter().rev() {
-    flatten_child_split_containers(ancestor)?;
-  }
-
-  if container_to_move.has_focus(None) {
-    state.emit_event(WmEvent::FocusedContainerMoved {
-      focused_container: container_to_move.to_dto()?,
-    });
-  }
-
-  Ok(())
-}
-
-fn move_to_lowest_common_ancestor(
-  container_to_move: &Container,
-  lowest_common_ancestor: &Container,
-  target_index: usize,
-  state: &WmState,
-) -> anyhow::Result<()> {
-  // Keep reference to focus index of container's ancestor in LCA's child
-  // focus order.
-  let original_focus_index = container_to_move
-    .self_and_ancestors()
-    .find(|ancestor| {
-      ancestor.parent() == Some(lowest_common_ancestor.clone())
-    })
-    .map(|ancestor| ancestor.focus_index())
-    .context("Failed to get focus index of container's ancestor.")?;
-
-  detach_container(container_to_move.clone())?;
-
-  attach_container(
-    &container_to_move.clone(),
-    &lowest_common_ancestor.clone(),
-    Some(target_index),
-  )?;
-
-  lowest_common_ancestor
-    .borrow_child_focus_order_mut()
-    .shift_to_index(original_focus_index, container_to_move.id());
-
-  if container_to_move.has_focus(None) {
-    state.emit_event(WmEvent::FocusedContainerMoved {
-      focused_container: container_to_move.to_dto()?,
-    });
   }
 
   Ok(())

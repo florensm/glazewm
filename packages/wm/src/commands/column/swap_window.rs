@@ -6,6 +6,7 @@ use super::{
 };
 use crate::{
   commands::container::set_focused_descendant,
+  layout::scrolling::hand_over_column,
   models::{Container, TilingContainer},
   traits::{CommonGetters, TilingSizeGetters},
   wm_state::WmState,
@@ -74,6 +75,9 @@ fn swap_containers(
     return Ok(());
   }
 
+  hand_over_column(a, b.id());
+  hand_over_column(b, a.id());
+
   a_parent.borrow_children_mut()[a_index] = b.clone().into();
   b_parent.borrow_children_mut()[b_index] = a.clone().into();
 
@@ -129,6 +133,9 @@ mod tests {
       .call()]);
     set_focused_descendant(&bottom.clone().into(), None);
     set_focused_descendant(&left.clone().into(), None);
+    workspace.update_strip_view(|view| {
+      view.set_preset_width(left.id(), 1, 0.4);
+    });
 
     swap_window(&left.clone().into(), &Direction::Right, &mut state)
       .unwrap();
@@ -136,6 +143,10 @@ mod tests {
     assert_eq!(child_ids(&workspace), vec![bottom.id(), column.id()]);
     assert_eq!(child_ids(&column), vec![top.id(), left.id()]);
     assert!((bottom.tiling_size() - 0.4).abs() < 1e-4);
+    assert_eq!(
+      workspace.strip_view().preset_width(bottom.id(), 0.4, 3),
+      Some(1)
+    );
     assert_eq!(
       state.focused_container().map(|focused| focused.id()),
       Some(left.id())

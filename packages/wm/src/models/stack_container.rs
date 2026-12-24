@@ -17,7 +17,7 @@ use crate::{
   layout::tiling_rect,
   models::{
     Container, DirectionContainer, InsertionTarget, TilingContainer,
-    WindowContainer,
+    TilingWindow, WindowContainer,
   },
   traits::{
     CommonGetters, PositionGetters, TilingSizeGetters, WindowGetters,
@@ -259,6 +259,15 @@ pub fn is_inactive_stack_child(container: &impl CommonGetters) -> bool {
     .and_then(|parent| parent.as_stack().cloned())
     .and_then(|stack| stack.active_child())
     .is_some_and(|active| active.id() != container.id())
+}
+
+/// The tile `window` is shown in: its stack if it is a stack's tab, else
+/// the window itself.
+pub fn tile_of(window: &TilingWindow) -> TilingContainer {
+  window
+    .parent()
+    .and_then(|parent| parent.as_stack().cloned())
+    .map_or_else(|| window.clone().into(), Into::into)
 }
 
 /// Parent and index for a tiling container placed beside `sibling`: right

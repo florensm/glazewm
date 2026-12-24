@@ -6,13 +6,13 @@ use crate::{
   commands::{
     column::{move_column_in_direction, move_tab_in_direction},
     container::{
-      flatten_child_split_containers, flatten_split_container,
+      flatten_child_split_containers, flatten_splits_of_only_child,
       move_container_within_tree, resize_tiling_container,
       set_focused_descendant, wrap_in_container,
     },
   },
   models::{
-    Container, DirectionContainer, Monitor, NonTilingWindow,
+    tile_of, Container, DirectionContainer, Monitor, NonTilingWindow,
     SplitContainer, TilingContainer, TilingWindow, WindowContainer,
   },
   traits::{
@@ -33,7 +33,7 @@ pub fn move_window_in_direction(
 ) -> anyhow::Result<()> {
   match window {
     WindowContainer::TilingWindow(window) => {
-      move_tiling_window(window, direction, state, config)
+      move_tiling_window(&window, direction, state, config)
     }
     WindowContainer::NonTilingWindow(non_tiling_window) => {
       match non_tiling_window.state() {
@@ -52,7 +52,7 @@ pub fn move_window_in_direction(
 }
 
 fn move_tiling_window(
-  window_to_move: TilingWindow,
+  window_to_move: &TilingWindow,
   direction: &Direction,
   state: &mut WmState,
   config: &UserConfig,
@@ -66,21 +66,9 @@ fn move_tiling_window(
     return Ok(());
   }
 
-  // Flatten the parent split container if it only contains the window.
-  if let Some(split_parent) = window_to_move
-    .parent()
-    .and_then(|parent| parent.as_split().cloned())
-  {
-    if split_parent.child_count() == 1 {
-      flatten_split_container(split_parent)?;
-    }
-  }
-
   // If the focused window is in a stack, move the stack as a unit.
-  let container_to_move: TilingContainer = window_to_move
-    .parent()
-    .and_then(|p| p.as_stack().cloned())
-    .map_or_else(|| window_to_move.into(), Into::into);
+  let container_to_move = tile_of(window_to_move);
+  flatten_splits_of_only_child(&container_to_move.clone().into())?;
 
   move_tiling_container(container_to_move, direction, state, config)
 }

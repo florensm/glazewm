@@ -8,6 +8,49 @@ use crate::traits::{
   TilingSizeGetters,
 };
 
+/// Rect of the slot at `index` of `area`, which containers of the tiling
+/// sizes `sizes` divide along `direction`, `gap` pixels apart.
+///
+/// Rounds where a slot starts and ends, not how long it is: lengths
+/// rounded one by one don't add up, which leaves the last of many windows
+/// short of the area's end or past it.
+#[allow(
+  clippy::cast_precision_loss,
+  clippy::cast_possible_truncation,
+  clippy::cast_possible_wrap
+)]
+pub(super) fn slot_rect(
+  area: &Rect,
+  direction: &TilingDirection,
+  gap: i32,
+  sizes: &[f32],
+  index: usize,
+) -> Rect {
+  let area_length = match direction {
+    TilingDirection::Vertical => area.height(),
+    TilingDirection::Horizontal => area.width(),
+  };
+  let shared_length = area_length - gap * (sizes.len() as i32 - 1);
+
+  let end_of = |count: usize| {
+    let size = sizes.iter().take(count).sum::<f32>();
+    (size * shared_length as f32).round() as i32
+  };
+
+  let start = end_of(index);
+  let length = end_of(index + 1) - start;
+  let offset = start + gap * index as i32;
+
+  match direction {
+    TilingDirection::Vertical => {
+      Rect::from_xy(area.x(), area.y() + offset, area.width(), length)
+    }
+    TilingDirection::Horizontal => {
+      Rect::from_xy(area.x() + offset, area.y(), length, area.height())
+    }
+  }
+}
+
 /// Rect of a tiling container, from its share of its parent's rect.
 pub fn tiling_rect<T>(container: &T) -> anyhow::Result<Rect>
 where
@@ -22,75 +65,68 @@ where
     .and_then(|parent| parent.as_direction_container().ok())
     .context("Parent does not have a tiling direction.")?;
 
-  let parent_rect = parent.to_rect()?;
-
+  let direction = parent.tiling_direction();
   let (horizontal_gap, vertical_gap) = container.inner_gaps()?;
-  let inner_gap = match parent.tiling_direction() {
+  let inner_gap = match direction {
     TilingDirection::Vertical => vertical_gap,
     TilingDirection::Horizontal => horizontal_gap,
   };
 
-  #[allow(
-    clippy::cast_precision_loss,
-    clippy::cast_possible_truncation,
-    clippy::cast_possible_wrap
-  )]
-  let (width, height) = match parent.tiling_direction() {
-    TilingDirection::Vertical => {
-      let available_height = parent_rect.height()
-        - inner_gap * container.tiling_siblings().count() as i32;
+  let siblings = parent.tiling_children().collect::<Vec<_>>();
+  let index = siblings
+    .iter()
+    .position(|sibling| sibling.id() == container.id())
+    .context("Container is not in the layout.")?;
+  let sizes = siblings
+    .iter()
+    .map(TilingSizeGetters::tiling_size)
+    .collect::<Vec<_>>();
 
-      let height =
-        (container.tiling_size() * available_height as f32) as i32;
-
-      (parent_rect.width(), height)
-    }
-    TilingDirection::Horizontal => {
-      let available_width = parent_rect.width()
-        - inner_gap * container.tiling_siblings().count() as i32;
-
-      let width =
-        (available_width as f32 * container.tiling_size()).round() as i32;
-
-      (width, parent_rect.height())
-    }
-  };
-
-  let (x, y) = {
-    let mut prev_siblings = container
-      .prev_siblings()
-      .filter_map(|sibling| sibling.as_tiling_container().ok());
-
-    match prev_siblings.next() {
-      None => (parent_rect.x(), parent_rect.y()),
-      Some(sibling) => {
-        let sibling_rect = sibling.to_rect()?;
-
-        match parent.tiling_direction() {
-          TilingDirection::Vertical => (
-            parent_rect.x(),
-            sibling_rect.y() + sibling_rect.height() + inner_gap,
-          ),
-          TilingDirection::Horizontal => (
-            sibling_rect.x() + sibling_rect.width() + inner_gap,
-            parent_rect.y(),
-          ),
-        }
-      }
-    }
-  };
-
-  Ok(Rect::from_xy(x, y, width, height))
+  Ok(slot_rect(
+    &parent.to_rect()?,
+    &direction,
+    inner_gap,
+    &sizes,
+    index,
+  ))
 }
 
 #[cfg(test)]
 mod tests {
   use wm_common::TilingDirection;
+  use wm_platform::Rect;
 
+  use super::slot_rect;
   use crate::{
     models::{Monitor, SplitContainer, TilingWindow, Workspace},
     traits::{PositionGetters, TilingSizeGetters},
   };
+
+  #[test]
+  fn any_number_of_slots_fills_the_area_to_the_pixel() {
+    let area = Rect::from_xy(10, 20, 1681, 1003);
+
+    for direction in
+      [TilingDirection::Horizontal, TilingDirection::Vertical]
+    {
+      for count in 1..=12_u8 {
+        let sizes = vec![1. / f32::from(count); count.into()];
+        let rects = (0..sizes.len())
+          .map(|index| slot_rect(&area, &direction, 20, &sizes, index))
+          .collect::<Vec<_>>();
+        let lengths = rects.iter().map(|rect| match direction {
+          TilingDirection::Horizontal => rect.width(),
+          TilingDirection::Vertical => rect.height(),
+        });
+
+        let covered = rects.iter().cloned().reduce(|a, b| a.union(&b));
+        assert_eq!(covered, Some(area.clone()), "{count} slots");
+        assert!(
+          lengths.clone().max().unwrap() - lengths.min().unwrap() <= 1
+        );
+      }
+    }
+  }
 
   #[test]
   fn nested_splits_fill_the_workspace_in_order() {

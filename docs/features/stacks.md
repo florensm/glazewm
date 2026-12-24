@@ -51,7 +51,8 @@ allows (WPF draws no larger than that).
 Closing or removing a tab never changes the stack's size. An unnamed stack
 is removed once it holds a single window, which then takes over the
 stack's whole slot. A named stack is kept until it is empty, so it stays a
-target for windows that open later.
+target for windows that open later. In a scrolling layout, each window of
+a stack taken apart gets a column as wide as the stack was.
 
 ## A stack acts as one window
 

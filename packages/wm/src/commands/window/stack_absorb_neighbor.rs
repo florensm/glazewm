@@ -18,7 +18,7 @@ use crate::{
 /// If the focused window is already in a `StackContainer`, the neighbor is
 /// added to that stack. Otherwise a new stack is created containing both.
 /// A neighbouring stack is merged in; a `SplitContainer` neighbor is
-/// ignored.
+/// ignored, as is having none.
 pub fn stack_absorb_neighbor(
   window: &TilingWindow,
   direction: &Direction,
@@ -34,15 +34,17 @@ pub fn stack_absorb_neighbor(
     .map_or_else(|| window.clone().into(), |s| s.clone().into());
 
   // Find the adjacent tiling sibling of `pivot` in `direction`.
-  let neighbor: TilingContainer = match direction {
+  let neighbor = match direction {
     Direction::Up | Direction::Left => pivot
       .prev_siblings()
       .find_map(|s| s.as_tiling_container().ok()),
     _ => pivot
       .next_siblings()
       .find_map(|s| s.as_tiling_container().ok()),
-  }
-  .context("No tiling neighbor in that direction.")?;
+  };
+  let Some(neighbor) = neighbor else {
+    return Ok(());
+  };
 
   // A neighbouring stack is merged in, a split isn't absorbed.
   let absorbed: Vec<WindowContainer> = match neighbor {
@@ -89,4 +91,37 @@ pub fn stack_absorb_neighbor(
     .queue_containers_to_redraw(stack_parent.tiling_children());
 
   Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+  use wm_platform::Direction;
+
+  use super::stack_absorb_neighbor;
+  use crate::{
+    models::{TilingWindow, Workspace},
+    test_utils::{child_ids, mock_config, mock_state},
+    traits::CommonGetters,
+  };
+
+  #[test]
+  fn absorbs_the_neighbour_there_is_that_way() {
+    let (left, right) =
+      (TilingWindow::mock().call(), TilingWindow::mock().call());
+    let workspace = Workspace::mock()
+      .tiling_containers(vec![left.clone().into(), right.clone().into()])
+      .call();
+    let mut state = mock_state(vec![workspace.clone()]);
+    let config = mock_config();
+
+    stack_absorb_neighbor(&left, &Direction::Left, &mut state, &config)
+      .unwrap();
+    assert_eq!(child_ids(&workspace), vec![left.id(), right.id()]);
+
+    stack_absorb_neighbor(&left, &Direction::Right, &mut state, &config)
+      .unwrap();
+    let stack = left.parent().unwrap();
+    assert_eq!(child_ids(&workspace), vec![stack.id()]);
+    assert_eq!(child_ids(&stack), vec![left.id(), right.id()]);
+  }
 }
