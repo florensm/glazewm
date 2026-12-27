@@ -71,6 +71,13 @@ const near = (a, b, eps = 0.5) => assert.ok(Math.abs(a - b) <= eps, `${a} != ${b
   assert.equal(B.borderPosition(state), 'inside');
 }
 
+// The drop indicator's motion isn't drawn, and says so on every option.
+{
+  const items = B.ITEMS.filter((item) => item.key.startsWith('animations.drop_indicator.'));
+  assert.deepEqual(items.map((item) => item.key.split('.').pop()), ['enabled', 'duration_ms', 'easing', 'fade_in_ms']);
+  assert.ok(items.every((item) => item.np));
+}
+
 // Easing as GlazeWM reads it: springs last until settled, bad text is null.
 {
   const spring = B.parseEasing('spring(1, 800, 0.0001)', 150);

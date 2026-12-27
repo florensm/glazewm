@@ -64,7 +64,8 @@ use windows::{
 use super::wallpaper_surface::{self, BakeKnobs};
 use crate::{
   particles::{BurstPlan, ParticleStyle, PATH_KEYS},
-  BackdropOverlayParams, BorderGlow, BorderOverlayParams, Rect,
+  BackdropOverlayParams, BorderGlow, BorderOverlayParams,
+  DropIndicatorMotion, DropIndicatorStyle, Glide, GlideCurve, Rect,
 };
 
 /// The dedicated, self-pumping composition thread and its `Compositor`.
@@ -1820,12 +1821,6 @@ impl VignetteVisual {
 /// Share of the outline color's alpha a drop indicator's fill gets.
 const DROP_INDICATOR_FILL_ALPHA: f32 = 0.2;
 
-/// Length of a drop indicator's glide from one target to the next.
-const DROP_INDICATOR_GLIDE: Duration = Duration::from_millis(180);
-
-/// Length of a drop indicator's fade in when it appears.
-const DROP_INDICATOR_FADE_IN: Duration = Duration::from_millis(120);
-
 /// A drop indicator's visual tree: one rounded rectangle, washed with its
 /// color and outlined in it, inside a window covering the whole monitor.
 ///
@@ -1845,13 +1840,7 @@ pub(crate) struct DropIndicatorVisual {
   /// they start.
   goal: CompositionPropertySet,
 
-  /// Animations of the geometry's `Offset` and `Size` to `goal`. Built
-  /// once and restarted per target: with no key frame at 0, each starts
-  /// from wherever the previous one had got to.
-  offset_glide: Vector2KeyFrameAnimation,
-  size_glide: Vector2KeyFrameAnimation,
-
-  fade_in: ScalarKeyFrameAnimation,
+  animations: DropIndicatorAnimations,
 }
 
 impl DropIndicatorVisual {
@@ -1860,19 +1849,18 @@ impl DropIndicatorVisual {
   pub(crate) fn create(
     hwnd: HWND,
     viewport: &Rect,
-    color: crate::Color,
-    corner_radius: f32,
+    style: &DropIndicatorStyle,
   ) -> crate::Result<Self> {
     let hwnd_raw = hwnd.0;
     let viewport = viewport.clone();
+    let style = style.clone();
 
     with_composition_thread(move |compositor, _| {
       build_drop_indicator_tree(
         &compositor,
         HWND(hwnd_raw),
         &viewport,
-        color,
-        corner_radius,
+        style,
       )
     })
   }
@@ -1899,14 +1887,15 @@ impl DropIndicatorVisual {
   /// Glides the rectangle to `rect`, relative to the window, from wherever
   /// it is, including partway through a previous glide.
   pub(crate) fn glide_to(&self, rect: &Rect) -> crate::Result<()> {
+    let Some([offset_glide, size_glide]) = &self.animations.glides else {
+      return self.jump_to(rect);
+    };
     let (offset, size) = drop_indicator_geometry(rect);
 
     self.goal.InsertVector2(h!("Offset"), offset)?;
     self.goal.InsertVector2(h!("Size"), size)?;
-    self
-      .geometry
-      .StartAnimation(h!("Offset"), &self.offset_glide)?;
-    self.geometry.StartAnimation(h!("Size"), &self.size_glide)?;
+    self.geometry.StartAnimation(h!("Offset"), offset_glide)?;
+    self.geometry.StartAnimation(h!("Size"), size_glide)?;
     Ok(())
   }
 
@@ -1930,9 +1919,30 @@ impl DropIndicatorVisual {
     Ok(())
   }
 
+  /// Updates how it moves, from its next motion on.
+  pub(crate) fn set_motion(
+    &mut self,
+    motion: &DropIndicatorMotion,
+  ) -> crate::Result<()> {
+    if self.animations.motion != *motion {
+      let goal = self.goal.clone();
+      let motion = motion.clone();
+
+      self.animations = with_composition_thread(move |compositor, _| {
+        DropIndicatorAnimations::build(&compositor, &goal, motion)
+      })?;
+    }
+    Ok(())
+  }
+
   /// Fades the tree in from fully transparent.
   pub(crate) fn fade_in(&self) -> crate::Result<()> {
-    self.root.StartAnimation(h!("Opacity"), &self.fade_in)?;
+    match &self.animations.fade_in {
+      Some(fade_in) => {
+        self.root.StartAnimation(h!("Opacity"), fade_in)?;
+      }
+      None => self.root.SetOpacity(1.0)?,
+    }
     Ok(())
   }
 
@@ -1943,6 +1953,111 @@ impl DropIndicatorVisual {
     self.root.SetOpacity(0.0)?;
     Ok(())
   }
+}
+
+/// A drop indicator's animations, as built for `motion`.
+struct DropIndicatorAnimations {
+  motion: DropIndicatorMotion,
+
+  /// Of the geometry's `Offset` and `Size` to the visual's `goal`; `None`
+  /// to jump there. Restarted per target: with no key frame at 0, each
+  /// starts from wherever the previous one had got to.
+  glides: Option<[Vector2KeyFrameAnimation; 2]>,
+
+  /// `None` to appear at once.
+  fade_in: Option<ScalarKeyFrameAnimation>,
+}
+
+impl DropIndicatorAnimations {
+  fn build(
+    compositor: &Compositor,
+    goal: &CompositionPropertySet,
+    motion: DropIndicatorMotion,
+  ) -> windows::core::Result<Self> {
+    let glides = match &motion.glide {
+      Some(glide) => Some([
+        glide_animation(compositor, glide, goal, "goal.Offset")?,
+        glide_animation(compositor, glide, goal, "goal.Size")?,
+      ]),
+      None => None,
+    };
+
+    let fade_in = if motion.fade_in.is_zero() {
+      None
+    } else {
+      let fade_in = compositor.CreateScalarKeyFrameAnimation()?;
+      fade_in.InsertKeyFrame(0.0, 0.0)?;
+      fade_in.InsertKeyFrame(1.0, 1.0)?;
+      fade_in.SetDuration(motion.fade_in.into())?;
+      Some(fade_in)
+    };
+
+    Ok(Self {
+      motion,
+      glides,
+      fade_in,
+    })
+  }
+}
+
+/// An animation gliding a size or a position to `target`, an expression
+/// reading `goal`, from wherever it is as it starts.
+fn glide_animation(
+  compositor: &Compositor,
+  glide: &Glide,
+  goal: &CompositionPropertySet,
+  target: &str,
+) -> windows::core::Result<Vector2KeyFrameAnimation> {
+  let animation = compositor.CreateVector2KeyFrameAnimation()?;
+
+  match &glide.curve {
+    GlideCurve::Bezier([x1, y1, x2, y2]) => {
+      let easing = compositor.CreateCubicBezierEasingFunction(
+        Vector2 { X: *x1, Y: *y1 },
+        Vector2 { X: *x2, Y: *y2 },
+      )?;
+      animation.InsertExpressionKeyFrameWithEasingFunction(
+        1.0,
+        &HSTRING::from(target),
+        &easing,
+      )?;
+    }
+    GlideCurve::Steps(steps) => {
+      let linear = compositor.CreateLinearEasingFunction()?;
+      for (time, expression) in glide_key_frames(steps, target) {
+        animation.InsertExpressionKeyFrameWithEasingFunction(
+          time,
+          &HSTRING::from(expression),
+          &linear,
+        )?;
+      }
+    }
+  }
+
+  animation.SetReferenceParameter(h!("goal"), goal)?;
+  animation.SetDuration(glide.duration.into())?;
+  Ok(animation)
+}
+
+/// Key frames of a glide to `target` along `steps`: the part of its
+/// duration gone, and where it is by then. Stops at 0, which a size
+/// overshooting its target could go below.
+fn glide_key_frames<'a>(
+  steps: &'a [f32],
+  target: &'a str,
+) -> impl Iterator<Item = (f32, String)> + 'a {
+  #[allow(clippy::cast_precision_loss)]
+  let time = |step: usize| step as f32 / steps.len() as f32;
+
+  steps.iter().zip(1..).map(move |(progress, step)| {
+    (
+      time(step),
+      format!(
+        "Max(Vector2(0, 0), this.StartingValue \
+          + ({target} - this.StartingValue) * ({progress}))"
+      ),
+    )
+  })
 }
 
 /// The fill color of a drop indicator outlined in `color`.
@@ -1997,8 +2112,7 @@ fn build_drop_indicator_tree(
   compositor: &Compositor,
   hwnd: HWND,
   viewport: &Rect,
-  color: crate::Color,
-  corner_radius: f32,
+  style: DropIndicatorStyle,
 ) -> windows::core::Result<DropIndicatorVisual> {
   // SAFETY: `hwnd` is a valid, already-created top-level window.
   let target = unsafe {
@@ -2008,11 +2122,13 @@ fn build_drop_indicator_tree(
   };
 
   let geometry = compositor.CreateRoundedRectangleGeometry()?;
-  geometry.SetCornerRadius(drop_indicator_corner_radius(corner_radius))?;
-  let fill_brush = compositor
-    .CreateColorBrushWithColor(to_ui_color(drop_indicator_fill(color)))?;
+  geometry
+    .SetCornerRadius(drop_indicator_corner_radius(style.corner_radius))?;
+  let fill_brush = compositor.CreateColorBrushWithColor(to_ui_color(
+    drop_indicator_fill(style.color),
+  ))?;
   let stroke_brush =
-    compositor.CreateColorBrushWithColor(to_ui_color(color))?;
+    compositor.CreateColorBrushWithColor(to_ui_color(style.color))?;
 
   let shape = compositor.CreateSpriteShapeWithGeometry(&geometry)?;
   shape.SetFillBrush(&fill_brush)?;
@@ -2029,27 +2145,8 @@ fn build_drop_indicator_tree(
   goal.InsertVector2(h!("Offset"), Vector2::default())?;
   goal.InsertVector2(h!("Size"), Vector2::default())?;
 
-  let easing = compositor.CreateCubicBezierEasingFunction(
-    Vector2 { X: 0.2, Y: 0.9 },
-    Vector2 { X: 0.3, Y: 1.0 },
-  )?;
-
-  let glide = |property: &HSTRING| {
-    let animation = compositor.CreateVector2KeyFrameAnimation()?;
-    animation.InsertExpressionKeyFrameWithEasingFunction(
-      1.0, property, &easing,
-    )?;
-    animation.SetReferenceParameter(h!("goal"), &goal)?;
-    animation.SetDuration(DROP_INDICATOR_GLIDE.into())?;
-    windows::core::Result::Ok(animation)
-  };
-  let offset_glide = glide(h!("goal.Offset"))?;
-  let size_glide = glide(h!("goal.Size"))?;
-
-  let fade_in = compositor.CreateScalarKeyFrameAnimation()?;
-  fade_in.InsertKeyFrame(0.0, 0.0)?;
-  fade_in.InsertKeyFrame(1.0, 1.0)?;
-  fade_in.SetDuration(DROP_INDICATOR_FADE_IN.into())?;
+  let animations =
+    DropIndicatorAnimations::build(compositor, &goal, style.motion)?;
 
   Ok(DropIndicatorVisual {
     _target: target,
@@ -2058,9 +2155,7 @@ fn build_drop_indicator_tree(
     fill_brush,
     stroke_brush,
     goal,
-    offset_glide,
-    size_glide,
-    fade_in,
+    animations,
   })
 }
 
@@ -2424,9 +2519,28 @@ mod tests {
   use windows::Foundation::Numerics::Vector2;
 
   use super::{
-    glow_pieces, glow_stop_count, glow_stops, rim_geometry, ring_geometry,
-    GlowPiece, Ring,
+    glide_key_frames, glow_pieces, glow_stop_count, glow_stops,
+    rim_geometry, ring_geometry, GlowPiece, Ring,
   };
+
+  #[test]
+  fn a_glide_in_steps_runs_evenly_to_its_target() {
+    let (times, expressions): (Vec<_>, Vec<_>) =
+      glide_key_frames(&[-0.25, 1.5, 0.75, 1.0], "goal.Size").unzip();
+
+    assert_eq!(times, [0.25, 0.5, 0.75, 1.0]);
+    for (expression, progress) in
+      expressions.iter().zip(["-0.25", "1.5", "0.75", "1"])
+    {
+      assert_eq!(
+        *expression,
+        format!(
+          "Max(Vector2(0, 0), this.StartingValue \
+            + (goal.Size - this.StartingValue) * ({progress}))"
+        )
+      );
+    }
+  }
 
   /// A ring's stroke straddles its geometry, so the path sits half a width
   /// inside the overlay on every side and its radius shrinks by that same

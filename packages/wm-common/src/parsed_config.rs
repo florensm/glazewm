@@ -1999,6 +1999,8 @@ pub struct AnimationsConfig {
   /// Animation settings for a window's effects changing as it gains or
   /// loses focus.
   pub focus_change: FocusChangeAnimationConfig,
+  /// Animation settings for the drop indicator.
+  pub drop_indicator: DropIndicatorAnimationConfig,
   /// Particle bursts as windows are resized or closed, and how every
   /// burst looks, the overview's too.
   pub particles: ParticlesConfig,
@@ -2020,6 +2022,7 @@ impl Default for AnimationsConfig {
       window_close: WindowCloseConfig::default(),
       window_minimize: WindowMinimizeConfig::default(),
       focus_change: FocusChangeAnimationConfig::default(),
+      drop_indicator: DropIndicatorAnimationConfig::default(),
       particles: ParticlesConfig::default(),
     }
   }
@@ -2107,6 +2110,29 @@ impl Default for FocusChangeAnimationConfig {
       enabled: true,
       duration_ms: 150,
       easing: EasingFunction::CubicBezier(0.0, 0.0, 0.58, 1.0),
+    }
+  }
+}
+
+/// Animation settings for the drop indicator gliding from one place to the
+/// next as a window is dragged.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(default, rename_all(serialize = "camelCase"))]
+pub struct DropIndicatorAnimationConfig {
+  pub enabled: bool,
+  pub duration_ms: u32,
+  pub easing: EasingFunction,
+  /// How long it fades in as it appears.
+  pub fade_in_ms: u32,
+}
+
+impl Default for DropIndicatorAnimationConfig {
+  fn default() -> Self {
+    DropIndicatorAnimationConfig {
+      enabled: true,
+      duration_ms: 180,
+      easing: EasingFunction::CubicBezier(0.2, 0.9, 0.3, 1.0),
+      fade_in_ms: 120,
     }
   }
 }

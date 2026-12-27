@@ -51,9 +51,9 @@ const Builder = (() => {
   function animation(name, label, def, extra = []) {
     const p = `animations.${name}`;
     return group(label, [
-      { key: `${p}.enabled`, kind: 'bool', def: def.enabled ?? true },
-      { key: `${p}.duration_ms`, kind: 'num', min: 0, max: 1000, step: 10, def: def.duration_ms, help: 'A spring lasts until it settles, whatever this says.' },
-      { key: `${p}.easing`, kind: 'easing', def: def.easing },
+      { key: `${p}.enabled`, kind: 'bool', def: def.enabled ?? true, np: def.np },
+      { key: `${p}.duration_ms`, kind: 'num', min: 0, max: 1000, step: 10, def: def.duration_ms, np: def.np, help: 'A spring lasts until it settles, whatever this says.' },
+      { key: `${p}.easing`, kind: 'easing', def: def.easing, np: def.np },
       ...extra.map((item) => ({ ...item, key: `${p}.${item.key}` })),
     ]);
   }
@@ -197,6 +197,9 @@ const Builder = (() => {
         { key: 'zoom_factor', kind: 'num', min: 0, max: 1, step: 0.05, def: 0, help: 'How far workspaces shrink while sliding.' },
       ]),
       animation('focus_change', 'Focus changing', { duration_ms: 150, easing: 'ease_out' }),
+      animation('drop_indicator', 'Drop indicator', { duration_ms: 180, easing: 'cubic_bezier(0.2, 0.9, 0.3, 1.0)', np: true }, [
+        { key: 'fade_in_ms', kind: 'num', min: 0, max: 1000, step: 10, def: 120, np: true, help: 'How long it fades in as it appears.' },
+      ]),
     ]),
   ];
 

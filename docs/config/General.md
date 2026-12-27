@@ -229,6 +229,8 @@ joins, or an empty workspace.
 - `enabled`: default `true`.
 - `color`: a [color](Colors.md). Default: the focused window's border color.
 
+How it moves is set in [`animations.drop_indicator`](Animations.md#drop-indicator).
+
 ```yaml
 window_behavior:
   drop_indicator:

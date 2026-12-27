@@ -70,8 +70,13 @@ pub use models::*;
 pub use native_surrogate::{NativeSurrogate, SurrogateBatch};
 pub use native_window::*;
 pub use overlays::{
-  backdrop::NativeBackdropOverlay, border::NativeBorderOverlay,
-  drop_indicator::NativeDropIndicator, window::Overlay,
+  backdrop::NativeBackdropOverlay,
+  border::NativeBorderOverlay,
+  drop_indicator::{
+    DropIndicatorMotion, DropIndicatorStyle, Glide, GlideCurve,
+    NativeDropIndicator,
+  },
+  window::Overlay,
 };
 pub use overview::{
   dock::{OverviewArea, OverviewDock, OverviewDockEdge},

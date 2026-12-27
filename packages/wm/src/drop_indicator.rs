@@ -6,6 +6,7 @@ use wm_common::ActiveDragOperation;
 use wm_platform::{NativeDropIndicator, Rect};
 
 use crate::{
+  animation::engine::drop_indicator_motion,
   commands::general::corner_scale,
   layout::window_drop::{tab_bar_at, window_drop},
   models::WindowContainer,
@@ -40,35 +41,37 @@ pub fn sync_drop_indicator(
     .is_some_and(NativeDropIndicator::is_visible);
 
   if is_revealing {
-    let effects = &config.value.window_effects.focused_window;
-    let color = config
-      .value
-      .window_behavior
-      .drop_indicator
-      .color
-      .as_ref()
-      .unwrap_or(&effects.border.color)
-      .resolve();
-    let corner_radius =
-      effects.window_corner_radius_px(corner_scale(window));
+    let style = indicator_style(window, config);
 
     match &mut state.drop_indicator {
-      Some(indicator) => indicator.set_style(color, corner_radius),
-      None => {
-        match NativeDropIndicator::create(&viewport, color, corner_radius)
-        {
-          Ok(indicator) => state.drop_indicator = Some(indicator),
-          Err(err) => {
-            tracing::warn!("Failed to create drop indicator: {err}");
-            return;
-          }
+      Some(indicator) => indicator.set_style(&style),
+      None => match NativeDropIndicator::create(&viewport, &style) {
+        Ok(indicator) => state.drop_indicator = Some(indicator),
+        Err(err) => {
+          tracing::warn!("Failed to create drop indicator: {err}");
+          return;
         }
-      }
+      },
     }
   }
 
   if let Some(indicator) = &mut state.drop_indicator {
     indicator.show(&rect, &viewport, window.native().hwnd());
+  }
+}
+
+/// How the indicator looks and moves while `window` is dragged.
+fn indicator_style(
+  window: &WindowContainer,
+  config: &UserConfig,
+) -> wm_platform::DropIndicatorStyle {
+  let effects = &config.value.window_effects.focused_window;
+  let color = &config.value.window_behavior.drop_indicator.color;
+
+  wm_platform::DropIndicatorStyle {
+    color: color.as_ref().unwrap_or(&effects.border.color).resolve(),
+    corner_radius: effects.window_corner_radius_px(corner_scale(window)),
+    motion: drop_indicator_motion(&config.value.animations.drop_indicator),
   }
 }
 
