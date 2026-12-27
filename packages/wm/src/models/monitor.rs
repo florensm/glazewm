@@ -195,12 +195,14 @@ impl std::fmt::Display for Monitor {
 
 #[cfg(test)]
 mod tests {
-  use wm_platform::MonitorSelector;
+  use wm_common::{GapsConfig, MonitorGapsConfig};
+  use wm_platform::{LengthValue, MonitorSelector, RectDelta};
 
   use crate::{
-    models::{Monitor, NativeMonitorProperties},
+    commands::container::{attach_container, move_container_within_tree},
+    models::{Monitor, NativeMonitorProperties, Workspace},
     test_utils::{mock_config_with, mock_right_monitor},
-    traits::CommonGetters,
+    traits::{CommonGetters, PositionGetters},
     wm_state::WmState,
   };
 
@@ -241,6 +243,57 @@ mod tests {
       assert_eq!(found.map(|found| found.id()), Some(monitor.id()));
     }
     assert!(state.monitor_by_selector(&selector("GSM5B55")).is_none());
+  }
+
+  #[test]
+  fn a_workspace_has_the_outer_gaps_of_the_monitor_it_is_on() {
+    let gap = |px: i32| {
+      let length = LengthValue::from_px(px);
+      RectDelta::new(
+        length.clone(),
+        length.clone(),
+        length.clone(),
+        length,
+      )
+    };
+    let workspace = Workspace::mock()
+      .gaps_config(GapsConfig {
+        outer_gap: gap(10),
+        monitors: vec![MonitorGapsConfig {
+          monitor: MonitorSelector::Name("DISPLAY1".to_string()),
+          outer_gap: Some(gap(50)),
+          single_window_outer_gap: None,
+        }],
+        ..GapsConfig::default()
+      })
+      .call();
+    let left_gap = |monitor: &Monitor| {
+      let rects = (workspace.to_rect(), monitor.to_rect());
+      let (Ok(workspace_rect), Ok(monitor_rect)) = rects else {
+        panic!("expected both rects");
+      };
+      let widest = workspace.max_workspace_rect().expect("a rect");
+      assert_eq!(widest, workspace_rect);
+      workspace_rect.left - monitor_rect.left
+    };
+
+    let (state, [left, right]) = twins();
+    attach_container(
+      &workspace.clone().into(),
+      &left.clone().into(),
+      None,
+    )
+    .expect("a workspace on the left");
+    assert_eq!(left_gap(&left), 10);
+
+    move_container_within_tree(
+      &workspace.clone().into(),
+      &right.clone().into(),
+      0,
+      &state,
+    )
+    .expect("a workspace on the right");
+    assert_eq!(left_gap(&right), 50);
   }
 
   #[test]

@@ -463,6 +463,45 @@ pub struct GapsConfig {
   /// Gap between window and the screen edge if there is only one window
   /// in the workspace
   pub single_window_outer_gap: Option<RectDelta>,
+
+  /// Other outer gaps on some monitors. Each takes the first that names
+  /// it.
+  pub monitors: Vec<MonitorGapsConfig>,
+}
+
+/// Outer gaps on the monitors `monitor` refers to, in place of those of
+/// the `GapsConfig` it is in. Unset, they stay as they are there.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all(serialize = "camelCase"))]
+pub struct MonitorGapsConfig {
+  pub monitor: MonitorSelector,
+
+  #[serde(default)]
+  pub outer_gap: Option<RectDelta>,
+
+  #[serde(default)]
+  pub single_window_outer_gap: Option<RectDelta>,
+}
+
+impl GapsConfig {
+  /// `outer_gap` and `single_window_outer_gap` on the monitor `is_monitor`
+  /// tells its selectors by.
+  #[must_use]
+  pub fn outer_gaps_on(
+    &self,
+    is_monitor: impl Fn(&MonitorSelector) -> bool,
+  ) -> (&RectDelta, Option<&RectDelta>) {
+    let own = self.monitors.iter().find(|own| is_monitor(&own.monitor));
+
+    (
+      own
+        .and_then(|own| own.outer_gap.as_ref())
+        .unwrap_or(&self.outer_gap),
+      own
+        .and_then(|own| own.single_window_outer_gap.as_ref())
+        .or(self.single_window_outer_gap.as_ref()),
+    )
+  }
 }
 
 impl Default for GapsConfig {
@@ -477,6 +516,7 @@ impl Default for GapsConfig {
         LengthValue::from_px(0),
       ),
       single_window_outer_gap: None,
+      monitors: Vec::new(),
     }
   }
 }
@@ -2832,7 +2872,7 @@ mod tests {
     BorderGlowConfig, BorderPosition, Color, EasingFunction, GapsConfig,
     GeneralConfig, GrabAndMoveConfig, GrabDraw, GrabModifier, HotCorner,
     LengthValue, OverviewConfig, OverviewEasing, OverviewLayout,
-    OverviewTransition, ParticlesConfig, ScrollingLayoutConfig,
+    OverviewTransition, ParticlesConfig, RectDelta, ScrollingLayoutConfig,
     SpringParams, WindowEffectConfig, WindowEffectsConfig,
     WorkspaceSwitchAnimationConfig, WorkspaceSwitchStyle,
   };
@@ -3451,6 +3491,45 @@ mod tests {
       .border_reserve(&gaps),
       0.0
     );
+  }
+
+  #[test]
+  fn a_monitor_takes_the_first_outer_gaps_naming_it() {
+    let gap = |px: i32| {
+      let side = format!("{px}px");
+      serde_json::json!({
+        "top": side, "right": side, "bottom": side, "left": side,
+      })
+    };
+    let gaps: GapsConfig = serde_json::from_value(serde_json::json!({
+      "outer_gap": gap(10),
+      "single_window_outer_gap": gap(20),
+      "monitors": [
+        { "monitor": "DEL40A3", "outer_gap": gap(30) },
+        {
+          "monitor": 1,
+          "outer_gap": gap(40),
+          "single_window_outer_gap": gap(50),
+        },
+      ],
+    }))
+    .expect("gaps should parse");
+
+    let on = |number, name| {
+      let (outer, single) =
+        gaps.outer_gaps_on(|monitor| monitor.matches(number, [name]));
+      let px = |gap: &RectDelta| gap.top.to_px(0, None);
+      (px(outer), single.map(px))
+    };
+    assert_eq!(on(0, "GSM5B55"), (10, Some(20)));
+    assert_eq!(on(0, "DEL40A3"), (30, Some(20)));
+    assert_eq!(on(1, "DEL40A3"), (30, Some(20)));
+    assert_eq!(on(1, "GSM5B55"), (40, Some(50)));
+
+    let nameless = serde_json::from_value::<GapsConfig>(
+      serde_json::json!({ "monitors": [{ "outer_gap": gap(10) }] }),
+    );
+    assert!(nameless.is_err());
   }
 
   /// `WindowEffectsConfig` with borders `focused` and `other` px wide.

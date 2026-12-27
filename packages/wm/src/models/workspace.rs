@@ -162,6 +162,21 @@ impl Workspace {
     self.0.borrow_mut().border_inset = border_inset;
   }
 
+  /// `outer_gap` and `single_window_outer_gap` of `gaps_config` on the
+  /// monitor the workspace is on.
+  fn outer_gaps_on_monitor<'a>(
+    &self,
+    gaps_config: &'a GapsConfig,
+  ) -> (&'a RectDelta, Option<&'a RectDelta>) {
+    let monitor = self.monitor();
+
+    gaps_config.outer_gaps_on(|selector| {
+      monitor
+        .as_ref()
+        .is_some_and(|monitor| monitor.matches(selector))
+    })
+  }
+
   /// Effective outer gaps for this workspace.
   ///
   /// Uses `single_window_outer_gap` when the workspace has a single tiling
@@ -170,13 +185,11 @@ impl Workspace {
     let is_single_window = self.tiling_children().nth(1).is_none();
 
     let gaps_config = &self.0.borrow().gaps_config;
+    let (outer_gap, single_gap) = self.outer_gaps_on_monitor(gaps_config);
     let gaps = if is_single_window {
-      gaps_config
-        .single_window_outer_gap
-        .as_ref()
-        .unwrap_or(&gaps_config.outer_gap)
+      single_gap.unwrap_or(outer_gap)
     } else {
-      &gaps_config.outer_gap
+      outer_gap
     };
 
     // TODO: Should this be scaled by the monitor's DPI?
@@ -224,12 +237,13 @@ impl Workspace {
   /// and `single_window_outer_gap` config values.
   pub fn max_workspace_rect(&self) -> anyhow::Result<Rect> {
     let gaps_config = &self.0.borrow().gaps_config;
+    let (outer_gap, single_gap) = self.outer_gaps_on_monitor(gaps_config);
 
     // Get the workspace rect using `outer_gap`.
     let multi_window_rect =
-      self.workspace_rect_with_gap_config(&gaps_config.outer_gap)?;
+      self.workspace_rect_with_gap_config(outer_gap)?;
 
-    let Some(single_gap) = &gaps_config.single_window_outer_gap else {
+    let Some(single_gap) = single_gap else {
       return Ok(multi_window_rect);
     };
 
