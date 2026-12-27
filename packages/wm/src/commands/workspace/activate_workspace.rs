@@ -35,12 +35,8 @@ pub fn activate_workspace(
     .or_else(|| {
       workspace_config
         .bind_to_monitor
-        .and_then(|index| {
-          state
-            .monitors()
-            .into_iter()
-            .find(|monitor| monitor.index() == index as usize)
-        })
+        .as_ref()
+        .and_then(|selector| state.monitor_by_selector(selector))
         .or_else(|| {
           state
             .focused_container()

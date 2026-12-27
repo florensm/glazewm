@@ -8,10 +8,10 @@ use windows::Win32::{
 
 use crate::{
   native_surrogate::is_surrogate,
-  overlays::window::{Overlay, OverlayKind, OverlayWindow},
+  overlays::window::{Overlay, OverlayKind, OverlayWindow, Stacking},
   platform_impl::composition::BorderVisual,
-  BorderGlow, BorderOverlayParams, Color, Rect, StyleBlend,
-  SurrogateBatch,
+  BorderGlow, BorderOverlayParams, BorderPosition, Color, Rect,
+  StyleBlend, SurrogateBatch,
 };
 
 /// Computes the overlay's own rect: `window_rect` outset by `outset` (see
@@ -110,26 +110,33 @@ fn apply_hole_region(
 }
 
 /// The radius to round the hole-punch's inner edge to, so it stays
-/// concentric with the ring's own outer `corner_radius` (itself outset by
-/// `width` from the tracked window's edge, and reaching `overlap` inside
-/// it). Clamped to zero (a square hole) if the band alone would already
-/// exceed the outer radius.
+/// concentric with the ring's own outer `corner_radius`, in from which the
+/// ring's band reaches. Clamped to zero (a square hole) if the band alone
+/// would already exceed the outer radius.
 fn inner_hole_radius(params: &BorderOverlayParams) -> i32 {
   #[allow(clippy::cast_possible_truncation)]
   {
-    (params.corner_radius - params.width - params.overlap)
+    (params.corner_radius - params.ring_outset() - params.ring_inset())
       .max(0.0)
       .round() as i32
   }
 }
 
 /// How far in from the overlay's outer edge the hole-punch starts: its
-/// extent, plus the band's overlap under the window, which the region
-/// must keep or it would clip that part of the ring away.
+/// extent, plus the part of the band past the window's edge, which the
+/// region must keep or it would clip that part of the ring away.
 fn hole_outset(params: &BorderOverlayParams) -> i32 {
   #[allow(clippy::cast_possible_truncation)]
   {
-    (params.extent() + params.overlap.max(0.0)).round() as i32
+    (params.extent() + params.ring_inset().max(0.0)).round() as i32
+  }
+}
+
+/// Side of its window a ring drawn as `position` says is kept on.
+fn stacking(position: BorderPosition) -> Stacking {
+  match position {
+    BorderPosition::Outside => Stacking::Behind,
+    BorderPosition::Inside => Stacking::InFront,
   }
 }
 
@@ -143,7 +150,8 @@ fn hole_outset(params: &BorderOverlayParams) -> i32 {
 /// reach on every side, or by the larger `reserve` of the window's styles
 /// (see `BorderOverlayParams::extent`), and positioned directly behind an
 /// `anchor` window in z-order -- same pairing mechanism
-/// [`NativeBackdropOverlay`] uses.
+/// [`NativeBackdropOverlay`] uses. A ring over the window's own edge
+/// (`BorderPosition::Inside`) goes directly in front of `anchor` instead.
 ///
 /// Renders through a `Windows.UI.Composition` pipeline, which strokes a
 /// rounded rectangle directly ([`BorderVisual`]) and leaves the interior
@@ -177,7 +185,7 @@ pub struct NativeBorderOverlay {
 
   /// `(width, height, outset, inner_radius, cut)` of the picture-frame
   /// region last applied, or `None` when the window currently has none --
-  /// before the first application, or for as long as it is behind a
+  /// before the first application, or for as long as it is by a
   /// surrogate without `bounds`.
   ///
   /// Skips redundant `SetWindowRgn` calls when a reposition doesn't
@@ -205,10 +213,10 @@ pub struct NativeBorderOverlay {
   /// Whether `slide` is shown in place of this ring.
   is_sliding: bool,
 
-  /// Anchor last classified by [`behind_surrogate`], and whether it is a
+  /// Anchor last classified by [`is_by_surrogate`], and whether it is a
   /// surrogate, so the class lookup runs once per anchor change.
   ///
-  /// [`behind_surrogate`]: NativeBorderOverlay::behind_surrogate
+  /// [`is_by_surrogate`]: NativeBorderOverlay::is_by_surrogate
   classified_anchor: (isize, bool),
 
   /// Whether the ring is parked for a workspace switch. See [`park`].
@@ -238,13 +246,13 @@ impl NativeBorderOverlay {
   /// Applied so the overlay stays out of `WindowFromPoint`. See
   /// [`apply_hole_region`].
   fn refresh_hole(&mut self, outer: &Rect) {
-    // Behind a surrogate the outlined window is cloaked and the surrogate,
+    // By a surrogate the outlined window is cloaked and the surrogate,
     // equally unanswering, already covers the hole for point queries, so
     // the region changes nothing there. Reshaping it on every frame of a
     // resize was most of the per-frame overlay cost, so the animation runs
-    // without one; the first placement behind anything else restores it.
+    // without one; the first placement by anything else restores it.
     // A cut ring keeps it, since past its bounds no surrogate covers it.
-    if self.behind_surrogate() && self.bounds.is_none() {
+    if self.is_by_surrogate() && self.bounds.is_none() {
       self.clear_region();
       return;
     }
@@ -274,9 +282,9 @@ impl NativeBorderOverlay {
     self.hole_shape = Some(shape);
   }
 
-  /// Whether the overlay is currently anchored behind a surrogate, i.e.
+  /// Whether the overlay is currently anchored to a surrogate, i.e.
   /// tracks a window mid-animation.
-  fn behind_surrogate(&mut self) -> bool {
+  fn is_by_surrogate(&mut self) -> bool {
     let anchor = self.window.anchor();
 
     if self.classified_anchor.0 != anchor.0 {
@@ -346,7 +354,7 @@ impl NativeBorderOverlay {
     anchor: HWND,
   ) {
     // A slide or parking is ended by `track`, outside the batch.
-    if !self.window.is_placed_behind(anchor)
+    if !self.window.is_placed_at(anchor)
       || self.is_sliding
       || self.parking != Parking::Off
     {
@@ -387,8 +395,7 @@ impl NativeBorderOverlay {
   }
 
   /// Repositions and resizes the overlay to track `window_rect` (outset by
-  /// the current border width), keeping it directly behind `anchor`, and
-  /// ensures it's shown.
+  /// its extent), keeping it right by `anchor`, and ensures it's shown.
   ///
   /// No-op if neither `window_rect` nor `anchor` changed and the overlay
   /// is already visible.
@@ -410,7 +417,7 @@ impl NativeBorderOverlay {
   }
 
   /// Parks the ring for a workspace switch at `window_rect`, where its
-  /// window rests, behind `anchor`: a surrogate carries a copy of it (a
+  /// window rests, by `anchor`: a surrogate carries a copy of it (a
   /// thumbnail of this overlay's window) with the window instead, and the
   /// ring itself stays put. With `conceal`, it is concealed at once (see
   /// [`conceal`]); a ring already concealed stays so either way.
@@ -455,16 +462,16 @@ impl NativeBorderOverlay {
   }
 
   /// How far in from its outer edge each corner of the ring reaches: its
-  /// extent and overlap, plus the inner curve, which bends into the
-  /// tracked window's frame, plus a pixel or two of anti-aliasing. A copy
-  /// cut there can stretch its edges without bending its corners.
+  /// extent and how far in it goes, plus the inner curve, which bends into
+  /// the tracked window's frame, plus a pixel or two of anti-aliasing. A
+  /// copy cut there can stretch its edges without bending its corners.
   #[must_use]
   pub fn corner_reach(&self) -> i32 {
+    let band = self.params.extent() + self.params.ring_inset().max(0.0);
     #[allow(clippy::cast_possible_truncation)]
-    let outset =
-      (self.params.extent() + self.params.overlap.max(0.0)).ceil() as i32;
+    let band = band.ceil() as i32;
 
-    outset + inner_hole_radius(&self.params) + 2
+    band + inner_hole_radius(&self.params) + 2
   }
 
   /// Creates a ring parked at `window_rect` (see [`park`]), concealed
@@ -497,6 +504,7 @@ impl NativeBorderOverlay {
 
     let mut window =
       OverlayWindow::create(OverlayKind::Border, &outer, anchor)?;
+    window.set_stacking(stacking(params.position));
     if parking == Parking::Concealed {
       window.set_alpha(0)?;
     }
@@ -551,15 +559,15 @@ impl NativeBorderOverlay {
     }
   }
 
-  /// Places the ring's window at `window_rect` behind `anchor`, leaving
-  /// any parking as it is.
+  /// Places the ring's window at `window_rect` by `anchor`, leaving any
+  /// parking as it is.
   fn place_ring(&mut self, window_rect: &Rect, anchor: HWND) {
     if self.is_sliding {
       self.end_slide(window_rect, anchor);
       return;
     }
 
-    if self.window.is_placed_behind(anchor) && &self.rect == window_rect {
+    if self.window.is_placed_at(anchor) && &self.rect == window_rect {
       return;
     }
 
@@ -613,9 +621,10 @@ impl NativeBorderOverlay {
     }
   }
 
-  /// Updates the border width, its overlap under the window, the glow and
-  /// the `reserve` the overlay's window is sized for (see
-  /// `BorderOverlayParams::extent`).
+  /// Takes the border width, its overlap under the window, the glow, the
+  /// `reserve` the overlay's window is sized for (see
+  /// `BorderOverlayParams::extent`) and the side of the window it goes on
+  /// from `params`.
   ///
   /// The ring's stroke and the glow's bands are redrawn inside the window
   /// as it is. The window itself is resized only when its extent changes,
@@ -630,37 +639,44 @@ impl NativeBorderOverlay {
   /// room for any extent, so only that ring is moved, and this one is
   /// laid out anew as the slide ends.
   #[allow(clippy::float_cmp)]
-  fn set_widths(
-    &mut self,
-    width: f32,
-    overlap: f32,
-    glow: BorderGlow,
-    reserve: f32,
-  ) {
+  fn set_widths(&mut self, params: &BorderOverlayParams) {
     let extent = self.params.extent();
-    let is_redrawn = self.params.width != width
-      || self.params.overlap != overlap
-      || self.params.glow.reach != glow.reach
-      || self.params.reserve != reserve;
-    self.params.glow = glow;
+    let is_restacked = self.params.position != params.position;
+    let is_redrawn = is_restacked
+      || self.params.width != params.width
+      || self.params.overlap != params.overlap
+      || self.params.glow.reach != params.glow.reach
+      || self.params.reserve != params.reserve;
+    self.params.glow = params.glow;
     if !is_redrawn {
       return;
     }
-    self.params.width = width;
-    self.params.overlap = overlap;
-    self.params.reserve = reserve;
+    self.params.position = params.position;
+    self.params.width = params.width;
+    self.params.overlap = params.overlap;
+    self.params.reserve = params.reserve;
 
     let margin = self.params.margin();
     for visual in self.visuals() {
-      if let Err(e) = visual.set_widths(width, overlap, glow.reach, margin)
-      {
+      if let Err(e) = visual.set_widths(
+        params.width,
+        params.overlap,
+        params.glow.reach,
+        margin,
+      ) {
         tracing::warn!(
           "Border overlay composition width update failed: {e}."
         );
       }
     }
 
-    if self.params.extent() == extent {
+    let stacking = stacking(params.position);
+    self.window.set_stacking(stacking);
+    if let Some(slide) = &mut self.slide {
+      slide.window.set_stacking(stacking);
+    }
+
+    if self.params.extent() == extent && !is_restacked {
       // The hole stays concentric with the ring's inner edge.
       if !self.is_sliding {
         self.refresh_hole(&self.outer_rect());
@@ -831,7 +847,7 @@ impl NativeBorderOverlay {
     true
   }
 
-  /// Swaps this ring back in for the slide ring, at `window_rect` behind
+  /// Swaps this ring back in for the slide ring, at `window_rect` by
   /// `anchor`.
   ///
   /// This ring sat hidden since the slide began at the rect its window had
@@ -902,8 +918,9 @@ impl SlideRing {
     params: BorderOverlayParams,
     anchor: HWND,
   ) -> crate::Result<Self> {
-    let window =
+    let mut window =
       OverlayWindow::create(OverlayKind::Border, viewport, anchor)?;
+    window.set_stacking(stacking(params.position));
     let composition =
       BorderVisual::create(window.hwnd(), viewport, params)?;
 
@@ -979,12 +996,7 @@ impl Overlay for NativeBorderOverlay {
     let _scope = crate::perf::scope(crate::perf::Stage::OverlayBlend);
     let params = blend.from.lerp(&blend.to, blend.t);
     self.set_colors(params.color, params.highlight, params.rim);
-    self.set_widths(
-      params.width,
-      params.overlap,
-      params.glow,
-      params.reserve,
-    );
+    self.set_widths(&params);
     self.set_corner_radius(params.corner_radius);
     self.set_opacity(params.opacity);
     self.set_glow(BorderGlow::band_opacities(
@@ -1034,6 +1046,15 @@ impl Overlay for NativeBorderOverlay {
       }
       _ => self.window.sync_z_order(anchor, force),
     }
+  }
+
+  fn front_anchor(&self) -> Option<HWND> {
+    let window = match &self.slide {
+      Some(slide) if self.is_sliding => &slide.window,
+      _ => &self.window,
+    };
+    (self.params.position == BorderPosition::Inside)
+      .then(|| window.anchor())
   }
 
   /// A concealed ring is shown, but not seen.

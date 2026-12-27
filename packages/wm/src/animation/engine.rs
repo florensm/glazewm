@@ -1,6 +1,7 @@
 use std::time::{Duration, Instant};
 
-use wm_common::EasingFunction;
+use wm_common::{DropIndicatorAnimationConfig, EasingFunction};
+use wm_platform::{DropIndicatorMotion, Glide, GlideCurve};
 
 /// Calculates the animation progress at an explicit `now` instant (0.0 to
 /// 1.0).
@@ -45,6 +46,50 @@ pub fn apply_easing(progress: f32, easing: &EasingFunction) -> f32 {
       spring.value_at(progress * spring.duration().as_secs_f32())
     }
   }
+}
+
+/// How the drop indicator moves when set up as `config`.
+pub fn drop_indicator_motion(
+  config: &DropIndicatorAnimationConfig,
+) -> DropIndicatorMotion {
+  let ms = |ms| if config.enabled { ms } else { 0 };
+
+  DropIndicatorMotion {
+    glide: glide(ms(config.duration_ms), &config.easing),
+    fade_in: Duration::from_millis(ms(config.fade_in_ms).into()),
+  }
+}
+
+/// Steps a glide is given in when the compositor can't draw its curve.
+const GLIDE_STEPS: u16 = 60;
+
+/// A motion of `duration_ms` along `easing`, for the compositor to play.
+/// `None` if it takes no time.
+fn glide(duration_ms: u32, easing: &EasingFunction) -> Option<Glide> {
+  let duration_ms = easing.duration_ms(duration_ms);
+  if duration_ms == 0 {
+    return None;
+  }
+
+  let curve = match easing {
+    EasingFunction::CubicBezier(x1, y1, x2, y2)
+      if !easing.can_overshoot() =>
+    {
+      GlideCurve::Bezier([*x1, *y1, *x2, *y2])
+    }
+    _ => GlideCurve::Steps(
+      (1..=GLIDE_STEPS)
+        .map(|step| {
+          apply_easing(f32::from(step) / f32::from(GLIDE_STEPS), easing)
+        })
+        .collect(),
+    ),
+  };
+
+  Some(Glide {
+    duration: Duration::from_millis(duration_ms.into()),
+    curve,
+  })
 }
 
 /// Evaluates a CSS cubic bezier at the given `x` progress (0.0 to 1.0).
@@ -96,7 +141,7 @@ fn ease_out_spring(t: f32) -> f32 {
 
 #[cfg(test)]
 mod tests {
-  use wm_platform::Rect;
+  use wm_platform::{Rect, SpringParams};
 
   use super::*;
 
@@ -132,6 +177,61 @@ mod tests {
           "{easing:?} at {t}: {actual} vs {expected}"
         );
       }
+    }
+  }
+
+  #[test]
+  fn the_drop_indicator_moves_as_set() {
+    let default = DropIndicatorAnimationConfig::default();
+    assert_eq!(
+      drop_indicator_motion(&default),
+      DropIndicatorMotion {
+        glide: Some(Glide {
+          duration: Duration::from_millis(180),
+          curve: GlideCurve::Bezier([0.2, 0.9, 0.3, 1.0]),
+        }),
+        fade_in: Duration::from_millis(120),
+      }
+    );
+
+    let off = DropIndicatorAnimationConfig {
+      enabled: false,
+      ..default
+    };
+    assert_eq!(
+      drop_indicator_motion(&off),
+      DropIndicatorMotion {
+        glide: None,
+        fade_in: Duration::ZERO,
+      }
+    );
+  }
+
+  #[test]
+  fn glides_ease_as_the_wm_would() {
+    let bezier = |y2| EasingFunction::CubicBezier(0.2, 0.9, 0.3, y2);
+    let spring = SpringParams {
+      damping_ratio: 0.5,
+      ..SpringParams::default()
+    };
+    for (easing, duration) in [
+      (bezier(1.4), Duration::from_millis(180)),
+      (EasingFunction::EaseOutSpring, Duration::from_millis(180)),
+      (EasingFunction::Spring(spring), spring.duration()),
+    ] {
+      let glide = glide(180, &easing).expect("a glide");
+      assert_eq!(glide.duration.as_millis(), duration.as_millis());
+
+      let GlideCurve::Steps(steps) = glide.curve else {
+        panic!("{easing:?} isn't given in steps");
+      };
+      assert!((steps[29] - apply_easing(0.5, &easing)).abs() < 1e-6);
+      assert!(steps.iter().any(|&step| step > 1.0), "{easing:?}");
+      assert!((steps[59] - 1.0).abs() < 1e-6, "{easing:?}");
+    }
+
+    for easing in [bezier(1.0), EasingFunction::Spring(spring)] {
+      assert_eq!(glide(0, &easing), None);
     }
   }
 

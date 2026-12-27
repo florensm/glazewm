@@ -11,19 +11,21 @@
 /// `lib.rs` for normal builds and the separate `test.rs` harness,
 /// which only declares a subset of modules but always re-exports
 /// `models::*`.
-use crate::Color;
+use crate::{BorderPosition, Color};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BorderOverlayParams {
   /// Color of the border ring.
   pub color: Color,
+  /// Whether the ring goes around the window or over its edge.
+  pub position: BorderPosition,
   /// Ring thickness, in physical pixels.
   pub width: f32,
   /// How far the ring also reaches in under the window's edge, in
   /// physical pixels. Hidden behind an opaque edge; fills in one the
   /// window leaves see-through (Mica, acrylic), which would otherwise
   /// show the wallpaper between window and ring. Doesn't move the outer
-  /// edge.
+  /// edge. Unused for a ring over the window's edge.
   pub overlap: f32,
   /// Corner radius, in pixels, of the ring's outer edge.
   pub corner_radius: f32,
@@ -123,6 +125,7 @@ impl BorderOverlayParams {
   pub fn lerp(&self, to: &Self, t: f32) -> Self {
     Self {
       color: self.color.lerp(&to.color, t),
+      position: to.position,
       width: crate::lerp_f32(self.width, to.width, t),
       overlap: crate::lerp_f32(self.overlap, to.overlap, t),
       corner_radius: crate::lerp_f32(
@@ -146,10 +149,25 @@ impl BorderOverlayParams {
     }
   }
 
+  /// How far the ring reaches out past the window's edge.
+  #[must_use]
+  pub fn ring_outset(&self) -> f32 {
+    self.position.outset(self.width)
+  }
+
+  /// How far the ring reaches in from the window's edge.
+  #[must_use]
+  pub fn ring_inset(&self) -> f32 {
+    match self.position {
+      BorderPosition::Outside => self.overlap,
+      BorderPosition::Inside => self.width,
+    }
+  }
+
   /// How far the ring and its glow reach past the window.
   #[must_use]
   pub fn outset(&self) -> f32 {
-    self.width + self.glow.reach
+    self.ring_outset() + self.glow.reach
   }
 
   /// How far its overlay's window reaches past the window: its `reserve`,
@@ -207,6 +225,7 @@ mod tests {
         b: 200,
         a: 128,
       },
+      position: BorderPosition::Outside,
       width: 2.0,
       overlap: 0.0,
       corner_radius: 0.0,
@@ -308,6 +327,29 @@ mod tests {
     };
 
     assert!((params.outset() - 8.0).abs() < f32::EPSILON);
+  }
+
+  #[test]
+  fn a_ring_over_the_edge_reaches_in_only() {
+    let around = BorderOverlayParams {
+      overlap: 1.0,
+      ..params(0.0)
+    };
+    let over = BorderOverlayParams {
+      position: BorderPosition::Inside,
+      ..around
+    };
+
+    assert_eq!((around.ring_outset(), around.ring_inset()), (2.0, 1.0));
+    assert_eq!((over.ring_outset(), over.ring_inset()), (0.0, 2.0));
+    assert!(over.outset().abs() < f32::EPSILON);
+
+    // Its glow still goes around the window.
+    let glowing = BorderOverlayParams {
+      glow: glow(6.0, 0.5),
+      ..over
+    };
+    assert!((glowing.outset() - 6.0).abs() < f32::EPSILON);
   }
 
   #[test]

@@ -57,9 +57,10 @@ pub struct OverviewScreen {
 
   pub scale_factor: f32,
 
-  /// The monitor's number, from 0 left to right, as `bind_to_monitor`
-  /// counts.
+  /// The monitor's number, from 0 left to right, and its device's names,
+  /// for a `MonitorSelector` to match.
   pub number: usize,
+  pub names: Vec<String>,
 
   /// The focused monitor, where the keyboard starts.
   pub is_focused: bool,

@@ -27,4 +27,15 @@ impl NativeMonitorProperties {
       scale_factor: native_display.scale_factor()?,
     })
   }
+
+  /// What a `MonitorSelector` may name it by.
+  pub fn names(&self) -> impl Iterator<Item = &str> {
+    [
+      self.hardware_id.as_deref(),
+      Some(self.device_name.as_str()),
+      self.device_path.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+  }
 }

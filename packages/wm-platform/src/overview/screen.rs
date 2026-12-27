@@ -280,7 +280,7 @@ impl Screen {
       .iter()
       .filter(|workspace| !workspace.is_new && !workspace.is_special)
       .count();
-    self.arrangement = style.cards.for_screen(screen.number, workspaces);
+    self.arrangement = style.cards.for_screen(screen, workspaces);
     self.panel_look =
       PanelLook::new(&style.panel, style.text, self.scale_factor);
     let top = self.panel_look.map_or(0.0, |panel| panel.header_room());

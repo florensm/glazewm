@@ -178,25 +178,42 @@ impl Workspace {
       })
   }
 
+  /// `outer_gap` and `single_window_outer_gap` of `gaps_config` on the
+  /// monitor the workspace is on.
+  fn outer_gaps_on_monitor<'a>(
+    &self,
+    gaps_config: &'a GapsConfig,
+  ) -> (&'a RectDelta, Option<&'a RectDelta>) {
+    let monitor = self.monitor();
+
+    gaps_config.outer_gaps_on(|selector| {
+      monitor
+        .as_ref()
+        .is_some_and(|monitor| monitor.matches(selector))
+    })
+  }
+
   /// Effective outer gaps for this workspace.
   ///
   /// Uses `single_window_outer_gap` when the workspace has a single tile,
   /// otherwise falls back to `outer_gap`.
   pub fn outer_gaps(&self) -> RectDelta {
     let gaps_config = &self.0.borrow().gaps_config;
+    let (outer_gap, single_gap) = self.outer_gaps_on_monitor(gaps_config);
 
     // TODO: Should this be scaled by the monitor's DPI?
-    match &gaps_config.single_window_outer_gap {
+    match single_gap {
       Some(gap) if self.tiles().nth(1).is_none() => gap.clone(),
-      _ => gaps_config.outer_gap.clone(),
+      _ => outer_gap.clone(),
     }
   }
 
   /// The rect it has while it has more than one tile.
   pub fn multi_window_rect(&self) -> anyhow::Result<Rect> {
-    self.workspace_rect_with_gap_config(
-      &self.0.borrow().gaps_config.outer_gap,
-    )
+    let gaps_config = &self.0.borrow().gaps_config;
+    let (outer_gap, _) = self.outer_gaps_on_monitor(gaps_config);
+
+    self.workspace_rect_with_gap_config(outer_gap)
   }
 
   /// Horizontal and vertical gaps between its tiles, in pixels.
@@ -248,9 +265,10 @@ impl Workspace {
   /// and `single_window_outer_gap` config values.
   pub fn max_workspace_rect(&self) -> anyhow::Result<Rect> {
     let gaps_config = &self.0.borrow().gaps_config;
+    let (_, single_gap) = self.outer_gaps_on_monitor(gaps_config);
     let multi_window_rect = self.multi_window_rect()?;
 
-    let Some(single_gap) = &gaps_config.single_window_outer_gap else {
+    let Some(single_gap) = single_gap else {
       return Ok(multi_window_rect);
     };
 

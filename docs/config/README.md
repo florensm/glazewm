@@ -67,6 +67,18 @@ monitor, unless an option says otherwise.
 
 **Colors**: see [Colors](Colors.md).
 
+**Monitors** are a number or a name:
+
+- `0`, `1`, ...: numbered left to right, so the numbers shift as monitors are connected or
+  rearranged.
+- `"DEL40A3"`: the hardware ID, which a monitor keeps on any port. Two of one model share it.
+- `"DISPLAY1"`: the device name. Windows may hand these out anew.
+- `"\\\\?\\DISPLAY#DEL40A3#5&1234abcd&0&UID256#{e6f07b5f-...}"`: the device path, which tells two of
+  one model apart.
+
+`glazewm query monitors` lists them as `hardwareId`, `deviceName` and `devicePath`; copy them with
+their quotes. Upper and lower case are the same.
+
 **Durations** are in milliseconds, e.g. `duration_ms: 150`.
 
 **Easings**: see [Animations](Animations.md#easing).

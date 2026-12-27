@@ -90,7 +90,7 @@ with the card: the selected window the focused window's border, the others the b
 unfocused (urgent or other). The cards not selected on the selection's screen dim a little.
 On close, the marks go but the border of the window focused then, so the zoom lands on the
 desktop as it looks. A fullscreen window's border is left out with
-`hide_border_on_fullscreen`, as on the desktop.
+`hide_border_on_fullscreen`, or drawn `inside` (`border_position`), as on the desktop.
 
 ### Keyboard
 

@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Color, SpringParams};
+use crate::{Color, MonitorSelector, OverviewScreen, SpringParams};
 
 /// A card's place in the layout. Unset fields keep the place before it in
 /// the chain from the front card.
@@ -1009,8 +1009,8 @@ impl OverviewEasing {
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, rename_all(serialize = "camelCase"))]
 pub struct OverviewLayoutRule {
-  /// The monitor, numbered from 0 left to right; `None` for any.
-  pub monitor: Option<u32>,
+  /// The monitor; `None` for any.
+  pub monitor: Option<MonitorSelector>,
 
   /// Fewest workspaces on the monitor it applies with; `None` for any.
   pub min_workspaces: Option<u32>,
@@ -1022,18 +1022,23 @@ pub struct OverviewLayoutRule {
 }
 
 impl OverviewLayoutRule {
-  /// Whether it applies to monitor `monitor` with `workspaces` workspaces.
+  /// Whether it applies to `screen`'s monitor with `workspaces`
+  /// workspaces.
   #[must_use]
-  pub fn applies(&self, monitor: usize, workspaces: usize) -> bool {
+  pub fn applies(
+    &self,
+    screen: &OverviewScreen,
+    workspaces: usize,
+  ) -> bool {
     let fits = |bound: Option<u32>, check: fn(usize, usize) -> bool| {
       bound.is_none_or(|bound| {
         usize::try_from(bound).is_ok_and(|bound| check(workspaces, bound))
       })
     };
-    self
-      .monitor
-      .is_none_or(|wanted| usize::try_from(wanted) == Ok(monitor))
-      && fits(self.min_workspaces, |count, min| count >= min)
+    self.monitor.as_ref().is_none_or(|monitor| {
+      monitor
+        .matches(screen.number, screen.names.iter().map(String::as_str))
+    }) && fits(self.min_workspaces, |count, min| count >= min)
       && fits(self.max_workspaces, |count, max| count <= max)
   }
 }
@@ -1162,15 +1167,19 @@ impl Default for OverviewCards {
 }
 
 impl OverviewCards {
-  /// These cards as monitor `monitor` with `workspaces` workspaces shows
+  /// These cards as `screen`'s monitor with `workspaces` workspaces shows
   /// them: with the layout of the first rule that applies.
   #[must_use]
-  pub fn for_screen(&self, monitor: usize, workspaces: usize) -> Self {
+  pub fn for_screen(
+    &self,
+    screen: &OverviewScreen,
+    workspaces: usize,
+  ) -> Self {
     let mut cards = self.clone();
     if let Some(rule) = self
       .layout_rules
       .iter()
-      .find(|rule| rule.applies(monitor, workspaces))
+      .find(|rule| rule.applies(screen, workspaces))
     {
       cards.layout = rule.layout.clone();
     }
@@ -1275,7 +1284,7 @@ mod tests {
     OverviewCurve, OverviewEasing, OverviewEasingPreset, OverviewLayout,
     OverviewLayoutRule, OverviewTransition,
   };
-  use crate::SpringParams;
+  use crate::{MonitorSelector, OverviewScreen, SpringParams};
 
   #[test]
   fn settings_are_kept_within_their_ranges() {
@@ -1303,8 +1312,13 @@ mod tests {
       layout: layout(3),
       layout_rules: vec![
         OverviewLayoutRule {
-          monitor: Some(1),
+          monitor: Some(MonitorSelector::Number(1)),
           layout: layout(1),
+          ..OverviewLayoutRule::default()
+        },
+        OverviewLayoutRule {
+          monitor: Some(MonitorSelector::Name("DEL40A3".to_string())),
+          layout: layout(2),
           ..OverviewLayoutRule::default()
         },
         OverviewLayoutRule {
@@ -1316,9 +1330,17 @@ mod tests {
       ],
       ..OverviewCards::default()
     };
-    let columns = |monitor, workspaces| {
-      cards.for_screen(monitor, workspaces).layout.columns
+    let named = |number, names: &[&str], workspaces| {
+      let screen = OverviewScreen {
+        number,
+        names: names.iter().map(ToString::to_string).collect(),
+        ..OverviewScreen::default()
+      };
+      cards.for_screen(&screen, workspaces).layout.columns
     };
+    let columns = |number, workspaces| named(number, &[], workspaces);
+    assert_eq!(named(3, &["DEL40A3", r"\\.\DISPLAY1"], 3), 2);
+    assert_eq!(named(3, &["GSM5B55"], 3), 4);
     assert_eq!(columns(1, 3), 1);
     assert_eq!(columns(0, 3), 4);
     assert_eq!(columns(0, 2), 4);

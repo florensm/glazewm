@@ -183,14 +183,6 @@
     };
   }
 
-  // Widest border either look draws, which `reserve_border_space` keeps
-  // inside the tiles.
-  const reserved = () => {
-    if (!state['window_effects.reserve_border_space']) return 0;
-    const width = (name) => (state[`window_effects.${name}.border.enabled`] ? state[`window_effects.${name}.border.width`] : 0);
-    return Math.max(width('focused_window'), width('other_windows'));
-  };
-
   function tabBar(el, rect, px, count, active) {
     const height = state['stack.tab_bar_height'];
     if (!height) return rect;
@@ -246,7 +238,8 @@
     const desk = $('desk');
     desk.querySelectorAll('.win').forEach((el) => el.remove());
     const px = desk.clientWidth / B.MONITOR.w;
-    const inset = reserved();
+    const inset = B.borderInset(state);
+    const isInside = B.borderPosition(state) === 'inside';
     for (const item of items) {
       if (item.hidden) continue;
       const l = look(item.focus);
@@ -292,11 +285,12 @@
         const ring = document.createElement('div');
         ring.className = 'ring';
         const w = l.borderWidth;
-        const radius = l.borderRadius ?? l.corner + w;
+        const out = isInside ? 0 : w;
+        const radius = l.borderRadius ?? l.corner + out;
         const color = l.borderColor;
         const lit = mix(color, [255, 255, 255, color[3]], l.highlight);
         Object.assign(ring.style, {
-          left: `${-w * px}px`, top: `${(windowRect.y - w) * px}px`, width: `${(rect.w + 2 * w) * px}px`, height: `${(windowRect.h + 2 * w) * px}px`,
+          left: `${-out * px}px`, top: `${(windowRect.y - out) * px}px`, width: `${(rect.w + 2 * out) * px}px`, height: `${(windowRect.h + 2 * out) * px}px`,
           borderWidth: `${Math.max(w * px, 0.75)}px`, borderColor: css(color), borderTopColor: css(lit),
           borderRadius: `${radius * px}px`,
           boxShadow: [
@@ -508,7 +502,12 @@
       for (const option of item.options) {
         const b = document.createElement('button');
         b.textContent = option; b.setAttribute('aria-pressed', String(option === value));
-        b.onclick = () => { seg.querySelectorAll('button').forEach((x) => x.setAttribute('aria-pressed', String(x === b))); set(option); };
+        b.onclick = () => {
+          // Pressing an optional one's choice again unsets it.
+          const v = item.optional && state[item.key] === option ? null : option;
+          seg.querySelectorAll('button').forEach((x) => x.setAttribute('aria-pressed', String(x === b && v !== null)));
+          set(v);
+        };
         seg.append(b);
       }
       ctl.append(seg);

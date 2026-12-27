@@ -54,7 +54,8 @@ special_workspace:
 workspaces:
   # Each can also set:
   #   display_name: "Web"     # Shown instead of the name, e.g. in bars.
-  #   bind_to_monitor: 0      # Monitor index, left to right.
+  #   bind_to_monitor: 0      # A number, left to right, or a name such as
+  #                           # "DEL40A3" (see `glazewm query monitors`).
   #   keep_alive: true        # Kept even while empty and not shown.
   #   layout: "scrolling"     # Overrides `general.default_layout`.
   - name: "1"

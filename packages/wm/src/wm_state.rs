@@ -275,6 +275,17 @@ impl WmState {
     self.root_container.monitors()
   }
 
+  /// The monitor `selector` refers to, the leftmost if several match.
+  pub fn monitor_by_selector(
+    &self,
+    selector: &wm_platform::MonitorSelector,
+  ) -> Option<Monitor> {
+    self
+      .monitors()
+      .into_iter()
+      .find(|monitor| monitor.matches(selector))
+  }
+
   pub fn workspaces(&self) -> Vec<Workspace> {
     self
       .monitors()

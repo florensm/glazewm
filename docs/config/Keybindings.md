@@ -104,7 +104,7 @@ The default `keybinds.yaml` binds most of these. Arguments in `<>`.
 | `focus --next-empty-workspace` | An empty workspace, made if needed with dynamic workspaces. |
 | `focus --special-workspace` | Summon the special workspace, or go back. |
 | `focus --urgent-window` | The window that last asked for attention. |
-| `focus --monitor <index>` | A monitor, 0 being the leftmost. |
+| `focus --monitor <monitor>` | A [monitor](README.md#values): a name, or a number, 0 being the leftmost. |
 | `move --direction <dir>` | Move the window that way. |
 | `move --workspace <name>` | Send the window to a workspace. Also takes the other `focus` workspace flags. |
 | `move-workspace --direction <dir>` | Move the workspace to the monitor that way. |

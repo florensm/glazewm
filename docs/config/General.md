@@ -173,6 +173,27 @@ gaps:
     left: "400px"
 ```
 
+### Monitors
+
+Other outer gaps on some monitors, e.g. room for a bar on one of them. Default: none.
+
+- `monitor`: the [monitor](README.md#values): a name, or a number from `0`, left to right.
+- `outer_gap`, `single_window_outer_gap`: as above, on this monitor. Left out, they stay as set
+  for all monitors.
+
+Each monitor takes the first entry that matches it.
+
+```yaml
+gaps:
+  monitors:
+    - monitor: "DEL40A3"
+      outer_gap:
+        top: "60px"
+        right: "20px"
+        bottom: "20px"
+        left: "20px"
+```
+
 ## Window behavior
 
 ```yaml
@@ -208,6 +229,8 @@ gets when dropped there, or the stack it joins. See
 
 - `enabled`: default `true`.
 - `color`: a [color](Colors.md). Default: the focused window's border color.
+
+How it moves is set in [`animations.drop_indicator`](Animations.md#drop-indicator).
 
 ```yaml
 window_behavior:

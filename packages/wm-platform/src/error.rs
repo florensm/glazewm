@@ -66,6 +66,9 @@ pub enum ParseError {
   #[error("Invalid direction '{0}': must be one of 'left', 'right', 'up', or 'down'.")]
   Direction(String),
 
+  #[error("Invalid monitor: must be its number or a name of its device.")]
+  MonitorSelector,
+
   #[error("Invalid particle style '{0}': must be one of 'sparks', 'dust', 'embers', 'confetti', 'glints', or 'bubbles'.")]
   ParticleStyle(String),
 }

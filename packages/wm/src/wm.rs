@@ -773,8 +773,8 @@ impl WindowManager {
           focus_container_by_id(container_id, state, config)?;
         }
 
-        if let Some(monitor_index) = &args.monitor {
-          focus_monitor(*monitor_index, state, config)?;
+        if let Some(selector) = &args.monitor {
+          focus_monitor(selector, state, config)?;
         }
 
         if args.urgent_window {

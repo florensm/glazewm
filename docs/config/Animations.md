@@ -285,6 +285,22 @@ animations:
     easing: "ease_out"
 ```
 
+## Drop indicator
+
+The [drop indicator](General.md#drop-indicator) gliding from one place to the next as you drag a
+window.
+
+- `fade_in_ms`: how long it fades in as it appears. `0` shows it at once.
+
+```yaml
+animations:
+  drop_indicator:
+    enabled: true
+    duration_ms: 180
+    easing: "cubic_bezier(0.2, 0.9, 0.3, 1.0)"
+    fade_in_ms: 120
+```
+
 ## Particles
 
 Bursts of particles on events. Each event takes `"none"`, a style, or a list of styles that

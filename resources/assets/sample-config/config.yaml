@@ -73,6 +73,15 @@ gaps:
   #   right: "200px"
   #   bottom: "60px"
   #   left: "200px"
+  # Other outer gaps on some monitors: a number from 0, left to right, or
+  # a name (see `glazewm query monitors`). Also `single_window_outer_gap`.
+  # monitors:
+  #   - monitor: "DEL40A3"
+  #     outer_gap:
+  #       top: "60px"
+  #       right: "20px"
+  #       bottom: "20px"
+  #       left: "20px"
 
 window_behavior:
   # Leave fullscreen when a new window opens on the same workspace.

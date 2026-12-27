@@ -7,9 +7,9 @@ const Builder = (() => {
   const OPEN_STYLES = ['zoom', 'slide_right', 'slide_left', 'slide_top', 'slide_bottom', 'none'];
 
   // Option kinds: bool, enum (`options`), px / pct / num ranges, color
-  // ('#rrggbb' or '#rrggbbaa'; `optional` allows unset), text, list
-  // (comma-separated, written as a YAML list), easing. `np`: the preview
-  // doesn't show it. Keys starting with `_` are the builder's own and never
+  // ('#rrggbb' or '#rrggbbaa'), text, list (comma-separated, written as a
+  // YAML list), easing. `optional` allows unset. `np`: the preview doesn't
+  // show it. Keys starting with `_` are the builder's own and never
   // written; `onlyIf` writes an option only while that key is on.
   const tab = (id, label, intro, groups) => ({ id, label, intro, groups });
   const group = (title, items) => ({ title, items });
@@ -21,7 +21,7 @@ const Builder = (() => {
         { key: `${p}.border.enabled`, kind: 'bool', def: true },
         { key: `${p}.border.color`, kind: 'color', def: focused ? '#8dbcff' : '#a1a1a1', help: 'Or "accent" for the OS accent color, typed in.' },
         { key: `${p}.border.width`, kind: 'px', min: 0, max: 12, def: 2 },
-        { key: `${p}.border.radius`, kind: 'px', min: 0, max: 30, def: null, optional: true, help: 'Unset: the window\'s corner radius plus the width.' },
+        { key: `${p}.border.radius`, kind: 'px', min: 0, max: 30, def: null, optional: true, help: 'Unset: the window\'s corner radius, plus the width of a border around it.' },
         { key: `${p}.border.highlight`, kind: 'num', min: 0, max: 1, step: 0.05, def: 0, help: 'Lightens the top edge, like lit glass.' },
         { key: `${p}.border.rim`, kind: 'num', min: 0, max: 1, step: 0.05, def: 0, help: 'A bright hairline along the inner edge.' },
         { key: `${p}.border.glow.enabled`, kind: 'bool', def: false },
@@ -51,9 +51,9 @@ const Builder = (() => {
   function animation(name, label, def, extra = []) {
     const p = `animations.${name}`;
     return group(label, [
-      { key: `${p}.enabled`, kind: 'bool', def: def.enabled ?? true },
-      { key: `${p}.duration_ms`, kind: 'num', min: 0, max: 1000, step: 10, def: def.duration_ms, help: 'A spring lasts until it settles, whatever this says.' },
-      { key: `${p}.easing`, kind: 'easing', def: def.easing },
+      { key: `${p}.enabled`, kind: 'bool', def: def.enabled ?? true, np: def.np },
+      { key: `${p}.duration_ms`, kind: 'num', min: 0, max: 1000, step: 10, def: def.duration_ms, np: def.np, help: 'A spring lasts until it settles, whatever this says.' },
+      { key: `${p}.easing`, kind: 'easing', def: def.easing, np: def.np },
       ...extra.map((item) => ({ ...item, key: `${p}.${item.key}` })),
     ]);
   }
@@ -125,8 +125,9 @@ const Builder = (() => {
     ]),
     tab('effects', 'Window effects', 'Borders, corners, transparency and backdrops. The preview\'s first window is focused.', [
       group('Borders', [
-        { key: 'window_effects.reserve_border_space', kind: 'bool', def: true, help: 'Borders sit inside each tile, never over a neighbour; off, they reach past the window.' },
-        { key: 'window_effects.hide_border_on_fullscreen', kind: 'bool', def: false, np: true },
+        { key: 'window_effects.border_position', kind: 'enum', options: ['outside', 'inside'], def: null, optional: true, help: 'Around the window, or over its own edge, taking no space. Unset: `inside` while the widest border is 1px.' },
+        { key: 'window_effects.reserve_border_space', kind: 'bool', def: true, help: 'Borders sit inside each tile, never over a neighbour; off, they reach past the window. Those on the `inside` need no space.' },
+        { key: 'window_effects.hide_border_on_fullscreen', kind: 'bool', def: false, np: true, help: 'Those on the `inside` always hide.' },
       ]),
       ...windowLook('focused_window', true),
       ...windowLook('other_windows', false),
@@ -196,6 +197,9 @@ const Builder = (() => {
         { key: 'zoom_factor', kind: 'num', min: 0, max: 1, step: 0.05, def: 0, help: 'How far workspaces shrink while sliding.' },
       ]),
       animation('focus_change', 'Focus changing', { duration_ms: 150, easing: 'ease_out' }),
+      animation('drop_indicator', 'Drop indicator', { duration_ms: 180, easing: 'cubic_bezier(0.2, 0.9, 0.3, 1.0)', np: true }, [
+        { key: 'fade_in_ms', kind: 'num', min: 0, max: 1000, step: 10, def: 120, np: true, help: 'How long it fades in as it appears.' },
+      ]),
     ]),
   ];
 
@@ -272,6 +276,24 @@ const Builder = (() => {
       node[parts[parts.length - 1]] = formatValue(item, value);
     }
     return out;
+  }
+
+  // --- Borders -------------------------------------------------------------
+
+  // The widest border a window can get.
+  function widestBorder(state) {
+    const width = (name) => (state[`window_effects.${name}.border.enabled`] ? state[`window_effects.${name}.border.width`] : 0);
+    return Math.max(width('focused_window'), width('other_windows'));
+  }
+
+  // Where borders are drawn, as `effective_border_position` has it.
+  function borderPosition(state) {
+    return state['window_effects.border_position'] ?? (widestBorder(state) === 1 ? 'inside' : 'outside');
+  }
+
+  // How far tiled windows shrink to keep their border inside the tile.
+  function borderInset(state) {
+    return state['window_effects.reserve_border_space'] && borderPosition(state) === 'outside' ? widestBorder(state) : 0;
   }
 
   // --- Easing, as GlazeWM plays it -----------------------------------------
@@ -436,7 +458,7 @@ const Builder = (() => {
     return { area, windows, strip: { scroll, width: stripWidth, view } };
   }
 
-  return { TABS, ITEMS, BY_KEY, CURVES, MONITOR, defaults, configObject, importConfig, isChanged, parseValue, parseEasing, springAt, layout, gaps, isColor };
+  return { TABS, ITEMS, BY_KEY, CURVES, MONITOR, defaults, configObject, importConfig, isChanged, parseValue, borderPosition, borderInset, parseEasing, springAt, layout, gaps, isColor };
 })();
 
 if (typeof module !== 'undefined') module.exports = Builder;

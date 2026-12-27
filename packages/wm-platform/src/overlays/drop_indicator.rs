@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use windows::Win32::Foundation::HWND;
 
 use crate::{
@@ -6,6 +8,47 @@ use crate::{
   platform_impl::composition::DropIndicatorVisual,
   Color, Rect,
 };
+
+/// How a drop indicator looks and moves.
+#[derive(Clone, Debug)]
+pub struct DropIndicatorStyle {
+  pub color: Color,
+
+  /// Radius of its outer corners.
+  pub corner_radius: f32,
+
+  pub motion: DropIndicatorMotion,
+}
+
+/// How a drop indicator moves, all of it played by the compositor.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DropIndicatorMotion {
+  /// Its way from one drop target to the next; `None` to jump there.
+  pub glide: Option<Glide>,
+
+  /// How long it fades in as it appears; zero to appear at once.
+  pub fade_in: Duration,
+}
+
+/// A motion the compositor plays by itself.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Glide {
+  /// At least 1 ms, the shortest the compositor plays.
+  pub duration: Duration,
+  pub curve: GlideCurve,
+}
+
+/// The curve a glide eases along, from 0 at its start to 1 at its end.
+#[derive(Clone, Debug, PartialEq)]
+pub enum GlideCurve {
+  /// A cubic Bézier's control points, `[x1, y1, x2, y2]`. Not for one
+  /// that overshoots, which could take a size below 0 on the way.
+  Bezier([f32; 4]),
+
+  /// Any other: how far along it is after each of as many even steps,
+  /// with straight lines between them.
+  Steps(Vec<f32>),
+}
 
 /// Highlights where a dragged window will land: a rounded rectangle washed
 /// with an accent color and outlined in it, gliding from one drop target
@@ -34,20 +77,15 @@ impl NativeDropIndicator {
   /// Creates the indicator, hidden, for a monitor at `viewport`.
   pub fn create(
     viewport: &Rect,
-    color: Color,
-    corner_radius: f32,
+    style: &DropIndicatorStyle,
   ) -> crate::Result<Self> {
     let window = OverlayWindow::create(
       OverlayKind::DropIndicator,
       viewport,
       HWND(0),
     )?;
-    let composition = DropIndicatorVisual::create(
-      window.hwnd(),
-      viewport,
-      color,
-      corner_radius,
-    )?;
+    let composition =
+      DropIndicatorVisual::create(window.hwnd(), viewport, style)?;
 
     Ok(Self {
       composition,
@@ -118,12 +156,15 @@ impl NativeDropIndicator {
     self.target = Some(target);
   }
 
-  /// Updates the rectangle's color and outer corner radius.
-  pub fn set_style(&mut self, color: Color, corner_radius: f32) {
+  /// Updates how the rectangle looks, and how it moves from now on.
+  pub fn set_style(&mut self, style: &DropIndicatorStyle) {
     if let Err(err) = self
       .composition
-      .set_color(color)
-      .and_then(|()| self.composition.set_corner_radius(corner_radius))
+      .set_color(style.color)
+      .and_then(|()| {
+        self.composition.set_corner_radius(style.corner_radius)
+      })
+      .and_then(|()| self.composition.set_motion(&style.motion))
     {
       tracing::warn!("Drop indicator style update failed: {err}");
     }

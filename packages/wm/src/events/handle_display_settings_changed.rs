@@ -1,5 +1,6 @@
 use anyhow::Context;
 use wm_common::try_warn;
+use wm_platform::Display;
 
 use crate::{
   commands::monitor::{
@@ -34,52 +35,7 @@ pub fn handle_display_settings_changed(
         .try_collect::<Vec<_>>()
     }));
 
-  let mut pending_monitors = state.monitors();
-  let mut unmatched_displays = Vec::new();
-
-  // Match each display to an existing monitor and update it.
-  for (display, properties) in displays {
-    match find_matching_monitor(&pending_monitors, &properties) {
-      Some((monitor, index)) => {
-        update_monitor(monitor, &display, properties, state)?;
-        pending_monitors.remove(index);
-      }
-      None => unmatched_displays.push((display, properties)),
-    }
-  }
-
-  let mut new_monitors: Vec<Monitor> = Vec::new();
-
-  // Pair unmatched displays with unmatched monitors, or add new ones.
-  for (display, properties) in unmatched_displays {
-    if pending_monitors.is_empty() {
-      let monitor = add_monitor(display, properties, state)?;
-      new_monitors.push(monitor);
-    } else {
-      let monitor = pending_monitors.remove(0);
-      update_monitor(&monitor, &display, properties, state)?;
-    }
-  }
-
-  // Remove monitors that no longer have a corresponding display and move
-  // their workspaces to other monitors.
-  //
-  // Prevent removal of the last monitor (i.e. for when all monitors are
-  // disconnected). This will cause the WM's monitors to temporarily
-  // mismatch the OS monitor state, however, it'll be updated correctly
-  // when a new monitor is connected again.
-  for monitor in pending_monitors {
-    if state.monitors().len() > 1 {
-      remove_monitor(monitor, state, config)?;
-    }
-  }
-
-  // Sort monitors by position.
-  sort_monitors(&state.root_container)?;
-
-  for new_monitor in new_monitors {
-    move_bounded_workspaces_to_new_monitor(&new_monitor, state, config)?;
-  }
+  sync_monitors(displays, state, config)?;
 
   crate::animation::peek_view::retain_monitor_surfaces(state);
   crate::overview::reserve_dock(state, config);
@@ -130,6 +86,71 @@ pub fn handle_display_settings_changed(
   Ok(())
 }
 
+/// Updates, adds and removes monitors to match `displays`.
+fn sync_monitors(
+  displays: Vec<(Display, NativeMonitorProperties)>,
+  state: &mut WmState,
+  config: &UserConfig,
+) -> anyhow::Result<()> {
+  let mut pending_monitors = state.monitors();
+  let mut unmatched_displays = Vec::new();
+
+  // Monitors that weren't connected before, going by their names, which
+  // may take the place of ones that were.
+  let mut new_monitors: Vec<Monitor> = Vec::new();
+
+  // Match each display to an existing monitor and update it.
+  for (display, properties) in displays {
+    match find_matching_monitor(&pending_monitors, &properties) {
+      Some((monitor, index)) => {
+        let is_renamed =
+          !monitor.native_properties().names().eq(properties.names());
+        update_monitor(monitor, &display, properties, state)?;
+
+        let monitor = pending_monitors.remove(index);
+        if is_renamed {
+          new_monitors.push(monitor);
+        }
+      }
+      None => unmatched_displays.push((display, properties)),
+    }
+  }
+
+  // Pair unmatched displays with unmatched monitors, or add new ones.
+  for (display, properties) in unmatched_displays {
+    let monitor = if pending_monitors.is_empty() {
+      add_monitor(display, properties, state)?
+    } else {
+      let monitor = pending_monitors.remove(0);
+      update_monitor(&monitor, &display, properties, state)?;
+      monitor
+    };
+    new_monitors.push(monitor);
+  }
+
+  // Remove monitors that no longer have a corresponding display and move
+  // their workspaces to other monitors.
+  //
+  // Prevent removal of the last monitor (i.e. for when all monitors are
+  // disconnected). This will cause the WM's monitors to temporarily
+  // mismatch the OS monitor state, however, it'll be updated correctly
+  // when a new monitor is connected again.
+  for monitor in pending_monitors {
+    if state.monitors().len() > 1 {
+      remove_monitor(monitor, state, config)?;
+    }
+  }
+
+  // Sort monitors by position.
+  sort_monitors(&state.root_container)?;
+
+  for new_monitor in new_monitors {
+    move_bounded_workspaces_to_new_monitor(&new_monitor, state, config)?;
+  }
+
+  Ok(())
+}
+
 /// Finds the monitor matching the given display properties.
 ///
 /// Returns the monitor and its index within the list of monitors.
@@ -167,4 +188,129 @@ fn find_matching_monitor<'a>(
 
     is_match.then_some((monitor, index))
   })
+}
+
+#[cfg(test)]
+mod tests {
+  use wm_platform::{Display, Rect};
+
+  use super::sync_monitors;
+  use crate::{
+    models::{Monitor, NativeMonitorProperties, Workspace},
+    test_utils::mock_config_with,
+    traits::CommonGetters,
+    user_config::UserConfig,
+    wm_state::WmState,
+  };
+
+  /// Properties of the monitor of model `hardware_id`, `index` places from
+  /// the left.
+  fn properties(hardware_id: &str, index: i32) -> NativeMonitorProperties {
+    let bounds = Rect::from_xy(index * 1000, 0, 1000, 1000);
+    NativeMonitorProperties {
+      handle: hardware_id.bytes().map(isize::from).sum(),
+      hardware_id: Some(hardware_id.to_string()),
+      ..NativeMonitorProperties::mock()
+        .bounds(bounds.clone())
+        .working_area(bounds)
+        .call()
+    }
+  }
+
+  fn monitor(hardware_id: &str, index: i32, names: &[&str]) -> Monitor {
+    let monitor = Monitor::mock()
+      .workspaces(
+        names
+          .iter()
+          .map(|name| Workspace::mock().name((*name).to_string()).call())
+          .collect(),
+      )
+      .call();
+    monitor.set_native_properties(properties(hardware_id, index));
+    monitor
+  }
+
+  /// Config with workspace "2" bound to `monitor`.
+  fn bound_config(monitor: &str) -> UserConfig {
+    mock_config_with(|value| {
+      value.workspaces[1].bind_to_monitor = monitor.parse().ok();
+    })
+  }
+
+  /// Has `state` see monitors of the models `hardware_ids`, left to right.
+  fn connect(
+    state: &mut WmState,
+    hardware_ids: &[&str],
+    config: &UserConfig,
+  ) {
+    let displays = (0..)
+      .zip(hardware_ids)
+      .map(|(index, hardware_id)| {
+        (Display::mock(), properties(hardware_id, index))
+      })
+      .collect();
+    sync_monitors(displays, state, config).expect("a sync");
+  }
+
+  /// Names of the workspaces on each monitor.
+  fn workspaces(state: &WmState) -> Vec<Vec<String>> {
+    state
+      .monitors()
+      .iter()
+      .map(|monitor| {
+        monitor
+          .workspaces()
+          .iter()
+          .map(|workspace| workspace.config().name)
+          .collect()
+      })
+      .collect()
+  }
+
+  #[test]
+  fn a_bound_workspace_goes_to_its_monitor_swapped_in_for_another() {
+    let mut state = WmState::mock(vec![
+      monitor("LEN8390", 0, &["1", "2"]),
+      monitor("DEL40A3", 1, &["3"]),
+    ]);
+    let right = state.monitors()[1].clone();
+
+    connect(
+      &mut state,
+      &["LEN8390", "GSM5B55"],
+      &bound_config("GSM5B55"),
+    );
+
+    assert_eq!(workspaces(&state), [vec!["1"], vec!["2", "3"]]);
+    assert_eq!(state.monitors()[1].id(), right.id());
+  }
+
+  #[test]
+  fn a_bound_workspace_follows_its_monitor_wherever_it_is() {
+    let config = bound_config("DEL40A3");
+    let mut state =
+      WmState::mock(vec![monitor("LEN8390", 0, &["1", "2"])]);
+
+    connect(&mut state, &["DEL40A3", "LEN8390"], &config);
+    assert_eq!(workspaces(&state), [vec!["2"], vec!["1"]]);
+
+    connect(&mut state, &["LEN8390", "GSM5B55", "DEL40A3"], &config);
+    assert_eq!(workspaces(&state), [vec!["1"], vec!["3"], vec!["2"]]);
+  }
+
+  #[test]
+  fn a_bound_workspace_moved_away_stays_while_monitors_do() {
+    let mut state = WmState::mock(vec![
+      monitor("LEN8390", 0, &["1", "2"]),
+      monitor("DEL40A3", 1, &["3"]),
+    ]);
+
+    connect(
+      &mut state,
+      &["LEN8390", "DEL40A3"],
+      &bound_config("DEL40A3"),
+    );
+
+    assert_eq!(workspaces(&state), [vec!["1", "2"], vec!["3"]]);
+  }
 }

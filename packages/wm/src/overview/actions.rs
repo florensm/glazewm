@@ -523,7 +523,7 @@ mod tests {
     use super::prepare_target;
 
     let config = mock_config_with(|value| {
-      value.workspaces[2].bind_to_monitor = Some(0);
+      value.workspaces[2].bind_to_monitor = "0".parse().ok();
     });
     let (mut state, left, right) = two_monitors();
 

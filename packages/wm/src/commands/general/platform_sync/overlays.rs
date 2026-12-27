@@ -1,11 +1,11 @@
 //! Each window's border and backdrop overlays: their looks, and keeping
-//! them shown, placed and stacked behind their window.
+//! them shown, placed and stacked by their window.
 
 use tracing::{debug, warn};
 use wm_common::{EffectSet, WindowState};
 use wm_platform::{
   perf::{self, Stage},
-  BackdropOverlayParams, BorderOverlayParams, CornerStyle,
+  BackdropOverlayParams, BorderOverlayParams, BorderPosition, CornerStyle,
   NativeBackdropOverlay, NativeBorderOverlay, Overlay, OverlayParams,
   Rect, StyleBlend, SurrogateBatch, HWND,
 };
@@ -28,7 +28,7 @@ use crate::{
 /// [`sync_overlays`] below, which only re-queries `frame()` (a
 /// cross-process call) when the window is actually being redrawn this
 /// tick.
-fn upsert_overlay<O: SyncableOverlay>(
+pub(super) fn upsert_overlay<O: SyncableOverlay>(
   overlays: &mut std::collections::HashMap<uuid::Uuid, WindowOverlays>,
   window_id: uuid::Uuid,
   params: O::Params,
@@ -71,7 +71,8 @@ pub(crate) fn track_overlays(
     overlays,
     window_id,
     params.border,
-    placement.map(|placement| (placement.anchor, &placement.border_rect)),
+    placement
+      .map(|placement| (placement.border_anchor, &placement.border_rect)),
     batch,
   );
 }
@@ -217,7 +218,8 @@ fn follow_frame<O: SyncableOverlay>(
 }
 
 /// Puts every shown overlay and tab bar back directly behind its window,
-/// e.g. after another process restacked windows.
+/// or a border over the window's edge in front of it, e.g. after another
+/// process restacked windows.
 ///
 /// `sync_overlays` only re-asserts z-order for windows the WM restacked
 /// itself, so an app raising or lowering its own window (e.g. a tabbing
@@ -238,20 +240,28 @@ pub(crate) fn resync_overlays_and_tab_bars(state: &mut WmState) {
   crate::animation::peek_view::keep_over_neighbours(state);
 }
 
-/// Puts shown overlays of kind `O` back directly behind their windows.
+/// Puts shown overlays of kind `O` back right by their windows.
 fn resync_overlay_z_order<O: SyncableOverlay>(state: &mut WmState) {
   for window in state.windows() {
-    // Animated windows' overlays are owned by their animation driver.
-    if state.animation_manager.has_active_surrogate(&window.id()) {
-      continue;
-    }
+    // One in front is covered whenever what it is by is raised, a window
+    // still animated included.
+    let front_anchor =
+      overlay_mut::<O>(&mut state.window_overlays, window.id())
+        .and_then(|overlay| overlay.front_anchor());
 
-    // A peek's overlays stay behind the peek.
-    let anchor = state
-      .animation_manager
-      .peeks
-      .peek_hwnd(&window.id())
-      .unwrap_or_else(|| overlay_z_anchor(&window));
+    let anchor = if let Some(anchor) = front_anchor {
+      anchor
+    } else if state.animation_manager.has_active_surrogate(&window.id()) {
+      // Animated windows' overlays are owned by their animation driver.
+      continue;
+    } else {
+      // A peek's overlays stay behind the peek.
+      state
+        .animation_manager
+        .peeks
+        .peek_hwnd(&window.id())
+        .unwrap_or_else(|| overlay_z_anchor(&window))
+    };
 
     let Some(overlay) =
       overlay_mut::<O>(&mut state.window_overlays, window.id())
@@ -270,6 +280,28 @@ fn resync_overlay_z_order<O: SyncableOverlay>(state: &mut WmState) {
         window.id()
       );
     }
+  }
+}
+
+/// Puts `window_id`'s border back in front of its window, if it is shown
+/// over the window's edge.
+pub(super) fn restack_front_border(
+  state: &mut WmState,
+  window_id: uuid::Uuid,
+) {
+  let overlay = overlay_mut::<NativeBorderOverlay>(
+    &mut state.window_overlays,
+    window_id,
+  )
+  .filter(|overlay| overlay.is_visible());
+  let Some((overlay, anchor)) = overlay.and_then(|overlay| {
+    overlay.front_anchor().map(|anchor| (overlay, anchor))
+  }) else {
+    return;
+  };
+
+  if let Err(err) = overlay.sync_z_order(anchor, false) {
+    debug!("Border restack failed for {window_id}: {err}.");
   }
 }
 
@@ -388,8 +420,9 @@ pub(crate) fn overlay_params_for(
   }
 }
 
-/// Whether `window`'s border ring is suppressed because it is fullscreen
-/// and `window_effects.hide_border_on_fullscreen` is set.
+/// Whether `window`'s border ring is suppressed because it is fullscreen:
+/// with `window_effects.hide_border_on_fullscreen` set, or if it would go
+/// over the window's edge, covering e.g. a video there.
 ///
 /// Applies to the static overlay path and to the surrogate that stands in
 /// for the window mid-animation, so a fullscreen transition doesn't
@@ -398,8 +431,11 @@ pub(crate) fn border_hidden_for_fullscreen(
   window: &WindowContainer,
   config: &UserConfig,
 ) -> bool {
-  config.value.window_effects.hide_border_on_fullscreen
-    && matches!(window.state(), WindowState::Fullscreen(_))
+  let effects = &config.value.window_effects;
+
+  matches!(window.state(), WindowState::Fullscreen(_))
+    && (effects.hide_border_on_fullscreen
+      || effects.effective_border_position() == BorderPosition::Inside)
 }
 
 /// Resolves the border overlay params of a window taking `set` on a
@@ -422,15 +458,14 @@ pub(crate) fn border_overlay_params_for(
 
   // Sized for every style the window may take, so a focus change only
   // redraws the ring inside its window.
+  let effects = &config.value.window_effects;
   Some(BorderOverlayParams {
-    reserve: config
-      .value
-      .window_effects
-      .border_reserve(&config.value.gaps),
+    reserve: effects.border_reserve(&config.value.gaps),
     ..effect_cfg.border.to_overlay_params(
       target_color,
       corner_radius,
-      config.value.window_effects.border_inset(),
+      effects.effective_border_position(),
+      effects.border_inset(),
       &config.value.gaps,
     )
   })
@@ -472,8 +507,8 @@ pub(super) fn is_shown_on_top(window: &WindowContainer) -> bool {
   }
 }
 
-/// Resolves the z-order anchor to keep `window`'s overlays pinned directly
-/// behind it (see [`NativeBackdropOverlay`]'s doc comment).
+/// Resolves the z-order anchor to keep `window`'s overlays pinned right by
+/// it (see [`NativeBackdropOverlay`]'s doc comment).
 ///
 /// Always the window's own handle, including for "always on top" windows:
 /// `HWND_TOPMOST` is an insert-after *pseudo-handle* meaning "top of the
@@ -980,9 +1015,9 @@ pub(super) fn overlays_hidden(
     || is_hidden_in_layout(window)
 }
 
-/// Puts every overlay and tab bar back behind its window once per
-/// animation tick while any window is still settling after a z-order
-/// change. See `AnimationManager::settle_overlay_z_order`.
+/// Puts every overlay and tab bar back by its window once per animation
+/// tick while any window is still settling after a z-order change. See
+/// `AnimationManager::settle_overlay_z_order`.
 ///
 /// Every one rather than only the settling windows': a window's z-order
 /// change also moves the windows it owns, e.g. an app's dialogs rise with
@@ -1035,11 +1070,40 @@ pub(crate) fn resync_settling_overlays(state: &mut WmState) {
 
 #[cfg(test)]
 mod tests {
-  use wm_common::{EffectSet, ParsedConfig};
-  use wm_platform::{NativeBackdropOverlay, OpacityValue};
+  use wm_common::{
+    EffectSet, FullscreenStateConfig, ParsedConfig, WindowState,
+  };
+  use wm_platform::{BorderPosition, NativeBackdropOverlay, OpacityValue};
 
-  use super::SyncableOverlay;
-  use crate::user_config::UserConfig;
+  use super::{border_hidden_for_fullscreen, SyncableOverlay};
+  use crate::{
+    models::NonTilingWindow, test_utils::mock_config_with,
+    user_config::UserConfig,
+  };
+
+  #[test]
+  fn a_border_over_the_edge_never_covers_a_fullscreen_window() {
+    let floating = NonTilingWindow::mock().call().into();
+    let fullscreen = NonTilingWindow::mock()
+      .state(WindowState::Fullscreen(FullscreenStateConfig::default()))
+      .call()
+      .into();
+
+    for (position, hide_on_fullscreen, is_hidden) in [
+      (BorderPosition::Outside, false, false),
+      (BorderPosition::Outside, true, true),
+      (BorderPosition::Inside, false, true),
+    ] {
+      let config = mock_config_with(|value| {
+        let effects = &mut value.window_effects;
+        effects.border_position = Some(position);
+        effects.hide_border_on_fullscreen = hide_on_fullscreen;
+      });
+      let hidden = |window| border_hidden_for_fullscreen(window, &config);
+      assert_eq!(hidden(&fullscreen), is_hidden);
+      assert!(!hidden(&floating));
+    }
+  }
 
   #[test]
   fn backdrops_show_at_once_behind_windows_turning_see_through() {
