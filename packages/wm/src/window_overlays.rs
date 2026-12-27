@@ -28,12 +28,16 @@ impl WindowOverlays {
   }
 }
 
-/// Where a window's overlays go: directly behind `anchor`, the backdrop
-/// at `rect` and the border around `border_rect`.
+/// Where a window's overlays go: the backdrop directly behind `anchor` at
+/// `rect`, and the border right by `border_anchor` around `border_rect`.
 pub struct OverlayPlacement {
   /// Window the overlays sit directly behind: the managed window, or its
   /// surrogate while one stands in for it.
   pub anchor: HWND,
+
+  /// `anchor`, or the managed window for a border over its edge, which
+  /// goes in front of it and not of a surrogate behind it.
+  pub border_anchor: HWND,
 
   /// The window's rect, which the backdrop fills.
   pub rect: Rect,
@@ -44,10 +48,11 @@ pub struct OverlayPlacement {
 }
 
 impl OverlayPlacement {
-  /// Placement with the border around `rect` itself.
-  pub fn new(anchor: HWND, rect: Rect) -> Self {
+  /// Placement with the border around `rect` itself, by `border_anchor`.
+  pub fn new(anchor: HWND, border_anchor: HWND, rect: Rect) -> Self {
     Self {
       anchor,
+      border_anchor,
       border_rect: rect.clone(),
       rect,
     }

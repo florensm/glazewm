@@ -1,5 +1,6 @@
 mod backdrop_overlay_params;
 mod border_overlay_params;
+mod border_position;
 mod color;
 mod corner_style;
 mod delta;
@@ -17,6 +18,7 @@ mod tab_bar;
 
 pub use backdrop_overlay_params::*;
 pub use border_overlay_params::*;
+pub use border_position::*;
 pub use color::*;
 pub use corner_style::*;
 pub use delta::*;

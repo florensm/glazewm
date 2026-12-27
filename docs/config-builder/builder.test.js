@@ -49,6 +49,28 @@ const near = (a, b, eps = 0.5) => assert.ok(Math.abs(a - b) <= eps, `${a} != ${b
   assert.ok(read.includes('gaps.single_window_outer_gap.top'));
 }
 
+// Borders go over the windows' edges, taking no space, when set so or while
+// the widest is 1px.
+{
+  const state = B.defaults();
+  const width = (name, px) => { state[`window_effects.${name}.border.width`] = px; };
+  assert.deepEqual([B.borderPosition(state), B.borderInset(state)], ['outside', 2]);
+  width('focused_window', 1);
+  assert.deepEqual([B.borderPosition(state), B.borderInset(state)], ['outside', 2]);
+  width('other_windows', 1);
+  assert.deepEqual([B.borderPosition(state), B.borderInset(state)], ['inside', 0]);
+  assert.equal(B.configObject(state, false).window_effects.border_position, undefined);
+
+  state['window_effects.border_position'] = 'outside';
+  assert.equal(B.borderInset(state), 1);
+  state['window_effects.reserve_border_space'] = false;
+  assert.equal(B.borderInset(state), 0);
+
+  assert.deepEqual(B.importConfig({ window_effects: { border_position: 'inside' } }, state), ['window_effects.border_position']);
+  width('focused_window', 6);
+  assert.equal(B.borderPosition(state), 'inside');
+}
+
 // Easing as GlazeWM reads it: springs last until settled, bad text is null.
 {
   const spring = B.parseEasing('spring(1, 800, 0.0001)', 150);

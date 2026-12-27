@@ -8,17 +8,18 @@ use windows::{
     UI::WindowsAndMessaging::{
       BeginDeferWindowPos, CreateWindowExW, DefWindowProcW,
       DeferWindowPos, EndDeferWindowPos, GetClassNameW, GetWindow,
-      GetWindowLongPtrW, GetWindowRect, IsWindowVisible, LoadCursorW,
-      RegisterClassW, SetWindowPos, GWL_EXSTYLE, GW_HWNDNEXT, GW_HWNDPREV,
-      GW_OWNER, HDWP, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, IDC_ARROW,
+      GetWindowLongPtrW, GetWindowRect, IsWindow, IsWindowVisible,
+      LoadCursorW, RegisterClassW, SetWindowPos, GWL_EXSTYLE,
+      GW_HWNDFIRST, GW_HWNDNEXT, GW_HWNDPREV, GW_OWNER, HDWP,
+      HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, IDC_ARROW,
       SET_WINDOW_POS_FLAGS, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE,
       SWP_NOMOVE, SWP_NOSENDCHANGING, SWP_NOSIZE, WINDOW_EX_STYLE,
-      WNDCLASSW, WS_EX_TOPMOST, WS_POPUP,
+      WNDCLASSW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
     },
   },
 };
 
-use crate::{overlays::window::OverlayKind, Rect};
+use crate::{companion, overlays::window::OverlayKind, Rect};
 
 /// Most windows of the WM's own [`keep_behind`] walks past below an
 /// anchor: its backdrop, border and tab bar, with room to spare.
@@ -172,14 +173,17 @@ pub(crate) fn mouse_position(lparam: LPARAM) -> (i32, i32) {
 
 /// Whether `hwnd` currently sits in the always-on-top band.
 pub(crate) fn is_topmost(hwnd: HWND) -> bool {
-  // SAFETY: `hwnd` is a valid window handle; `GetWindowLongPtrW` only
-  // reads.
+  has_ex_style(hwnd, WS_EX_TOPMOST)
+}
+
+fn has_ex_style(hwnd: HWND, style: WINDOW_EX_STYLE) -> bool {
+  // SAFETY: Only reads; a stale handle just returns 0.
   let ex_style = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) };
 
   #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
   let ex_style = ex_style as u32;
 
-  ex_style & WS_EX_TOPMOST.0 != 0
+  ex_style & style.0 != 0
 }
 
 /// One `DeferWindowPos` transaction, which DWM applies as a single
@@ -312,6 +316,199 @@ pub(crate) fn insert_after_point(anchor: HWND) -> HWND {
   anchor
 }
 
+/// What a window above an anchor is to one kept in front of the anchor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Above {
+  /// Drawn over the anchor as part of it, so to be in front of as well.
+  Cover,
+  /// Takes nothing from view, so may stay in between.
+  Passed,
+  /// Shows over the anchor, so belongs over the window in front of it
+  /// too.
+  Blocks,
+}
+
+/// Insert-after handle that places `window` directly in front of `anchor`,
+/// in its always-on-top band already, or `None` if it is there.
+///
+/// In front of `anchor`'s companion (e.g. a recolored copy of it) as well.
+/// Click-through windows of other apps may stay in between: one following
+/// `anchor` itself, e.g. another border tool's, would be fought over.
+pub(crate) fn insert_in_front_point(
+  window: HWND,
+  anchor: HWND,
+) -> Option<HWND> {
+  // SAFETY: Takes any handle.
+  if !unsafe { IsWindow(anchor) }.as_bool() {
+    // Fails the placement, as one behind a stale anchor does.
+    return Some(anchor);
+  }
+
+  // SAFETY: A stale handle just makes `GetWindow` return `HWND(0)`.
+  let prev_of = |hwnd| unsafe { GetWindow(HWND(hwnd), GW_HWNDPREV).0 };
+  let base = base_to_front(window.0, anchor.0, prev_of, |above| {
+    kind_above(HWND(above), anchor)
+  })?;
+
+  // Nothing above `base`: it tops its band, and so will `window`.
+  let above = prev_of(base);
+  Some(if above == 0 { HWND_TOP } else { HWND(above) })
+}
+
+/// The window `window` has to be put right above to be in front of
+/// `anchor`, or `None` if it already is, past the windows `kind_of` lets
+/// in between.
+fn base_to_front(
+  window: isize,
+  anchor: isize,
+  prev_of: impl Fn(isize) -> isize,
+  kind_of: impl Fn(isize) -> Above,
+) -> Option<isize> {
+  let mut base = anchor;
+  let mut is_in_front = false;
+  let mut above = anchor;
+
+  for _ in 0..MAX_INSERT_AFTER_WALK {
+    above = prev_of(above);
+    if above == 0 {
+      break;
+    }
+    if above == window {
+      is_in_front = true;
+      continue;
+    }
+    match kind_of(above) {
+      Above::Cover => {
+        base = above;
+        is_in_front = false;
+      }
+      Above::Passed => {}
+      Above::Blocks => break,
+    }
+  }
+
+  (!is_in_front).then_some(base)
+}
+
+/// What `above`, a window above `anchor`, is to one kept in front of
+/// `anchor`.
+fn kind_above(above: HWND, anchor: HWND) -> Above {
+  // Whether it shows or not, as it may at any time.
+  if companion::is_companion_of(above, anchor)
+    || companion::cover::is_cover_of(above, anchor)
+  {
+    return Above::Cover;
+  }
+
+  // The WM's stand-ins and drop indicator are click-through as well, but
+  // show over the windows they cross.
+  let is_passed = !is_on_screen(above)
+    || is_wm_chrome(above)
+    || (has_ex_style(above, WS_EX_TRANSPARENT) && !is_wm_window(above));
+
+  if is_passed {
+    Above::Passed
+  } else {
+    Above::Blocks
+  }
+}
+
+/// Which of `windows` are in front already of every other app's window on
+/// screen in `area`, and, if `in_order`, stacked in the order given, front
+/// to back.
+///
+/// Leaves out of it the always-on-top band and `raised`, a window about to
+/// go on top of them all.
+pub(crate) fn are_in_front(
+  windows: &[HWND],
+  in_order: bool,
+  raised: Option<HWND>,
+  area: &Rect,
+) -> Vec<bool> {
+  let Some(&first) = windows.first() else {
+    return Vec::new();
+  };
+
+  // SAFETY: A stale handle just makes `GetWindow` return `HWND(0)`.
+  let top = unsafe { GetWindow(first, GW_HWNDFIRST) };
+  let top =
+    std::iter::successors(Some(top), |hwnd| Some(next_in_z_order(*hwnd)))
+      .take(MAX_DEPTH_WALK)
+      .take_while(|hwnd| hwnd.0 != 0)
+      .find(|hwnd| !is_topmost(*hwnd));
+
+  let windows = windows.iter().map(|window| window.0).collect::<Vec<_>>();
+  met_first(
+    &windows,
+    in_order,
+    top.unwrap_or_default().0,
+    |hwnd| next_in_z_order(HWND(hwnd)).0,
+    |hwnd| {
+      let hwnd = HWND(hwnd);
+      raised == Some(hwnd) || !is_foreign_in(hwnd, area)
+    },
+  )
+}
+
+/// Which of `wanted` the z-order from `top` down meets before any other
+/// window `is_passed` doesn't hold for, and, if `in_order`, before one of
+/// them out of turn.
+fn met_first(
+  wanted: &[isize],
+  in_order: bool,
+  top: isize,
+  next_of: impl Fn(isize) -> isize,
+  is_passed: impl Fn(isize) -> bool,
+) -> Vec<bool> {
+  let mut is_met = vec![false; wanted.len()];
+  let mut met = 0;
+  let mut current = top;
+
+  for _ in 0..MAX_DEPTH_WALK {
+    if current == 0 || met == wanted.len() {
+      break;
+    }
+    match wanted.iter().position(|window| *window == current) {
+      Some(index) if in_order && index != met => break,
+      Some(index) => {
+        is_met[index] = true;
+        met += 1;
+      }
+      None if is_passed(current) => {}
+      None => break,
+    }
+    current = next_of(current);
+  }
+
+  is_met
+}
+
+/// Whether `hwnd` is another app's window on screen in `area`, and not a
+/// companion, which goes with the window it is of.
+fn is_foreign_in(hwnd: HWND, area: &Rect) -> bool {
+  is_on_screen(hwnd)
+    && !is_wm_window(hwnd)
+    && !companion::is_companion(hwnd)
+    && bounds_and_frame(hwnd).is_none_or(|(_, frame)| {
+      area.intersection(&Rect::from(frame)).is_some()
+    })
+}
+
+/// Whether `hwnd` is shown and not cloaked.
+fn is_on_screen(hwnd: HWND) -> bool {
+  // SAFETY: A stale handle just returns false.
+  unsafe { IsWindowVisible(hwnd) }.as_bool()
+    && !crate::platform_impl::NativeWindow::new(hwnd.0)
+      .is_cloaked()
+      .unwrap_or(false)
+}
+
+/// Whether `hwnd` is a window of the WM's own.
+fn is_wm_window(hwnd: HWND) -> bool {
+  let window = crate::platform_impl::NativeWindow::new(hwnd.0);
+  window.process_id() == std::process::id()
+}
+
 /// Guard against an owner cycle in [`is_owned_by`]; far above any owner
 /// chain seen in practice.
 const MAX_OWNER_WALK: usize = 32;
@@ -368,8 +565,8 @@ fn directly_behind_past_owned(
 
 /// Whether `window` is at the top of the always-on-top band, past the
 /// windows that leave it there: those it owns, which Windows keeps above
-/// it, its companion (e.g. a recolored copy of it), drawn over it by
-/// design, and windows not on screen.
+/// it, its companion (e.g. a recolored copy of it) and its border, drawn
+/// over it by design, and windows not on screen.
 ///
 /// `HWND_TOPMOST` raises a window over all of those, its companion
 /// included, so a window already on top must not be raised again.
@@ -386,15 +583,10 @@ pub(crate) fn is_on_top(window: HWND) -> bool {
 /// Whether `above`, a window above `window`, leaves it on top (see
 /// [`is_on_top`]).
 fn leaves_on_top(above: HWND, window: HWND) -> bool {
-  // SAFETY: A stale handle just returns false.
-  let is_visible = unsafe { IsWindowVisible(above) }.as_bool();
-
-  !is_visible
-    || crate::platform_impl::NativeWindow::new(above.0)
-      .is_cloaked()
-      .unwrap_or(false)
+  !is_on_screen(above)
     || is_owned_by(above, window)
-    || crate::companion::is_companion_of(above, window)
+    || is_wm_chrome(above)
+    || companion::is_companion_of(above, window)
 }
 
 /// Whether every window above `window` per `prev_of`, 0 meaning none, is
@@ -454,7 +646,7 @@ pub(crate) fn keep_behind(
   window: HWND,
   anchor: HWND,
 ) -> crate::Result<bool> {
-  if crate::companion::is_above(anchor, window) {
+  if companion::is_above(anchor, window) {
     return Ok(false);
   }
 
@@ -494,7 +686,7 @@ pub(crate) fn keep_behind(
   Ok(true)
 }
 
-/// Whether `hwnd` is a window the WM keeps behind another: a backdrop or
+/// Whether `hwnd` is a window the WM keeps next to another: a backdrop or
 /// border overlay, or a stack's tab bar.
 fn is_wm_chrome(hwnd: HWND) -> bool {
   if OverlayKind::is_overlay(hwnd) {
@@ -548,8 +740,8 @@ fn next_in_z_order(hwnd: HWND) -> HWND {
   unsafe { GetWindow(hwnd, GW_HWNDNEXT) }
 }
 
-/// Most windows [`z_depths`] walks past each way, bounding a walk of a
-/// z-order that changes under it.
+/// Most windows [`z_depths`] walks past each way and [`are_in_front`]
+/// down, bounding a walk of a z-order that changes under it.
 const MAX_DEPTH_WALK: usize = 4096;
 
 /// Each of `windows`' place in the z-order, in windows down from the first
@@ -813,6 +1005,92 @@ mod tests {
     assert!(on_top_past(1, prev_of, |above| above != 1));
     assert!(!on_top_past(11, prev_of, |above| above != 1));
     assert!(on_top_past(10, prev_of, |_| false));
+  }
+
+  /// Kinds of the windows above in the z-order 9 (blocks), 8 (passed), 7
+  /// (cover), 6 and 5 (passed), 4, top first.
+  fn kind_of(hwnd: isize) -> Above {
+    match hwnd {
+      7 => Above::Cover,
+      5 | 6 | 8 => Above::Passed,
+      _ => Above::Blocks,
+    }
+  }
+
+  /// `base_to_front` for a ring of 4 in the z-order `windows`, top first.
+  fn base_for(windows: &[isize], ring: isize) -> Option<isize> {
+    base_to_front(
+      ring,
+      4,
+      |hwnd| {
+        let index = windows.iter().position(|window| *window == hwnd);
+        index
+          .and_then(|index| windows.get(index.checked_sub(1)?))
+          .copied()
+          .unwrap_or(0)
+      },
+      kind_of,
+    )
+  }
+
+  #[test]
+  fn a_ring_is_in_front_past_windows_that_may_stay_between() {
+    assert_eq!(base_for(&[9, 1, 4], 1), None);
+    assert_eq!(base_for(&[9, 1, 5, 6, 4], 1), None);
+    assert_eq!(base_for(&[1, 8, 4], 1), None);
+  }
+
+  #[test]
+  fn a_ring_behind_or_past_another_window_goes_right_above_its_own() {
+    // Behind it, over a window above it, and nowhere near.
+    assert_eq!(base_for(&[9, 4, 1], 1), Some(4));
+    assert_eq!(base_for(&[1, 9, 5, 4], 1), Some(4));
+    assert_eq!(base_for(&[4], 1), Some(4));
+  }
+
+  #[test]
+  fn a_ring_goes_in_front_of_what_covers_its_window() {
+    assert_eq!(base_for(&[9, 1, 7, 4], 1), None);
+    assert_eq!(base_for(&[9, 7, 1, 4], 1), Some(7));
+    assert_eq!(base_for(&[9, 7, 5, 4, 1], 1), Some(7));
+  }
+
+  /// `met_first` for windows 1, 2 and 3 in the z-order `windows`, top
+  /// first, passing windows from 10 up.
+  fn met_in(windows: &[isize], in_order: bool) -> Vec<bool> {
+    met_first(
+      &[1, 2, 3],
+      in_order,
+      windows.first().copied().unwrap_or(0),
+      |hwnd| {
+        let index = windows.iter().position(|window| *window == hwnd);
+        index
+          .and_then(|index| windows.get(index + 1))
+          .copied()
+          .unwrap_or(0)
+      },
+      |hwnd| hwnd >= 10,
+    )
+  }
+
+  #[test]
+  fn windows_are_in_front_short_of_another_app_s() {
+    for in_order in [false, true] {
+      assert_eq!(met_in(&[1, 2, 3, 9], in_order), [true; 3]);
+      assert_eq!(met_in(&[11, 1, 10, 2, 12, 3], in_order), [true; 3]);
+      // 9 is another app's window.
+      assert_eq!(met_in(&[9, 1, 2, 3], in_order), [false; 3]);
+      assert_eq!(met_in(&[1, 9, 2, 3], in_order), [true, false, false]);
+      assert_eq!(met_in(&[1, 2], in_order), [true, true, false]);
+      assert_eq!(met_in(&[], in_order), [false; 3]);
+    }
+  }
+
+  #[test]
+  fn windows_out_of_turn_are_in_front_unless_kept_in_order() {
+    assert_eq!(met_in(&[1, 3, 2], false), [true; 3]);
+    assert_eq!(met_in(&[1, 3, 2], true), [true, false, false]);
+    assert_eq!(met_in(&[2, 1, 3], true), [false; 3]);
   }
 
   #[test]

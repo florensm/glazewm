@@ -96,6 +96,9 @@ pub fn cover_moved_overlays(state: &mut WmState, config: &UserConfig) {
 /// (see `WindowPeek::hosted`), maybe under the overlays of higher ones,
 /// which would cover their copies there once their windows are cloaked,
 /// until it is raised.
+///
+/// Not a ring over its window's edge, which the window would cover: it
+/// stays in front of it, where the copy draws it too.
 pub(in crate::animation) fn restack_joining_overlays(state: &mut WmState) {
   let _scope = perf::scope(Stage::OverlayRestack);
   for (window_id, anchor) in
@@ -114,7 +117,9 @@ pub(in crate::animation) fn restack_joining_overlays(state: &mut WmState) {
     let border = overlays
       .border
       .as_mut()
-      .filter(|overlay| overlay.is_visible())
+      .filter(|overlay| {
+        overlay.is_visible() && overlay.front_anchor().is_none()
+      })
       .map(|overlay| overlay.sync_z_order(anchor, false));
     for result in [backdrop, border].into_iter().flatten() {
       if let Err(err) = result {
@@ -860,8 +865,9 @@ fn leaving_window(
 pub(super) struct PeekStyles {
   /// Its backdrops focused and not (see [`peek_styles`]).
   pub(super) backdrops: [Option<BackdropOverlayParams>; 2],
-  /// The narrowest ring drawn over the edge of either, which hides the
-  /// steps of rounded corners cut in rows, or `None` if one has no ring.
+  /// How far the narrowest ring drawn around either reaches out, hiding
+  /// the steps of rounded corners cut in rows, or `None` if one has no
+  /// ring.
   pub(super) ring_width: Option<f32>,
 }
 
@@ -882,7 +888,7 @@ pub(super) fn carried_styles(
       params
         .border
         .filter(|_| !border_hidden_for_fullscreen(window, config))
-        .map(|border| border.width)
+        .map(|border| border.ring_outset())
     })
   });
 

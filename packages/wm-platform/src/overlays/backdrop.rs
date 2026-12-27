@@ -96,7 +96,7 @@ impl NativeBackdropOverlay {
     rect: &Rect,
     anchor: HWND,
   ) {
-    if (!self.window.is_placed_behind(anchor) || &self.rect != rect)
+    if (!self.window.is_placed_at(anchor) || &self.rect != rect)
       && !self.window.place(rect, anchor)
     {
       return;
@@ -115,7 +115,7 @@ impl NativeBackdropOverlay {
     rect: &Rect,
     anchor: HWND,
   ) {
-    if !self.window.is_placed_behind(anchor) {
+    if !self.window.is_placed_at(anchor) {
       self.place(frame, shown, rect, anchor);
       return;
     }

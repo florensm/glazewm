@@ -2,12 +2,14 @@ use std::time::{Duration, Instant};
 
 use windows::Win32::{
   Foundation::{HWND, RECT},
-  UI::WindowsAndMessaging::IsIconic,
+  UI::WindowsAndMessaging::{
+    GetWindowLongPtrW, IsIconic, SetWindowLongPtrW, GWLP_USERDATA,
+  },
 };
 
 use crate::{
   companion::{self, Companion, HandoffWait, COMPANION_OPACITY},
-  native_surrogate::{content_rects, to_logical},
+  native_surrogate::{content_rects, is_surrogate, to_logical},
   platform_impl,
   window_edges::compute_border_inset,
   CornerStyle, NativeSurrogate, NativeWindow, Rect,
@@ -54,6 +56,13 @@ pub struct CompanionCover {
   /// The wait for its own window's companion, while it
   /// [`draws_replaced`](Self::draws_replaced).
   own_wait: HandoffWait,
+}
+
+/// Whether `hwnd` is a [`CompanionCover`] over `window`.
+pub(crate) fn is_cover_of(hwnd: HWND, window: HWND) -> bool {
+  // SAFETY: Only reads; a stale handle just returns 0.
+  is_surrogate(hwnd)
+    && unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } == window.0
 }
 
 impl CompanionCover {
@@ -118,6 +127,10 @@ impl CompanionCover {
     if !surrogate.has_thumbnail() || !surrogate.shows_companion() {
       return None;
     }
+
+    // SAFETY: The surrogate's window is valid, and nothing else uses the
+    // user data of its class.
+    unsafe { SetWindowLongPtrW(surrogate.hwnd(), GWLP_USERDATA, hwnd.0) };
 
     if draws_replaced {
       tracing::debug!(

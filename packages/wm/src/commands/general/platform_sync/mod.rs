@@ -20,7 +20,8 @@ pub(crate) use overlays::{
 };
 use overlays::{
   is_shown_on_top, overlay_mut, overlays_hidden,
-  overlays_tracked_elsewhere, sync_overlays,
+  overlays_tracked_elsewhere, restack_front_border, sync_overlays,
+  upsert_overlay,
 };
 use tracing::{debug, warn};
 use window_effects::apply_window_effects;
@@ -30,9 +31,10 @@ use wm_common::{
 };
 use wm_platform::{
   perf::{self, Stage},
-  CompanionCover, NativeBackdropOverlay, NativeBorderOverlay, Overlay,
-  Rect, StyleBlend, SurrogateBatch, WindowZOrder, WorkspaceSurrogate,
-  HWND, SET_WINDOW_POS_FLAGS, WS_VISIBLE,
+  BorderPosition, CompanionCover, NativeBackdropOverlay,
+  NativeBorderOverlay, Overlay, Rect, StyleBlend, SurrogateBatch,
+  WindowZOrder, WorkspaceSurrogate, HWND, SET_WINDOW_POS_FLAGS,
+  WS_VISIBLE,
 };
 
 use crate::{
@@ -732,6 +734,84 @@ fn windows_to_bring_to_front(
   Ok(windows_to_bring_to_front)
 }
 
+/// Which of `windows`, brought to the front of their workspaces, are there
+/// already, so needn't be restacked.
+///
+/// Every focus change otherwise restacks all of them behind the focused
+/// window, one by one, which covers a border over a window's edge until it
+/// has followed. Only then does it show, so only then is it looked into.
+///
+/// Tiles don't overlap, so may be in any order; floating windows have to
+/// be in focus order.
+fn windows_in_front(
+  windows: &[WindowContainer],
+  focused_container: &Container,
+  state: &WmState,
+  config: &UserConfig,
+) -> std::collections::HashSet<uuid::Uuid> {
+  let mut in_front = std::collections::HashSet::new();
+  let effects = &config.value.window_effects;
+  if effects.effective_border_position() != BorderPosition::Inside {
+    return in_front;
+  }
+
+  let mut seen_workspaces = std::collections::HashSet::new();
+  let workspaces = windows
+    .iter()
+    .filter_map(CommonGetters::workspace)
+    .filter(|workspace| seen_workspaces.insert(workspace.id()));
+
+  for workspace in workspaces {
+    let Some(bounds) = workspace
+      .monitor()
+      .and_then(|monitor| monitor.to_rect().ok())
+    else {
+      continue;
+    };
+
+    let (raised, stacked) = workspace
+      .descendant_focus_order()
+      .filter_map(|container| container.as_window_container().ok())
+      .filter(|window| windows.contains(window))
+      .partition::<Vec<_>, _>(|window| {
+        state.pending_sync.needs_focus_update()
+          && window.id() == focused_container.id()
+      });
+
+    // A floating window may reach onto another monitor.
+    let floating = stacked
+      .iter()
+      .filter(|window| matches!(window.state(), WindowState::Floating(_)));
+    let area = floating
+      .clone()
+      .filter_map(|window| window.to_rect().ok())
+      .fold(bounds, |area, rect| area.union(&rect));
+
+    let is_in_front = wm_platform::are_in_front(
+      &stacked
+        .iter()
+        .map(|window| window.native().clone())
+        .collect::<Vec<_>>(),
+      floating.count() > 0,
+      raised
+        .first()
+        .map(|window| window.native().clone())
+        .as_ref(),
+      &area,
+    );
+
+    in_front.extend(
+      stacked
+        .iter()
+        .zip(is_in_front)
+        .filter(|(_, is_in_front)| *is_in_front)
+        .map(|(window, _)| window.id()),
+    );
+  }
+
+  in_front
+}
+
 /// A window queued by [`redraw_containers`] to be cloaked once this pass's
 /// shared `DwmFlush` barrier has run.
 ///
@@ -1170,6 +1250,12 @@ fn redraw_containers(
   let windows_to_redraw = state.windows_to_redraw();
   let windows_to_bring_to_front =
     windows_to_bring_to_front(focused_container, state)?;
+  let windows_in_front = windows_in_front(
+    &windows_to_bring_to_front,
+    focused_container,
+    state,
+    config,
+  );
 
   let windows_to_update = {
     let mut seen_windows = std::collections::HashSet::new();
@@ -1213,6 +1299,10 @@ fn redraw_containers(
   // In-flight animations of redrawn windows are cancelled below so their
   // windows snap to their target rect.
   let suppress_animations = animations_suppressed(state);
+
+  // Windows in a workspace switch starting below whose border goes over
+  // their edge, and is shown until they are cloaked.
+  let mut front_borders = Vec::new();
 
   // Workspace-switch pre-pass: create slide surrogates for all
   // incoming/outgoing windows before any real window is repositioned.
@@ -1309,7 +1399,7 @@ fn redraw_containers(
           let copied_ring_width = copied
             .border
             .filter(|_| !border_hidden_for_fullscreen(window, config))
-            .map(|border| border.width);
+            .map(|border| border.ring_outset());
           // Before anything else is copied into it: the backdrop goes
           // under the window, the rest over it.
           let carry_backdrop = |mut surrogate: WorkspaceSurrogate| {
@@ -1536,14 +1626,19 @@ fn redraw_containers(
           wm_platform::dwm_flush();
 
           // The flush showed each parked ring's copy over it, so the ring
-          // itself can go.
+          // itself can go. Not one over its window's edge: the window
+          // still covers its copy.
           for (id, _) in &ws_windows {
             if let Some(overlay) = state
               .window_overlays
               .get_mut(id)
               .and_then(|overlays| overlays.border.as_mut())
             {
-              overlay.conceal();
+              if overlay.front_anchor().is_some() {
+                front_borders.push(*id);
+              } else {
+                overlay.conceal();
+              }
             }
           }
           drop(show_scope);
@@ -1682,7 +1777,9 @@ fn redraw_containers(
           .and_then(|container| container.as_window_container().ok());
 
         if let Some(focused_descendant) = focused_descendant {
-          if window.id() == focused_descendant.id() {
+          if window.id() == focused_descendant.id()
+            || windows_in_front.contains(&window.id())
+          {
             WindowZOrder::Normal
           } else {
             WindowZOrder::AfterWindow(focused_descendant.native().id())
@@ -2294,6 +2391,13 @@ fn redraw_containers(
           state
             .animation_manager
             .prepare_ws_hand_back(window.id(), &window.native());
+          reveal_front_border(
+            state,
+            window,
+            apply_rect,
+            window.id() == focused_container.id(),
+            config,
+          );
         } else if is_visible {
           state
             .animation_manager
@@ -2354,10 +2458,14 @@ fn redraw_containers(
           }
         }
 
-        // The move may have raised the window past its cover.
+        // The move may have raised the window past its cover, or a border
+        // over its edge.
         state
           .animation_manager
           .cover_companion_hand_back(&window.id());
+        if has_surrogate {
+          restack_front_border(state, window.id());
+        }
 
         if is_visible && did_move {
           needs_transparency_flush = true;
@@ -2445,6 +2553,15 @@ fn redraw_containers(
   }
 
   drop(loop_scope);
+
+  // Their windows are cloaked, so their copies show.
+  for id in &front_borders {
+    if let Some(overlay) =
+      overlay_mut::<NativeBorderOverlay>(&mut state.window_overlays, *id)
+    {
+      overlay.conceal();
+    }
+  }
 
   // Each peek is drawn again, its ring and backdrop copies too, before its
   // surrogate's thumbnail goes, back to back, as a cut-short slide's
@@ -3117,6 +3234,44 @@ fn park_switch_borders(
       }
     }
   }
+}
+
+/// Shows the border of `window` again as a workspace switch hands it back
+/// at `rect`, if it goes over the window's edge: once uncloaked, the
+/// window covers the copy its surrogate draws below it.
+///
+/// Before the uncloak, so no frame is without it. One around its window is
+/// left to the switch's teardown (see `show_final_overlays`).
+fn reveal_front_border(
+  state: &mut WmState,
+  window: &WindowContainer,
+  rect: &Rect,
+  is_focused: bool,
+  config: &UserConfig,
+) {
+  let params = border_overlay_params_for(
+    window.effect_set(is_focused),
+    corner_scale(window),
+    config,
+  )
+  .filter(|params| params.position == BorderPosition::Inside);
+  let Some(params) = params else {
+    return;
+  };
+  if border_hidden_for_fullscreen(window, config) {
+    return;
+  }
+
+  let mut batch = SurrogateBatch::new();
+  upsert_overlay::<NativeBorderOverlay>(
+    &mut state.window_overlays,
+    window.id(),
+    params,
+    &window.frame_at(rect),
+    overlay_z_anchor(window),
+    &mut batch,
+  );
+  batch.commit();
 }
 
 /// Has `surrogate`, standing in for `window` in a workspace switch, draw

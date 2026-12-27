@@ -14,8 +14,8 @@ use wm_common::{
 use wm_platform::{
   lerp_f32,
   perf::{self, Stage},
-  NativeBorderOverlay, NativeWindow, Overlay, Rect, StyleBlend,
-  SurrogateBatch, WorkspaceSurrogate, HWND,
+  BorderPosition, NativeBorderOverlay, NativeWindow, Overlay, Rect,
+  StyleBlend, SurrogateBatch, WorkspaceSurrogate, HWND,
 };
 
 use super::{frame_timer::FrameTimes, AnimationManager};
@@ -588,20 +588,27 @@ fn show_final_overlays(state: &mut WmState, config: &UserConfig) -> bool {
       config,
     );
 
-    if state
-      .window_by_id(id)
-      .is_some_and(|window| border_hidden_for_fullscreen(&window, config))
+    let window = state.window_by_id(id);
+    if window
+      .as_ref()
+      .is_some_and(|window| border_hidden_for_fullscreen(window, config))
     {
       params.border = None;
     }
 
     shown |= params.backdrop.is_some() || params.border.is_some();
 
+    let border_anchor = params
+      .border
+      .filter(|border| border.position == BorderPosition::Inside)
+      .and(window.as_ref().map(overlay_z_anchor))
+      .unwrap_or(anchor);
+
     track_overlays(
       &mut state.window_overlays,
       id,
       params,
-      Some(&OverlayPlacement::new(anchor, rect)),
+      Some(&OverlayPlacement::new(anchor, border_anchor, rect)),
       &mut batch,
     );
 

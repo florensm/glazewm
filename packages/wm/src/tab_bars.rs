@@ -149,7 +149,9 @@ fn strip_radii(
   // The ring's inner edge, which the strip sits against.
   #[allow(clippy::cast_possible_truncation)]
   let outer = border.map_or(corner_radius, |border| {
-    (border.corner_radius - border.width).round().max(0.0) as i32
+    (border.corner_radius - border.ring_outset())
+      .round()
+      .max(0.0) as i32
   });
 
   match position {
@@ -652,7 +654,8 @@ fn tab_bar_dispatcher(state: &WmState) -> Dispatcher {
 mod tests {
   use wm_common::{Layout, StackConfig, TabBarPosition, TabTitleOverride};
   use wm_platform::{
-    BorderGlow, BorderOverlayParams, Color, CornerRadii, LengthValue, Rect,
+    BorderGlow, BorderOverlayParams, BorderPosition, Color, CornerRadii,
+    LengthValue, Rect,
   };
 
   use super::{
@@ -777,6 +780,7 @@ mod tests {
         b: 0,
         a: 255,
       },
+      position: BorderPosition::Outside,
       width: 2.0,
       overlap: 0.0,
       corner_radius: 10.0,
@@ -802,6 +806,16 @@ mod tests {
         top_right: 6,
         ..CornerRadii::default()
       }
+    );
+
+    // One over the edge has its outer corners on the strip's.
+    let over_edge = BorderOverlayParams {
+      position: BorderPosition::Inside,
+      ..border
+    };
+    assert_eq!(
+      strip_radii(&TabBarPosition::Top, 6, Some(&over_edge)).top_left,
+      10
     );
   }
 

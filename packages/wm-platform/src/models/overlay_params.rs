@@ -29,7 +29,7 @@ impl OverlayParams {
 #[cfg(test)]
 mod tests {
   use super::*;
-  use crate::{BorderGlow, Color};
+  use crate::{BorderGlow, BorderPosition, Color};
 
   fn backdrop(opacity: f32) -> BackdropOverlayParams {
     BackdropOverlayParams {
@@ -61,6 +61,7 @@ mod tests {
         b: 255,
         a: 255,
       },
+      position: BorderPosition::Outside,
       width: 2.0,
       overlap: 0.0,
       corner_radius: 8.0,

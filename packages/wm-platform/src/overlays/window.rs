@@ -92,12 +92,32 @@ impl OverlayKind {
   }
 }
 
+/// Side of its anchor an [`OverlayWindow`] is kept on in z-order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Stacking {
+  Behind,
+  InFront,
+}
+
+impl Stacking {
+  /// Preposition for log messages.
+  fn label(self) -> &'static str {
+    match self {
+      Self::Behind => "behind",
+      Self::InFront => "in front of",
+    }
+  }
+}
+
 /// The Win32 window behind an overlay (backdrop, border or drop
 /// indicator): a click-through popup, rendered entirely by a composition
 /// visual tree, kept directly behind an anchor window in z-order.
 ///
 /// Destroys the window on drop. An overlay must drop its visual tree
 /// first, since that is rooted to this `HWND`.
+///
+/// A border can be kept in front of its anchor instead (see
+/// [`set_stacking`](Self::set_stacking)).
 pub(crate) struct OverlayWindow {
   /// Raw handle, so the overlay is `Send` even though `HWND` is not.
   hwnd: isize,
@@ -107,6 +127,9 @@ pub(crate) struct OverlayWindow {
   /// Window this overlay was last placed behind. Tracked so callers can
   /// skip a `SetWindowPos` when neither it nor the rect changed.
   anchor: isize,
+
+  /// Which side of `anchor` it is kept on.
+  stacking: Stacking,
 
   /// Whether the window is shown. Tracked rather than inferred from a
   /// rect change, so re-showing at an unchanged rect still goes through
@@ -152,6 +175,7 @@ impl OverlayWindow {
       hwnd: hwnd.0,
       kind,
       anchor: anchor.0,
+      stacking: Stacking::Behind,
       is_visible: false,
     };
 
@@ -175,9 +199,18 @@ impl OverlayWindow {
     self.is_visible
   }
 
+  /// Keeps the window on the `stacking` side of its anchor from its next
+  /// [`place`](Self::place) on, which a change forces through.
+  pub(crate) fn set_stacking(&mut self, stacking: Stacking) {
+    if self.stacking != stacking {
+      self.stacking = stacking;
+      self.mark_stale();
+    }
+  }
+
   /// Whether a [`place`](Self::place) at `anchor` would change nothing
   /// beyond geometry the caller already knows is unchanged.
-  pub(crate) fn is_placed_behind(&self, anchor: HWND) -> bool {
+  pub(crate) fn is_placed_at(&self, anchor: HWND) -> bool {
     self.is_visible && self.anchor == anchor.0
   }
 
@@ -188,24 +221,42 @@ impl OverlayWindow {
     self.is_visible = false;
   }
 
-  /// Moves the window to `rect` behind `anchor` and shows it, returning
-  /// whether it did. Logs a failure itself.
+  /// Insert-after handle that puts the window on its side of `anchor`, or
+  /// `None` if it is known to be there.
+  fn insert_after(&self, anchor: HWND) -> Option<HWND> {
+    match self.stacking {
+      Stacking::Behind => Some(window_class::insert_after_point(anchor)),
+      Stacking::InFront => {
+        window_class::match_z_band(self.hwnd(), anchor);
+        window_class::insert_in_front_point(self.hwnd(), anchor)
+      }
+    }
+  }
+
+  /// Moves the window to `rect` on its side of `anchor` and shows it,
+  /// returning whether it did. Logs a failure itself.
   ///
   /// Leaves the tracked state untouched on failure, so the next call
   /// retries.
   pub(crate) fn place(&mut self, rect: &Rect, anchor: HWND) -> bool {
     let _scope = crate::perf::scope(crate::perf::Stage::OverlayPlace);
 
+    let insert_after = self.insert_after(anchor);
+    let mut flags = SWP_NOACTIVATE | SWP_NOSENDCHANGING | SWP_SHOWWINDOW;
+    if insert_after.is_none() {
+      flags |= SWP_NOZORDER;
+    }
+
     // SAFETY: `self.hwnd()` is valid for the lifetime of `self`.
     let placed = unsafe {
       SetWindowPos(
         self.hwnd(),
-        window_class::insert_after_point(anchor),
+        insert_after.unwrap_or_default(),
         rect.x(),
         rect.y(),
         rect.width(),
         rect.height(),
-        SWP_NOACTIVATE | SWP_NOSENDCHANGING | SWP_SHOWWINDOW,
+        flags,
       )
     };
 
@@ -216,9 +267,10 @@ impl OverlayWindow {
 
     if !self.is_visible {
       tracing::debug!(
-        "{} {:#x} shown behind {:#x}.",
+        "{} {:#x} shown {} {:#x}.",
         self.kind.label(),
         self.hwnd,
+        self.stacking.label(),
         anchor.0
       );
     }
@@ -284,23 +336,25 @@ impl OverlayWindow {
 
     if is_new {
       tracing::warn!(
-        "{} can't be placed behind window {:#x}: access denied, as for a \
+        "{} can't be placed {} window {:#x}: access denied, as for a \
          window of an app run as administrator when GlazeWM isn't. \
          Further denials for that window aren't logged.",
         self.kind.label(),
+        self.stacking.label(),
         anchor.0
       );
     }
   }
 
-  /// Puts the window back directly behind `anchor` if it has drifted,
+  /// Puts the window back on its side of `anchor` if it has drifted,
   /// without touching its rect.
   ///
-  /// `force` skips the drift check. Callers pass it when `anchor`'s own
-  /// z-order changed earlier in the same tick: `NativeWindow::set_z_order`
-  /// uses `SWP_ASYNCWINDOWPOS`, so `GW_HWNDPREV` can still report the old,
-  /// correct-looking order, and skipping would strand the overlay in front
-  /// of its window once the move lands.
+  /// `force` skips the drift check of one behind. Callers pass it when
+  /// `anchor`'s own z-order changed earlier in the same tick:
+  /// `NativeWindow::set_z_order` uses `SWP_ASYNCWINDOWPOS`, so
+  /// `GW_HWNDPREV` can still report the old, correct-looking order, and
+  /// skipping would strand the overlay in front of its window once the
+  /// move lands. One in front has to follow once it landed either way.
   pub(crate) fn sync_z_order(
     &mut self,
     anchor: HWND,
@@ -310,25 +364,36 @@ impl OverlayWindow {
     // to leave it directly behind a topmost window.
     window_class::match_z_band(self.hwnd(), anchor);
 
-    let insert_after = window_class::insert_after_point(anchor);
-
     // SAFETY: `self.hwnd()` is valid for the lifetime of `self`.
     let prev = unsafe { GetWindow(self.hwnd(), GW_HWNDPREV) };
 
-    // The window's other overlay may sit in between: backdrop and border
-    // don't overlap, so their relative order is invisible, and insisting
-    // on one made each re-stack displace the other every tick.
-    let is_settled = prev == insert_after
-      || (OverlayKind::is_overlay(prev)
-        // SAFETY: A stale `prev` just makes `GetWindow` return `HWND(0)`.
-        && unsafe { GetWindow(prev, GW_HWNDPREV) } == insert_after);
+    let insert_after = match self.stacking {
+      Stacking::Behind => {
+        let insert_after = window_class::insert_after_point(anchor);
 
-    if force || !is_settled {
+        // The window's other overlay may sit in between: backdrop and
+        // border don't overlap, so their relative order is invisible, and
+        // insisting on one made each re-stack displace the other every
+        // tick.
+        let is_settled = prev == insert_after
+          || (OverlayKind::is_overlay(prev)
+            // SAFETY: A stale `prev` just makes `GetWindow` return
+            // `HWND(0)`.
+            && unsafe { GetWindow(prev, GW_HWNDPREV) } == insert_after);
+
+        (force || !is_settled).then_some(insert_after)
+      }
+      Stacking::InFront => {
+        window_class::insert_in_front_point(self.hwnd(), anchor)
+      }
+    };
+
+    if let Some(insert_after) = insert_after {
       tracing::debug!(
-        "{} {:#x} restacked behind {:#x} (forced: {force}, was after \
-         {:#x}).",
+        "{} {:#x} restacked {} {:#x} (forced: {force}, was after {:#x}).",
         self.kind.label(),
         self.hwnd,
+        self.stacking.label(),
         anchor.0,
         prev.0
       );
@@ -379,7 +444,7 @@ impl OverlayWindow {
   }
 }
 
-/// Shows `show` at `rect` directly behind `anchor` and hides `hide` in one
+/// Shows `show` at `rect` on its side of `anchor` and hides `hide` in one
 /// `DeferWindowPos` transaction, which DWM takes as one window-state
 /// update: no frame has both overlays or neither.
 ///
@@ -391,15 +456,19 @@ pub(crate) fn swap(
   anchor: HWND,
   hide: &mut OverlayWindow,
 ) {
-  let insert_after = window_class::insert_after_point(anchor);
+  let insert_after = show.insert_after(anchor);
+  let mut show_flags = SWP_NOACTIVATE | SWP_SHOWWINDOW;
+  if insert_after.is_none() {
+    show_flags |= SWP_NOZORDER;
+  }
 
   let swapped =
     DeferredPositions::begin(2).is_some_and(|mut transaction| {
       transaction.defer(
         show.hwnd(),
-        insert_after,
+        insert_after.unwrap_or_default(),
         rect,
-        SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        show_flags,
       ) && transaction.defer(
         hide.hwnd(),
         HWND(0),
@@ -414,10 +483,11 @@ pub(crate) fn swap(
 
   if swapped {
     tracing::debug!(
-      "{} {:#x} swapped in for {:#x}, behind {:#x}.",
+      "{} {:#x} swapped in for {:#x}, {} {:#x}.",
       show.kind.label(),
       show.hwnd,
       hide.hwnd,
+      show.stacking.label(),
       anchor.0
     );
     show.anchor = anchor.0;
@@ -439,8 +509,8 @@ impl Drop for OverlayWindow {
   }
 }
 
-/// An overlay window kept directly behind a managed window
-/// ([`NativeBackdropOverlay`], [`NativeBorderOverlay`]), so the WM can
+/// An overlay window kept directly behind a managed window, or in front of
+/// it ([`NativeBackdropOverlay`], [`NativeBorderOverlay`]), so the WM can
 /// drive every kind through one generic path.
 ///
 /// [`NativeBackdropOverlay`]: crate::NativeBackdropOverlay
@@ -449,8 +519,8 @@ pub trait Overlay: Sized {
   /// Appearance settings, resolved from the user config.
   type Params: Copy;
 
-  /// Creates the overlay for a window at `rect`, shown directly behind
-  /// `anchor` -- the managed window, or its surrogate while one is active.
+  /// Creates the overlay for a window at `rect`, shown right by `anchor`
+  /// -- the managed window, or its surrogate while one is active.
   fn create(
     rect: &Rect,
     params: Self::Params,
@@ -491,14 +561,19 @@ pub trait Overlay: Sized {
     anchor: HWND,
   );
 
-  /// Puts the overlay back directly behind `anchor` if it has drifted,
-  /// without touching its rect. See [`OverlayWindow::sync_z_order`] for
-  /// `force`.
+  /// Puts the overlay back right by `anchor` if it has drifted, without
+  /// touching its rect. See [`OverlayWindow::sync_z_order`] for `force`.
   fn sync_z_order(
     &mut self,
     anchor: HWND,
     force: bool,
   ) -> crate::Result<()>;
+
+  /// The window an overlay kept in front of its window rather than behind
+  /// it was last placed by.
+  fn front_anchor(&self) -> Option<HWND> {
+    None
+  }
 
   fn is_visible(&self) -> bool;
 
@@ -517,8 +592,8 @@ pub trait Overlay: Sized {
 
 #[cfg(test)]
 mod tests {
-  use super::{OverlayKind, OverlayWindow, HWND};
-  use crate::{platform_impl, Rect};
+  use super::{OverlayKind, OverlayWindow, Stacking, HWND};
+  use crate::{companion::is_above, platform_impl, window_class, Rect};
 
   /// A hidden overlay window off-screen, or `None` without an interactive
   /// window station.
@@ -549,6 +624,33 @@ mod tests {
 
     assert!(window.set_alpha(0).is_ok());
     assert_eq!(alpha(&window), Some(0));
+  }
+
+  /// Raising a window, into the always-on-top band or not, puts it over
+  /// the border kept in front of it, until that is synced.
+  #[test]
+  fn a_border_in_front_goes_back_over_its_window() -> crate::Result<()> {
+    let (Some(window), Some(mut border)) = (
+      create(OverlayKind::DropIndicator),
+      create(OverlayKind::Border),
+    ) else {
+      return Ok(());
+    };
+    let anchor = window.hwnd();
+    border.set_stacking(Stacking::InFront);
+    assert!(border.place(&Rect::from_xy(-8000, 100, 400, 300), anchor));
+    assert!(is_above(border.hwnd(), anchor));
+
+    for topmost in [false, true] {
+      window_class::raise_to_top_of_band(anchor, topmost)?;
+      assert!(is_above(anchor, border.hwnd()));
+
+      border.sync_z_order(anchor, false)?;
+      assert!(is_above(border.hwnd(), anchor));
+      assert_eq!(window_class::is_topmost(border.hwnd()), topmost);
+    }
+
+    Ok(())
   }
 
   #[test]

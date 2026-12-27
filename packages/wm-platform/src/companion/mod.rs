@@ -594,6 +594,11 @@ pub(crate) fn is_companion_of(hwnd: HWND, window: HWND) -> bool {
   companion_of(hwnd) == Some(window)
 }
 
+/// Whether `hwnd` is some window's companion, per its property.
+pub(crate) fn is_companion(hwnd: HWND) -> bool {
+  companion_of(hwnd).is_some()
+}
+
 /// The window `hwnd` is a companion of, per its property.
 fn companion_of(hwnd: HWND) -> Option<HWND> {
   // SAFETY: A stale handle or a missing property just returns 0.

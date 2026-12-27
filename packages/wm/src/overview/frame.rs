@@ -358,8 +358,8 @@ fn overview_border(params: BorderOverlayParams) -> Option<OverviewBorder> {
       a: alpha,
       ..params.color
     },
-    width: params.width,
-    overlap: params.overlap.max(0.0),
+    width: params.ring_outset(),
+    overlap: params.ring_inset().max(0.0),
     corner_radius: params.corner_radius.max(0.0),
   })
 }
@@ -460,9 +460,11 @@ fn overview_windows(workspace: &Workspace) -> Vec<WindowContainer> {
 #[cfg(test)]
 mod tests {
   use wm_common::WindowState;
-  use wm_platform::Rect;
+  use wm_platform::{
+    BorderGlow, BorderOverlayParams, BorderPosition, Color, Rect,
+  };
 
-  use super::{overview_windows, strip_bounds};
+  use super::{overview_border, overview_windows, strip_bounds};
   use crate::{
     models::{NonTilingWindow, SplitContainer, TilingWindow, Workspace},
     test_utils::{mock_config_with, mock_right_monitor},
@@ -719,6 +721,25 @@ mod tests {
       assert_eq!(colors(window.border), Some((0, 255, 2.0)));
       assert_eq!(colors(window.selected_border), Some((255, 0, 2.0)));
     }
+  }
+
+  #[test]
+  fn a_border_over_its_windows_edge_only_reaches_in() {
+    let params = BorderOverlayParams {
+      color: Color::from_abgr(0xFF00_0000),
+      position: BorderPosition::Inside,
+      width: 1.0,
+      overlap: 0.0,
+      corner_radius: 8.0,
+      opacity: 1.0,
+      highlight: 0.0,
+      rim: 0.0,
+      glow: BorderGlow::default(),
+      reserve: 0.0,
+    };
+
+    let border = overview_border(params).expect("a visible border");
+    assert_eq!((border.width, border.overlap), (0.0, 1.0));
   }
 
   #[test]

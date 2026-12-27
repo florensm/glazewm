@@ -1,8 +1,15 @@
 window_effects:
+  # 'outside' (around the window) or 'inside' (over the window's own edge,
+  # taking no space). Defaults to 'inside' while the widest border is 1px.
+  # border_position: "inside"
+
+  # Borders on the 'inside' never show while fullscreen.
   hide_border_on_fullscreen: false
+
   # Shrink tiled windows by the widest border, so borders sit inside each
   # window's tile: flush with the screen edge at 0px gaps, and never over
   # a neighboring window. Off, borders reach past the window instead.
+  # Borders on the 'inside' need no space.
   reserve_border_space: true
 
   focused_window:
@@ -18,8 +25,9 @@ window_effects:
       width: "2px"
       # Also reaches this far under the window's edge, filling the
       # see-through edge of some apps. Doesn't make the border look wider.
+      # Not used by borders on the 'inside'.
       overlap: "1px"
-      # Defaults to the window's corner radius plus the width.
+      # Defaults to the window's corner radius, plus the width if 'outside'.
       # radius: "12px"
       highlight: 0.0      # 0 to 1. Lightens the top edge, like lit glass.
       rim: 0.0            # 0 to 1. A bright hairline along the inner edge.

@@ -208,6 +208,28 @@ pub fn keep_below_companion(window: &NativeWindow) -> crate::Result<bool> {
   companion::keep_below(window.hwnd())
 }
 
+/// Which of `windows` are in front already of every other app's window on
+/// screen in `area`, and, if `in_order`, stacked in the order given, front
+/// to back.
+///
+/// Leaves out of it the always-on-top band and `raised`, a window about to
+/// go on top of them all.
+#[must_use]
+pub fn are_in_front(
+  windows: &[NativeWindow],
+  in_order: bool,
+  raised: Option<&NativeWindow>,
+  area: &Rect,
+) -> Vec<bool> {
+  let windows = windows.iter().map(NativeWindow::hwnd).collect::<Vec<_>>();
+  window_class::are_in_front(
+    &windows,
+    in_order,
+    raised.map(NativeWindow::hwnd),
+    area,
+  )
+}
+
 /// Scans for companion windows at rest, so a ready peek's next motion
 /// finds its window's companion without a scan of its own.
 pub fn refresh_companions_at_rest() {

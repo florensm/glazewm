@@ -5,6 +5,7 @@ backdrops.
 
 ```yaml
 window_effects:
+  border_position: "outside"
   hide_border_on_fullscreen: false
   reserve_border_space: true
   focused_window:
@@ -15,9 +16,27 @@ window_effects:
     # ...
 ```
 
+## Border position
+
+Where borders are drawn.
+
+- `outside`: around the window.
+- `inside`: over the window's own edge, covering its outermost pixels. Takes no space, so with
+  `0px` gaps windows touch, with only their borders between them.
+
+Default: `inside` while the widest [border](#width) of all window states is `1px`, `outside`
+otherwise. A line that thin looks uneven around a window: 2px thick beside see-through apps, or
+with a gap.
+
+```yaml
+window_effects:
+  border_position: "inside"
+```
+
 ## Hide border on fullscreen
 
-Drop the border while a window is fullscreen. Default: `false`.
+Drop the border while a window is fullscreen. Default: `false`. Borders on the
+[`inside`](#border-position) are always dropped, as they would cover e.g. the edge of a video.
 
 ```yaml
 window_effects:
@@ -28,6 +47,7 @@ window_effects:
 
 Shrink tiled windows by the widest border, so borders sit inside each tile: flush with the screen
 edge at `0px` gaps, and never over a neighbour. Off, borders reach past their window instead.
+Borders on the [`inside`](#border-position) need no space, so nothing shrinks for them.
 Default: `true`.
 
 ```yaml
@@ -102,7 +122,7 @@ How far the ring also reaches in under the window's edge, as a length. Hidden be
 an opaque edge, so the border doesn't look any wider. Fills in the edge pixel that see-through apps
 (Mica, acrylic, e.g. Terminal or Explorer) leave once Windows' own border is hidden, which would
 otherwise show the wallpaper between window and border. `0px` puts the ring flush against the
-window. Default: `"1px"`.
+window. Not used by borders on the [`inside`](#border-position). Default: `"1px"`.
 
 ```yaml
 window_effects:
@@ -113,8 +133,8 @@ window_effects:
 
 ### Radius
 
-Rounding of the ring's outer corners, as a length. Default: the window's own corner radius plus
-the width, so the ring follows the window's corners.
+Rounding of the ring's outer corners, as a length. Default: the window's own corner radius, plus
+the width if [`outside`](#border-position), so the ring follows the window's corners.
 
 ```yaml
 window_effects:

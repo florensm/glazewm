@@ -3,14 +3,15 @@ use std::{collections::BTreeMap, str::FromStr};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 pub use wm_platform::SpringParams;
 use wm_platform::{
-  BackdropOverlayParams, BorderGlow, BorderOverlayParams, Color,
-  CornerStyle, GrabModifier, Key, Keybinding, LengthUnit, LengthValue,
-  OpacityValue, OverviewArea, OverviewBackdrop, OverviewCardStates,
-  OverviewCardWindows, OverviewCards, OverviewCardsClose,
-  OverviewCardsMoves, OverviewCardsOpen, OverviewDock, OverviewEasing,
-  OverviewLabelPosition, OverviewLayout, OverviewLayoutRule,
-  OverviewOutline, OverviewPanel, OverviewSearch, OverviewShadow,
-  OverviewTransition, ParticleEffects, ParticleLook, RectDelta,
+  BackdropOverlayParams, BorderGlow, BorderOverlayParams, BorderPosition,
+  Color, CornerStyle, GrabModifier, Key, Keybinding, LengthUnit,
+  LengthValue, OpacityValue, OverviewArea, OverviewBackdrop,
+  OverviewCardStates, OverviewCardWindows, OverviewCards,
+  OverviewCardsClose, OverviewCardsMoves, OverviewCardsOpen, OverviewDock,
+  OverviewEasing, OverviewLabelPosition, OverviewLayout,
+  OverviewLayoutRule, OverviewOutline, OverviewPanel, OverviewSearch,
+  OverviewShadow, OverviewTransition, ParticleEffects, ParticleLook,
+  RectDelta,
 };
 
 use crate::{app_command::InvokeCommand, Layout};
@@ -1121,6 +1122,10 @@ pub struct WindowEffectsConfig {
   /// they are focused. Unset, they take `other_windows`' effects.
   pub urgent_window: Option<WindowEffectConfig>,
 
+  /// Where borders are drawn. Unset, it follows from their width (see
+  /// [`effective_border_position`](Self::effective_border_position)).
+  pub border_position: Option<BorderPosition>,
+
   /// Whether to drop the border effect while a window is fullscreen.
   ///
   /// A fullscreen window has nothing beside it to be delimited from, so
@@ -1141,6 +1146,7 @@ impl Default for WindowEffectsConfig {
       focused_window: WindowEffectConfig::default(),
       other_windows: WindowEffectConfig::default(),
       urgent_window: None,
+      border_position: None,
       hide_border_on_fullscreen: false,
       reserve_border_space: true,
     }
@@ -1196,11 +1202,12 @@ impl WindowEffectsConfig {
   /// glow, as a blend lerps the width while drawing the farther glow.
   #[must_use]
   pub fn border_reserve(&self, gaps: &GapsConfig) -> f32 {
+    let position = self.effective_border_position();
     let inset = self.border_inset();
     let (width, reach) = [&self.focused_window, &self.other_windows]
       .into_iter()
       .chain(&self.urgent_window)
-      .filter_map(|set| set.border.reaches(inset, gaps))
+      .filter_map(|set| set.border.reaches(position, inset, gaps))
       .fold((0.0, 0.0), |(width, reach): (f32, f32), (w, r)| {
         (width.max(w), reach.max(r))
       });
@@ -1208,18 +1215,39 @@ impl WindowEffectsConfig {
     (width + reach).ceil()
   }
 
+  /// Where borders are drawn: as set, or else over the windows' own edges
+  /// while the widest is 1px, and around them otherwise.
+  ///
+  /// A line that thin shows whatever its neighborhood does: around a
+  /// see-through edge it reads as 2px, or with a gap, and two of them side
+  /// by side hold tiles without gaps 2px apart.
+  #[must_use]
+  pub fn effective_border_position(&self) -> BorderPosition {
+    self.border_position.unwrap_or(match self.widest_border() {
+      1 => BorderPosition::Inside,
+      _ => BorderPosition::Outside,
+    })
+  }
+
   /// How far tiling windows are inset from their layout rect to make room
   /// for their border: the widest border of any set, or `0` with
-  /// `reserve_border_space` off or no border on.
+  /// `reserve_border_space` off, no border on, or borders that take no
+  /// room.
   ///
   /// The widest rather than the window's own, so a focus change doesn't
   /// resize the windows whose style it changes.
   #[must_use]
   pub fn border_inset(&self) -> i32 {
-    if !self.reserve_border_space {
-      return 0;
+    match self.effective_border_position() {
+      BorderPosition::Outside if self.reserve_border_space => {
+        self.widest_border()
+      }
+      _ => 0,
     }
+  }
 
+  /// Width of the widest border of any set, or `0` with none on.
+  fn widest_border(&self) -> i32 {
     [&self.focused_window, &self.other_windows]
       .into_iter()
       .chain(&self.urgent_window)
@@ -1575,11 +1603,11 @@ pub struct BorderEffectConfig {
 
   /// Corner radius of the border ring's outer edge. When `None` (the
   /// default), it's derived from the sibling `corner_style` effect's
-  /// radius plus `width`, so the ring lines up concentrically with the
-  /// real window's own corners. Set explicitly to use a different radius
-  /// than that approximation -- e.g. a larger, more rounded look than
-  /// `corner_style`'s fixed presets (`square`/`small_rounded`/`rounded`)
-  /// allow.
+  /// radius, plus `width` for a ring around the window, so the ring lines
+  /// up concentrically with the real window's own corners. Set explicitly
+  /// to use a different radius than that approximation -- e.g. a larger,
+  /// more rounded look than `corner_style`'s fixed presets
+  /// (`square`/`small_rounded`/`rounded`) allow.
   pub radius: Option<LengthValue>,
 
   /// How far the border lightens toward white at its top edge, fading out
@@ -1636,10 +1664,10 @@ impl Default for BorderGlowConfig {
 }
 
 impl BorderGlowConfig {
-  /// The glow around a border `border_width` wide, reaching no further
-  /// than keeps the inner gap's far side, a neighbor and its border, clear
-  /// of it: a glow over a window takes that window's edge from apps that
-  /// look up the window under the cursor.
+  /// The glow around a border reaching `border_width` past its window,
+  /// itself reaching no further than keeps the inner gap's far side, a
+  /// neighbor and its border, clear of it: a glow over a window takes that
+  /// window's edge from apps that look up the window under the cursor.
   ///
   /// `border_inset` (see `WindowEffectsConfig::border_inset`) widens the
   /// room by the space it reserves on both windows' sides of the gap, and
@@ -1697,12 +1725,13 @@ impl BorderEffectConfig {
   /// Builds a [`BorderOverlayParams`] from this config, given the
   /// already-resolved `color` (see [`abgr_color`]), the tracked window's
   /// *own* corner radius (derived from the sibling `corner_style` effect,
-  /// not stored on this type), and the `border_inset` and `gaps` the glow
-  /// is kept within.
+  /// not stored on this type), the `position` borders are drawn at, and
+  /// the `border_inset` and `gaps` the glow is kept within.
   ///
   /// The overlay's own outer corner radius is `self.radius` when set,
-  /// otherwise `window_corner_radius + width` so the ring lines up
-  /// concentrically with the real window's own corners by default.
+  /// otherwise that of the window, plus the `width` of a ring around it,
+  /// so the ring lines up concentrically with the real window's own
+  /// corners by default.
   ///
   /// [`abgr_color`]: BorderEffectConfig::abgr_color
   #[must_use]
@@ -1710,40 +1739,47 @@ impl BorderEffectConfig {
     &self,
     color: Color,
     window_corner_radius: f32,
+    position: BorderPosition,
     border_inset: i32,
     gaps: &GapsConfig,
   ) -> BorderOverlayParams {
     #[allow(clippy::cast_precision_loss)]
     let width = self.width.to_px(0, None) as f32;
+    let outset = position.outset(width);
 
     #[allow(clippy::cast_precision_loss)]
     let corner_radius = self
       .radius
       .as_ref()
-      .map_or(window_corner_radius + width, |r| r.to_px(0, None) as f32);
+      .map_or(window_corner_radius + outset, |r| r.to_px(0, None) as f32);
 
     #[allow(clippy::cast_precision_loss)]
-    let overlap = self.overlap.to_px(0, None).max(0) as f32;
+    let overlap = match position {
+      BorderPosition::Outside => self.overlap.to_px(0, None).max(0) as f32,
+      BorderPosition::Inside => 0.0,
+    };
 
     BorderOverlayParams {
       color,
+      position,
       width,
       overlap,
       corner_radius,
       opacity: 1.0,
       highlight: self.highlight.clamp(0.0, 1.0),
       rim: self.rim.clamp(0.0, 1.0),
-      glow: self.glow.to_border_glow(width, border_inset, gaps),
+      glow: self.glow.to_border_glow(outset, border_inset, gaps),
       reserve: 0.0,
     }
   }
 
-  /// The ring's width and its glow's reach past it, as
+  /// How far the ring reaches past its window and its glow past that, as
   /// [`to_overlay_params`](Self::to_overlay_params) resolves them, or
   /// `None` when disabled.
   #[must_use]
   pub fn reaches(
     &self,
+    position: BorderPosition,
     border_inset: i32,
     gaps: &GapsConfig,
   ) -> Option<(f32, f32)> {
@@ -1752,11 +1788,11 @@ impl BorderEffectConfig {
     }
 
     #[allow(clippy::cast_precision_loss)]
-    let width = self.width.to_px(0, None) as f32;
+    let outset = position.outset(self.width.to_px(0, None) as f32);
 
     Some((
-      width,
-      self.glow.to_border_glow(width, border_inset, gaps).reach,
+      outset,
+      self.glow.to_border_glow(outset, border_inset, gaps).reach,
     ))
   }
 }
@@ -2792,11 +2828,11 @@ mod tests {
 
   use super::{
     rgba, BackdropEffectConfig, BorderEffectConfig, BorderGlow,
-    BorderGlowConfig, Color, EasingFunction, GapsConfig, GeneralConfig,
-    GrabAndMoveConfig, GrabDraw, GrabModifier, HotCorner, LengthValue,
-    OverviewConfig, OverviewEasing, OverviewLayout, OverviewTransition,
-    ParticlesConfig, ScrollingLayoutConfig, SpringParams,
-    WindowEffectConfig, WindowEffectsConfig,
+    BorderGlowConfig, BorderPosition, Color, EasingFunction, GapsConfig,
+    GeneralConfig, GrabAndMoveConfig, GrabDraw, GrabModifier, HotCorner,
+    LengthValue, OverviewConfig, OverviewEasing, OverviewLayout,
+    OverviewTransition, ParticlesConfig, ScrollingLayoutConfig,
+    SpringParams, WindowEffectConfig, WindowEffectsConfig,
     WorkspaceSwitchAnimationConfig, WorkspaceSwitchStyle,
   };
 
@@ -3287,8 +3323,13 @@ mod tests {
       ..BorderEffectConfig::default()
     };
 
-    let params =
-      config.to_overlay_params(Color::from_abgr(0), 0.0, 0, &gaps("20px"));
+    let params = config.to_overlay_params(
+      Color::from_abgr(0),
+      0.0,
+      BorderPosition::Outside,
+      0,
+      &gaps("20px"),
+    );
     assert_eq!(params.rim, 1.0);
     assert_eq!(params.glow.reach, 6.0);
     assert_eq!(params.glow.opacity, 0.5);
@@ -3301,6 +3342,7 @@ mod tests {
     let params = BorderEffectConfig::default().to_overlay_params(
       Color::from_abgr(0),
       8.0,
+      BorderPosition::Outside,
       0,
       &gaps("20px"),
     );
@@ -3316,10 +3358,40 @@ mod tests {
     let params = negative.to_overlay_params(
       Color::from_abgr(0),
       8.0,
+      BorderPosition::Outside,
       0,
       &gaps("20px"),
     );
     assert_eq!(params.overlap, 0.0);
+  }
+
+  /// A border over the window's edge keeps to the window's own corners,
+  /// with nothing left to tuck under it.
+  #[test]
+  fn border_over_the_edge_takes_no_room() {
+    let config = BorderEffectConfig {
+      enabled: true,
+      width: LengthValue::from_px(1),
+      glow: glow(30),
+      ..BorderEffectConfig::default()
+    };
+    let position = BorderPosition::Inside;
+
+    let params = config.to_overlay_params(
+      Color::from_abgr(0),
+      8.0,
+      position,
+      0,
+      &gaps("20px"),
+    );
+    assert_eq!((params.width, params.overlap), (1.0, 0.0));
+    assert_eq!(params.corner_radius, 8.0);
+    // The gap holds no borders, so the glow may fill it.
+    assert_eq!(params.outset(), 20.0);
+    assert_eq!(
+      config.reaches(position, 0, &gaps("20px")),
+      Some((0.0, 20.0))
+    );
   }
 
   /// The owner's style: a glow on the focused window only.
@@ -3376,6 +3448,50 @@ mod tests {
         None
       )
       .border_reserve(&gaps),
+      0.0
+    );
+  }
+
+  /// `WindowEffectsConfig` with borders `focused` and `other` px wide.
+  fn bordered(focused: i32, other: i32) -> WindowEffectsConfig {
+    let set = |width: i32| WindowEffectConfig {
+      border: BorderEffectConfig {
+        enabled: true,
+        width: LengthValue::from_px(width),
+        ..BorderEffectConfig::default()
+      },
+      ..WindowEffectConfig::default()
+    };
+    WindowEffectsConfig {
+      focused_window: set(focused),
+      other_windows: set(other),
+      ..WindowEffectsConfig::default()
+    }
+  }
+
+  #[test]
+  fn borders_go_over_the_edge_while_none_is_wider_than_a_pixel() {
+    let position = |effects: &WindowEffectsConfig| {
+      (effects.effective_border_position(), effects.border_inset())
+    };
+    let (outside, inside) =
+      (BorderPosition::Outside, BorderPosition::Inside);
+
+    assert_eq!(position(&bordered(1, 1)), (inside, 0));
+    assert_eq!(position(&bordered(2, 1)), (outside, 2));
+    // One only drawn for its glow.
+    assert_eq!(position(&bordered(0, 0)), (outside, 0));
+    assert_eq!(position(&WindowEffectsConfig::default()), (outside, 0));
+
+    // Set either way, it is kept whatever the width.
+    let set = |position, effects| WindowEffectsConfig {
+      border_position: Some(position),
+      ..effects
+    };
+    assert_eq!(position(&set(outside, bordered(1, 1))), (outside, 1));
+    assert_eq!(position(&set(inside, bordered(3, 2))), (inside, 0));
+    assert_eq!(
+      set(inside, bordered(3, 2)).border_reserve(&gaps("20px")),
       0.0
     );
   }
