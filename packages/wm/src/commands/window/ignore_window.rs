@@ -27,7 +27,12 @@ pub fn ignore_window(
 
   if was_placed {
     emit_unmanaged(&window, state);
-    native.release()?;
+
+    // Refused for e.g. an app run as administrator when the WM isn't. The
+    // window is ignored all the same.
+    if let Err(err) = native.release() {
+      tracing::warn!("Failed to show ignored window: {err}");
+    }
   }
 
   Ok(())
@@ -35,6 +40,8 @@ pub fn ignore_window(
 
 #[cfg(test)]
 mod tests {
+  use wm_platform::Rect;
+
   use super::ignore_window;
   use crate::{
     models::{StackContainer, TilingWindow, Workspace},
@@ -64,5 +71,21 @@ mod tests {
       .window_ids_to_redraw()
       .contains(&next.id()));
     assert!(state.pending_sync.needs_tab_bar_update());
+  }
+
+  #[test]
+  fn a_window_that_cant_be_shown_is_still_ignored() {
+    let window = TilingWindow::mock().call();
+    let mut state = mock_state(vec![Workspace::mock()
+      .tiling_containers(vec![window.clone().into()])
+      .call()]);
+    state
+      .window_target_positions
+      .insert(window.id(), Rect::from_xy(0, 0, 800, 600));
+
+    ignore_window(window.clone().into(), &mut state).unwrap();
+
+    assert!(window.is_detached());
+    assert!(state.ignored_windows.contains(&window.native()));
   }
 }
