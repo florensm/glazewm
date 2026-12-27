@@ -225,7 +225,7 @@ mod tests {
       std::array::from_fn(|_| mock_gapped_window());
     let row = SplitContainer::mock()
       .gaps_config(mock_inner_gaps())
-      .tiling_containers(vec![third.clone().into(), fourth.into()])
+      .tiling_containers(vec![third.clone().into(), fourth.clone().into()])
       .call();
     let column = mock_gapped_column(vec![top.clone().into(), row.into()]);
     let workspace = Workspace::mock()
@@ -238,11 +238,16 @@ mod tests {
 
     unmanage_window(top.into(), &mut state).unwrap();
 
-    // The row is no longer below anything, and part of the workspace's.
-    assert_eq!(workspace.tiling_children().count(), 3);
     assert!(is_near(&left.to_rect().unwrap(), &left_rect));
     let grown =
       Rect::from_ltrb(third_rect.left, 0, third_rect.right, 1000);
     assert!(is_near(&third.to_rect().unwrap(), &grown));
+
+    // The row still shares its half of the workspace.
+    unmanage_window(third.into(), &mut state).unwrap();
+
+    assert!(is_near(&left.to_rect().unwrap(), &left_rect));
+    let grown = Rect::from_ltrb(third_rect.left, 0, 1680, 1000);
+    assert!(is_near(&fourth.to_rect().unwrap(), &grown));
   }
 }

@@ -869,20 +869,11 @@ fn check_container(container: &Container) -> anyhow::Result<()> {
     Container::Monitor(_) => {
       ensure!(!children.is_empty(), "A monitor has no workspace");
     }
-    Container::Split(split) => {
+    Container::Split(_) => {
       ensure!(!children.is_empty(), "A split is empty");
       ensure!(
         children.iter().all(|c| c.as_tiling_container().is_ok()),
         "A split holds something that isn't tiling"
-      );
-      ensure!(
-        split
-          .parent()
-          .and_then(|parent| parent.as_direction_container().ok())
-          .is_some_and(|parent| {
-            parent.tiling_direction() != split.tiling_direction()
-          }),
-        "A split runs the way its parent does"
       );
     }
     Container::Stack(stack) => {

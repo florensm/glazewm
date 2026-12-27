@@ -69,7 +69,7 @@ fn set_tiling_window_length(
 ) -> anyhow::Result<()> {
   // When resizing a tiling window, the container to resize can actually be
   // an ancestor split container.
-  let container_to_resize = window.container_to_resize(is_width_resize)?;
+  let container_to_resize = window.container_to_resize(is_width_resize);
 
   if let Some(container_to_resize) = container_to_resize {
     let parent = container_to_resize.parent().context("No parent.")?;

@@ -7,14 +7,19 @@ use crate::{
 
 /// Flattens the split containers left redundant by taking a container out
 /// from under `ancestors`, each the parent of the one before it.
+///
+/// A split that this turns the way its own parent runs stays, so that its
+/// windows still share its room: in H[1 V[2 H[3 4]]], closing 2 and then 3
+/// leaves 1 as it is.
 pub fn flatten_redundant_splits(
   ancestors: &[Container],
 ) -> anyhow::Result<()> {
-  // From the inside out, since flattening the only child of one can turn
-  // it into the direction of its own parent, e.g. H[1 V[H[2 3]]] into
-  // H[1 H[2 3]].
+  // From the outside in, which has such a split dealt with before it is
+  // turned. Taking one container out reaches no further up than three.
   ancestors
     .iter()
+    .take(3)
+    .rev()
     .try_for_each(flatten_child_split_containers)
 }
 
@@ -57,6 +62,10 @@ pub fn flatten_child_split_containers(
     let TilingContainer::Split(split_child) = child else {
       continue;
     };
+
+    if split_child.tiling_direction() != parent.tiling_direction() {
+      continue;
+    }
 
     // Its only child can turn it.
     if split_child.child_count() == 1 {

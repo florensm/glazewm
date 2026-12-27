@@ -4,6 +4,7 @@ use wm_platform::Direction;
 use super::{join_stack, new_stack};
 use crate::{
   commands::container::wrap_in_container,
+  layout::scrolling::keep_view,
   models::{
     StackContainer, TilingContainer, TilingWindow, WindowContainer,
   },
@@ -81,6 +82,10 @@ pub fn stack_absorb_neighbor(
     )?;
   }
 
+  if matches!(direction, Direction::Up | Direction::Left) {
+    keep_view(&stack)?;
+  }
+
   // Redraw all stack children and the surrounding layout.
   let stack_parent = stack.parent().context("Stack has no parent.")?;
   state
@@ -95,13 +100,16 @@ pub fn stack_absorb_neighbor(
 
 #[cfg(test)]
 mod tests {
+  use wm_common::Layout;
   use wm_platform::Direction;
 
   use super::stack_absorb_neighbor;
   use crate::{
+    commands::container::set_focused_descendant,
+    layout::scrolling::sync_scroll_offsets,
     models::{TilingWindow, Workspace},
     test_utils::{child_ids, mock_config, mock_state},
-    traits::CommonGetters,
+    traits::{CommonGetters, PositionGetters, TilingSizeGetters},
   };
 
   #[test]
@@ -123,5 +131,36 @@ mod tests {
     let stack = left.parent().unwrap();
     assert_eq!(child_ids(&workspace), vec![stack.id()]);
     assert_eq!(child_ids(&stack), vec![left.id(), right.id()]);
+  }
+
+  #[test]
+  fn absorbing_the_column_on_the_left_leaves_no_room_open() {
+    let windows =
+      std::array::from_fn::<_, 3, _>(|_| TilingWindow::mock().call());
+    let [first, second, third] = &windows;
+    let workspace = Workspace::mock()
+      .layout(Layout::Scrolling)
+      .tiling_containers(windows.iter().cloned().map(Into::into).collect())
+      .call();
+    for window in &windows {
+      window.set_tiling_size(0.5);
+    }
+    let mut state = mock_state(vec![workspace]);
+    set_focused_descendant(&third.clone().into(), None);
+    sync_scroll_offsets(&mut state).unwrap();
+    let x = |window: &TilingWindow| window.to_rect().unwrap().x();
+    assert_eq!([first, second, third].map(x), [-840, 0, 840]);
+
+    let mut absorb_left = || {
+      let config = mock_config();
+      stack_absorb_neighbor(third, &Direction::Left, &mut state, &config)
+        .unwrap();
+      sync_scroll_offsets(&mut state).unwrap();
+    };
+
+    absorb_left();
+    assert_eq!([first, third].map(x), [0, 840]);
+    absorb_left();
+    assert_eq!(x(third), 0);
   }
 }

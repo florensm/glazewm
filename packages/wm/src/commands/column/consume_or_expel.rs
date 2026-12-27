@@ -5,6 +5,7 @@ use super::{
 };
 use crate::{
   commands::container::set_focused_descendant,
+  layout::scrolling::{column_of, keep_view},
   models::Container,
   traits::{CommonGetters, TilingSizeGetters},
   user_config::UserConfig,
@@ -53,6 +54,12 @@ pub fn consume_or_expel_window(
   }
 
   set_focused_descendant(window, None);
+  if *direction == Direction::Left {
+    if let Some((column, _)) = column_of(window) {
+      keep_view(&column)?;
+    }
+  }
+
   state
     .pending_sync
     .queue_container_to_redraw(place.workspace)
@@ -157,7 +164,7 @@ mod tests {
       Workspace,
     },
     test_utils::{child_ids, mock_config},
-    traits::{CommonGetters, TilingSizeGetters},
+    traits::{CommonGetters, PositionGetters, TilingSizeGetters},
     user_config::UserConfig,
     wm_state::WmState,
   };
@@ -263,6 +270,33 @@ mod tests {
 
     consume(&bottom, &Direction::Left, &mut state, &mock_config());
     assert_eq!(child_ids(&workspace), vec![bottom.id(), top.id()]);
+  }
+
+  #[test]
+  fn going_left_keeps_the_view_short_of_leaving_room_open() {
+    let windows =
+      std::array::from_fn::<_, 3, _>(|_| TilingWindow::mock().call());
+    let [first, second, third] = &windows;
+    let (mut state, workspace) =
+      setup(windows.iter().cloned().map(Into::into).collect(), third);
+    for window in &windows {
+      window.set_tiling_size(0.5);
+    }
+    sync_view(&workspace).unwrap();
+    let x = |window: &TilingWindow| window.to_rect().unwrap().x();
+    assert_eq!([first, second, third].map(x), [-840, 0, 840]);
+
+    let mut go_left = || {
+      consume(third, &Direction::Left, &mut state, &mock_config());
+      sync_view(&workspace).unwrap();
+    };
+
+    // Joining the column beside it lets the first one back in view.
+    go_left();
+    assert_eq!([first, second, third].map(x), [0, 840, 840]);
+    // Leaving it again pushes that column on, not the view.
+    go_left();
+    assert_eq!([first, third, second].map(x), [0, 840, 1680]);
   }
 
   #[test]

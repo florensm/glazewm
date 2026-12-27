@@ -19,7 +19,7 @@ pub fn resize_window(
     Some(delta) => {
       let parent_width = match window.as_tiling_container() {
         Ok(tiling_window) => tiling_window
-          .container_to_resize(true)?
+          .container_to_resize(true)
           .and_then(|container| container.parent())
           .and_then(|parent| {
             parent.to_rect().ok().map(|rect| rect.width())
@@ -53,7 +53,7 @@ pub fn resize_window(
     Some(delta) => {
       let parent_height = match window.as_tiling_container() {
         Ok(tiling_window) => tiling_window
-          .container_to_resize(false)?
+          .container_to_resize(false)
           .and_then(|container| container.parent())
           .and_then(|parent| {
             parent.to_rect().ok().map(|rect| rect.height())
@@ -91,4 +91,43 @@ pub fn resize_window(
   )?;
 
   Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+  use wm_common::TilingDirection;
+  use wm_platform::LengthValue;
+
+  use super::resize_window;
+  use crate::{
+    models::{SplitContainer, TilingWindow, WindowContainer, Workspace},
+    test_utils::{assert_unmoved, mock_state, window_rects},
+    traits::PositionGetters,
+  };
+
+  #[test]
+  fn windows_side_by_side_in_a_row_only_share_their_width() {
+    let [first, second, beside] =
+      std::array::from_fn(|_| TilingWindow::mock().call());
+    let pair = SplitContainer::mock()
+      .tiling_direction(TilingDirection::Horizontal)
+      .tiling_containers(vec![first.clone().into(), second.into()])
+      .call();
+    let workspace = Workspace::mock()
+      .tiling_containers(vec![pair.into(), beside.clone().into()])
+      .call();
+    let mut state = mock_state(vec![workspace.clone()]);
+    let before = window_rects(&workspace);
+    let beside_rect = beside.to_rect().unwrap();
+    let width = first.to_rect().unwrap().width();
+    let first = WindowContainer::from(first);
+    let delta = Some(LengthValue::from_px(100));
+
+    resize_window(&first, None, delta.clone(), &mut state).unwrap();
+    assert_unmoved(&workspace, &before);
+
+    resize_window(&first, delta, None, &mut state).unwrap();
+    assert_eq!(first.to_rect().unwrap().width(), width + 100);
+    assert_eq!(beside.to_rect().unwrap(), beside_rect);
+  }
 }

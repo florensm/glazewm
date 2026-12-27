@@ -290,6 +290,26 @@ pub(super) fn insertion_target(workspace: &Workspace) -> Insertion {
   }
 }
 
+/// Keeps the view where it is, short of leaving room open past the last
+/// column, if `column` is the active one of a scrolling layout.
+///
+/// For when columns left of it became part of it: by its usual rules, the
+/// view would keep `column` where it is on screen and their room open.
+pub fn keep_view(column: &impl CommonGetters) -> anyhow::Result<()> {
+  let Some(workspace) = column_workspace(column).filter(|workspace| {
+    active_column(workspace)
+      .is_some_and(|active| active.id() == column.id())
+  }) else {
+    return Ok(());
+  };
+
+  let last_offset = Strip::new(&workspace)?.last_offset();
+  workspace.request_view(ViewRequest::ScrollTo {
+    offset: workspace.scroll_offset().min(last_offset),
+  });
+  Ok(())
+}
+
 /// The column holding the workspace's most recently focused window, i.e.
 /// the column the view follows.
 ///
@@ -364,6 +384,15 @@ impl Strip {
 
   pub fn index_of(&self, id: Uuid) -> Option<usize> {
     self.ids.iter().position(|column| *column == id)
+  }
+
+  /// Offset that has the last column end at the view's right edge, or 0 if
+  /// the view fits them all.
+  fn last_offset(&self) -> i32 {
+    self.widths.last().map_or(0, |width| {
+      let end = self.start(self.len() - 1) + width;
+      (end - self.view_width).max(0)
+    })
   }
 
   /// The columns fully on screen with the view at `offset`, left to

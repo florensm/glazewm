@@ -3,6 +3,7 @@ use wm_common::{VecDequeExt, WindowState};
 use super::{join_stack, new_stack, wrap_window_in_stack};
 use crate::{
   commands::container::flatten_stack_container,
+  layout::scrolling::keep_view,
   models::{Container, Workspace},
   traits::{CommonGetters, WindowGetters},
   user_config::UserConfig,
@@ -53,6 +54,7 @@ pub fn stack_all(
     let index = stack.child_count();
     join_stack(window, &stack, index, state, config)?;
   }
+  keep_view(&stack)?;
 
   state
     .pending_sync

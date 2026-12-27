@@ -7,7 +7,7 @@ use wm_common::{GapsConfig, TilingDirection};
 use super::{CommonGetters, TilingDirectionGetters};
 use crate::{
   layout::scrolling::column_workspace,
-  models::{Container, DirectionContainer, Monitor, TilingContainer},
+  models::{Monitor, TilingContainer},
 };
 
 pub const MIN_TILING_SIZE: f32 = 0.01;
@@ -49,7 +49,8 @@ pub trait TilingSizeGetters: CommonGetters {
     Ok(inner_gaps_px(&self.gaps_config(), &monitor))
   }
 
-  /// Gets the container to resize when resizing a tiling window.
+  /// Gets the container to resize when resizing a tiling window: the
+  /// nearest around it with a neighbour to take room from, or its column.
   ///
   /// Returns a `StackContainer` when the window is a direct child of one,
   /// since all stack members share the same rect and resizing the inner
@@ -57,53 +58,27 @@ pub trait TilingSizeGetters: CommonGetters {
   fn container_to_resize(
     &self,
     is_width_resize: bool,
-  ) -> anyhow::Result<Option<TilingContainer>> {
-    // When inside a stack, the logical unit to resize is the stack itself.
-    let effective_self: TilingContainer =
-      match self.parent().and_then(|p| p.as_stack().cloned()) {
-        Some(stack) => TilingContainer::Stack(stack),
-        None => self.as_tiling_container()?,
-      };
-
-    let parent =
-      effective_self.direction_container().context("No parent.")?;
-
-    let tiling_direction = parent.tiling_direction();
-
-    // Whether the resize is in the inverse of its tiling direction.
-    let is_inverse_resize = match tiling_direction {
-      TilingDirection::Horizontal => !is_width_resize,
-      TilingDirection::Vertical => is_width_resize,
-    };
-
-    // A column can be made wider even without other columns.
-    if !is_inverse_resize && column_workspace(&effective_self).is_some() {
-      return Ok(Some(effective_self));
-    }
-
-    let container_to_resize = if is_inverse_resize {
-      match parent {
-        // Prevent workspaces from being resized.
-        DirectionContainer::Split(parent) => Some(parent.into()),
-        DirectionContainer::Workspace(_) => None,
-      }
+  ) -> Option<TilingContainer> {
+    let direction = if is_width_resize {
+      TilingDirection::Horizontal
     } else {
-      let grandparent = parent.parent().context("No grandparent.")?;
-
-      if effective_self.tiling_siblings().count() > 0 {
-        // Container can only be resized if it has siblings.
-        Some(effective_self)
-      } else {
-        // Resize grandparent in layouts like H[1 V[2 H[3]]], where
-        // container 3 is resized horizontally.
-        match grandparent {
-          Container::Split(grandparent) => Some(grandparent.into()),
-          _ => None,
-        }
-      }
+      TilingDirection::Vertical
     };
 
-    Ok(container_to_resize)
+    self
+      .self_and_ancestors()
+      .map_while(|container| container.as_tiling_container().ok())
+      .find(|container| {
+        let runs_along = container
+          .parent()
+          .and_then(|parent| parent.as_direction_container().ok())
+          .is_some_and(|parent| parent.tiling_direction() == direction);
+
+        // A column can be made wider even without other columns.
+        runs_along
+          && (container.tiling_siblings().next().is_some()
+            || column_workspace(container).is_some())
+      })
   }
 }
 
