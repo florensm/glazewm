@@ -82,8 +82,6 @@ const Builder = (() => {
         { key: 'window_behavior.initial_state', kind: 'enum', options: ['tiling', 'floating'], def: 'tiling', np: true },
         { key: 'window_behavior.exit_fullscreen_on_new_window', kind: 'bool', def: true, np: true },
         { key: 'window_behavior.drop_indicator.enabled', kind: 'bool', def: true, np: true, help: 'Highlight where a dragged window will land.' },
-        { key: 'window_behavior.drop_indicator.blur', kind: 'bool', def: true, np: true, help: 'Blur the windows it goes over. Needs Windows 11, with its transparency effects on.' },
-        { key: 'window_behavior.drop_indicator.color', kind: 'color', def: null, optional: true, np: true, help: 'Unset: the focused window\'s border color.' },
         { key: 'window_behavior.state_defaults.floating.centered', kind: 'bool', def: true, np: true },
         { key: 'window_behavior.state_defaults.floating.shown_on_top', kind: 'bool', def: true, np: true },
         { key: 'window_behavior.state_defaults.fullscreen.maximized', kind: 'bool', def: false, np: true, help: 'Maximize instead, if the window has a maximize button.' },
@@ -132,6 +130,13 @@ const Builder = (() => {
       ]),
       ...windowLook('focused_window', true),
       ...windowLook('other_windows', false),
+      group('Drop indicator', [
+        { key: 'window_effects.drop_indicator.blur', kind: 'bool', def: true, np: true, help: 'Blur the windows it goes over. Needs Windows 11, with its transparency effects on.' },
+        { key: 'window_effects.drop_indicator.color', kind: 'color', def: null, optional: true, np: true, help: 'Of its faint fill. Unset: the focused window\'s border color.' },
+        { key: 'window_effects.drop_indicator.border.enabled', kind: 'bool', def: true, np: true },
+        { key: 'window_effects.drop_indicator.border.color', kind: 'color', def: null, optional: true, np: true, help: 'Unset: the drop indicator\'s own.' },
+        { key: 'window_effects.drop_indicator.border.width', kind: 'px', min: 0, max: 12, def: 2, np: true },
+      ]),
     ]),
     tab('stack', 'Stacks', 'Tabbed stacks of windows. The preview\'s first window is a stack of three.', [
       group('Tab bar', [

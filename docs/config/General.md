@@ -225,22 +225,16 @@ window_behavior:
 
 Highlight where a dragged window will land, in front of every window: the exact place and size it
 gets when dropped there, or the stack it joins. See
-[dragging windows](../layouts.md#dragging-windows).
+[dragging windows](../layouts.md#dragging-windows). Default: `true`.
 
-- `enabled`: default `true`.
-- `blur`: blur the windows it goes over, like Windows' own snap preview. The window you drag stays
-  sharp. Needs Windows 11 with its transparency effects on, and pauses with energy saver. Default:
-  `true`.
-- `color`: a [color](Colors.md). Default: the focused window's border color.
-
-How it moves is set in [`animations.drop_indicator`](Animations.md#drop-indicator).
+Its look is set in [`window_effects.drop_indicator`](Window-Effects.md#drop-indicator), and how it
+moves in [`animations.drop_indicator`](Animations.md#drop-indicator). A `color` here, its former
+place, still works.
 
 ```yaml
 window_behavior:
   drop_indicator:
-    enabled: true
-    blur: true
-    color: "accent"
+    enabled: false
 ```
 
 ### State defaults

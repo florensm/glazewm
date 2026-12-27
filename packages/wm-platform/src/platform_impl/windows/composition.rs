@@ -47,7 +47,7 @@ use windows::{
   UI::{
     Color,
     Composition::{
-      CompositionBrush, CompositionColorBrush,
+      CompositionBorderMode, CompositionBrush, CompositionColorBrush,
       CompositionColorGradientStop,
       CompositionColorGradientStopCollection,
       CompositionLinearGradientBrush, CompositionMappingMode,
@@ -56,7 +56,7 @@ use windows::{
       CompositionSurfaceBrush, Compositor, ContainerVisual,
       Desktop::DesktopWindowTarget, InsetClip, KeyFrameAnimation,
       ScalarKeyFrameAnimation, ShapeVisual, SpriteVisual,
-      Vector2KeyFrameAnimation,
+      Vector2KeyFrameAnimation, Visual,
     },
   },
 };
@@ -1777,9 +1777,6 @@ fn build_border_visual_tree(
   Ok(visual)
 }
 
-/// Thickness of a drop indicator's outline.
-const DROP_INDICATOR_STROKE: f32 = 2.0;
-
 /// A backdrop's vignette alone, for a copy of a window's backdrop (see
 /// `VignetteSource`): the overlay's own brush, stretched over the whole of
 /// its `HWND`, so the copy matches the overlay.
@@ -1818,11 +1815,11 @@ impl VignetteVisual {
   }
 }
 
-/// Share of the outline color's alpha a drop indicator's fill gets.
+/// Share of its color's alpha a drop indicator's fill gets.
 const DROP_INDICATOR_FILL_ALPHA: f32 = 0.2;
 
-/// A drop indicator's visual tree: one rounded rectangle, washed with its
-/// color and outlined in it, inside a window covering the whole monitor.
+/// A drop indicator's visual tree: one rounded rectangle, faintly filled
+/// and with a border, inside a window covering the whole monitor.
 ///
 /// The rectangle glides to each new target on the compositor, so the WM
 /// sets where it goes once per target instead of moving it every frame.
@@ -1832,9 +1829,10 @@ pub(crate) struct DropIndicatorVisual {
   _target: DesktopWindowTarget,
 
   root: ShapeVisual,
+  shape: CompositionSpriteShape,
   geometry: CompositionRoundedRectangleGeometry,
   fill_brush: CompositionColorBrush,
-  stroke_brush: CompositionColorBrush,
+  border_brush: CompositionColorBrush,
 
   /// The glides' destination, read by their expression key frames when
   /// they start.
@@ -1853,16 +1851,19 @@ impl DropIndicatorVisual {
   ) -> crate::Result<Self> {
     let hwnd_raw = hwnd.0;
     let viewport = viewport.clone();
-    let style = style.clone();
+    let motion = style.motion.clone();
 
-    with_composition_thread(move |compositor, _| {
+    let visual = with_composition_thread(move |compositor, _| {
       build_drop_indicator_tree(
         &compositor,
         HWND(hwnd_raw),
         &viewport,
-        style,
+        motion,
       )
-    })
+    })?;
+    visual.set_look(style)?;
+
+    Ok(visual)
   }
 
   /// Resizes the tree to a window now covering `viewport`.
@@ -1873,7 +1874,7 @@ impl DropIndicatorVisual {
 
   /// Puts the rectangle at `rect`, relative to the window, at once.
   pub(crate) fn jump_to(&self, rect: &Rect) -> crate::Result<()> {
-    let (offset, size) = drop_indicator_geometry(rect);
+    let (offset, size) = (rect_offset(rect), rect_size(rect));
 
     self.geometry.StopAnimation(h!("Offset"))?;
     self.geometry.StopAnimation(h!("Size"))?;
@@ -1890,7 +1891,7 @@ impl DropIndicatorVisual {
     let Some([offset_glide, size_glide]) = &self.animations.glides else {
       return self.jump_to(rect);
     };
-    let (offset, size) = drop_indicator_geometry(rect);
+    let (offset, size) = (rect_offset(rect), rect_size(rect));
 
     self.goal.InsertVector2(h!("Offset"), offset)?;
     self.goal.InsertVector2(h!("Size"), size)?;
@@ -1899,23 +1900,27 @@ impl DropIndicatorVisual {
     Ok(())
   }
 
-  /// Updates the outline's color, and the fill's faint wash of it.
-  pub(crate) fn set_color(
+  /// Updates the rectangle's fill, border and corners.
+  pub(crate) fn set_look(
     &self,
-    color: crate::Color,
+    style: &DropIndicatorStyle,
   ) -> crate::Result<()> {
-    self.stroke_brush.SetColor(to_ui_color(color))?;
     self
       .fill_brush
-      .SetColor(to_ui_color(drop_indicator_fill(color)))?;
-    Ok(())
-  }
-
-  /// Updates the rectangle's outer corner radius.
-  pub(crate) fn set_corner_radius(&self, value: f32) -> crate::Result<()> {
+      .SetColor(to_ui_color(drop_indicator_fill(style.color)))?;
     self
-      .geometry
-      .SetCornerRadius(drop_indicator_corner_radius(value))?;
+      .border_brush
+      .SetColor(to_ui_color(style.border_color))?;
+    // Its outer half is clipped off (see `build_drop_indicator_tree`).
+    self
+      .shape
+      .SetStrokeThickness(2.0 * pixels_to_dips(style.border_width))?;
+
+    let radius = style.corner_radius.max(0.0);
+    self.geometry.SetCornerRadius(Vector2 {
+      X: radius,
+      Y: radius,
+    })?;
     Ok(())
   }
 
@@ -1979,9 +1984,7 @@ impl DropIndicatorVisual {
       root.SetRelativeSizeAdjustment(FILL_PARENT)?;
       // Windows blurs what this brush shows by itself.
       root.SetBrush(&compositor.CreateHostBackdropBrush()?)?;
-      root.SetClip(
-        &compositor.CreateGeometricClipWithGeometry(&geometry)?,
-      )?;
+      clip_smoothly(&compositor, &root.cast()?, &geometry)?;
 
       let opacity = compositor.CreateExpressionAnimationWithExpression(
         h!("indicator.Opacity"),
@@ -2112,7 +2115,7 @@ fn glide_key_frames<'a>(
   })
 }
 
-/// The fill color of a drop indicator outlined in `color`.
+/// The fill of a drop indicator of `color`.
 fn drop_indicator_fill(color: crate::Color) -> crate::Color {
   #[allow(
     clippy::cast_possible_truncation,
@@ -2124,6 +2127,26 @@ fn drop_indicator_fill(color: crate::Color) -> crate::Color {
   crate::Color { a, ..color }
 }
 
+/// Clips `visual` to `geometry`, with smooth edges rather than the jagged
+/// ones that are the default.
+fn clip_smoothly(
+  compositor: &Compositor,
+  visual: &Visual,
+  geometry: &CompositionRoundedRectangleGeometry,
+) -> windows::core::Result<()> {
+  visual
+    .SetClip(&compositor.CreateGeometricClipWithGeometry(geometry)?)?;
+  visual.SetBorderMode(CompositionBorderMode::Soft)
+}
+
+/// Offset of `rect` in DIPs.
+fn rect_offset(rect: &Rect) -> Vector2 {
+  Vector2 {
+    X: pixels_to_dips(rect.x()),
+    Y: pixels_to_dips(rect.y()),
+  }
+}
+
 /// Size of `rect` in DIPs.
 fn rect_size(rect: &Rect) -> Vector2 {
   Vector2 {
@@ -2132,39 +2155,13 @@ fn rect_size(rect: &Rect) -> Vector2 {
   }
 }
 
-/// Geometry corner radius giving the outline an outer radius of `value`.
-fn drop_indicator_corner_radius(value: f32) -> Vector2 {
-  let radius = (value - DROP_INDICATOR_STROKE / 2.0).max(0.0);
-  Vector2 {
-    X: radius,
-    Y: radius,
-  }
-}
-
-/// Geometry offset and size that outline `rect` exactly: the stroke
-/// straddles its path, so the path is inset by half the stroke.
-fn drop_indicator_geometry(rect: &Rect) -> (Vector2, Vector2) {
-  let inset = DROP_INDICATOR_STROKE / 2.0;
-
-  let offset = Vector2 {
-    X: pixels_to_dips(rect.x()) + inset,
-    Y: pixels_to_dips(rect.y()) + inset,
-  };
-  let size = rect_size(rect);
-  let size = Vector2 {
-    X: (size.X - DROP_INDICATOR_STROKE).max(0.0),
-    Y: (size.Y - DROP_INDICATOR_STROKE).max(0.0),
-  };
-
-  (offset, size)
-}
-
-/// Builds a drop indicator's visual tree, transparent until faded in.
+/// Builds a drop indicator's visual tree, transparent until faded in and
+/// without a look of its own (see [`DropIndicatorVisual::set_look`]).
 fn build_drop_indicator_tree(
   compositor: &Compositor,
   hwnd: HWND,
   viewport: &Rect,
-  style: DropIndicatorStyle,
+  motion: DropIndicatorMotion,
 ) -> windows::core::Result<DropIndicatorVisual> {
   // SAFETY: `hwnd` is a valid, already-created top-level window.
   let target = unsafe {
@@ -2174,23 +2171,20 @@ fn build_drop_indicator_tree(
   };
 
   let geometry = compositor.CreateRoundedRectangleGeometry()?;
-  geometry
-    .SetCornerRadius(drop_indicator_corner_radius(style.corner_radius))?;
-  let fill_brush = compositor.CreateColorBrushWithColor(to_ui_color(
-    drop_indicator_fill(style.color),
-  ))?;
-  let stroke_brush =
-    compositor.CreateColorBrushWithColor(to_ui_color(style.color))?;
+  let fill_brush = compositor.CreateColorBrush()?;
+  let border_brush = compositor.CreateColorBrush()?;
 
   let shape = compositor.CreateSpriteShapeWithGeometry(&geometry)?;
   shape.SetFillBrush(&fill_brush)?;
-  shape.SetStrokeBrush(&stroke_brush)?;
-  shape.SetStrokeThickness(DROP_INDICATOR_STROKE)?;
+  shape.SetStrokeBrush(&border_brush)?;
 
   let root = compositor.CreateShapeVisual()?;
   root.SetSize(rect_size(viewport))?;
   root.SetOpacity(0.0)?;
   root.Shapes()?.Append(&shape)?;
+  // The border straddles the rectangle's edge. Without its outer half, it
+  // ends right where the fill and the blur do, however wide it is.
+  clip_smoothly(compositor, &root.cast()?, &geometry)?;
   target.SetRoot(&root)?;
 
   let goal = compositor.CreatePropertySet()?;
@@ -2198,14 +2192,15 @@ fn build_drop_indicator_tree(
   goal.InsertVector2(h!("Size"), Vector2::default())?;
 
   let animations =
-    DropIndicatorAnimations::build(compositor, &goal, style.motion)?;
+    DropIndicatorAnimations::build(compositor, &goal, motion)?;
 
   Ok(DropIndicatorVisual {
     _target: target,
     root,
+    shape,
     geometry,
     fill_brush,
-    stroke_brush,
+    border_brush,
     goal,
     animations,
   })

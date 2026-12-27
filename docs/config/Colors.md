@@ -104,7 +104,7 @@ stack:
 | Setting | Hex | `accent` | Palette file |
 | --- | --- | --- | --- |
 | `window_effects.*.border.color` | ✓ | ✓ | ✓ |
-| `window_behavior.drop_indicator.color` | ✓ | ✓ | ✓ |
+| `window_effects.drop_indicator.color` | ✓ | ✓ | ✓ |
 | `stack.tab_*` colors | ✓ | ✓ | ✓ |
 | `overview.look.colors.accent` | ✓ | ✓ | ✓ |
 | `window_effects.*.backdrop.tint` | ✓ | | |

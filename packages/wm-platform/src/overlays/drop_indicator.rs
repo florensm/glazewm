@@ -16,9 +16,14 @@ use crate::{
 /// How a drop indicator looks and moves.
 #[derive(Clone, Debug)]
 pub struct DropIndicatorStyle {
+  /// What it is faintly filled with.
   pub color: Color,
 
-  /// Radius of its outer corners.
+  pub border_color: Color,
+
+  /// Width of the border along the inside of its edge, or `0` for none.
+  pub border_width: i32,
+
   pub corner_radius: f32,
 
   /// Whether it blurs the windows it goes over, where Windows can.
@@ -57,9 +62,9 @@ pub enum GlideCurve {
   Steps(Vec<f32>),
 }
 
-/// Highlights where a dragged window will land: a rounded rectangle washed
-/// with an accent color and outlined in it, gliding from one drop target
-/// to the next, with the windows it goes over blurred.
+/// Highlights where a dragged window will land: a rounded rectangle,
+/// faintly filled and with a border, gliding from one drop target to the
+/// next, with the windows it goes over blurred.
 ///
 /// It is in front of every window, the dragged one included, which often
 /// covers most of the place it lands in. Its window covers the whole
@@ -194,10 +199,7 @@ impl NativeDropIndicator {
   pub fn set_style(&mut self, style: &DropIndicatorStyle) {
     if let Err(err) = self
       .composition
-      .set_color(style.color)
-      .and_then(|()| {
-        self.composition.set_corner_radius(style.corner_radius)
-      })
+      .set_look(style)
       .and_then(|()| self.composition.set_motion(&style.motion))
     {
       tracing::warn!("Drop indicator style update failed: {err}");

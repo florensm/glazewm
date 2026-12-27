@@ -137,7 +137,9 @@ having made room and a scrolling layout's view having moved to show it. It
 is in front of every window, the dragged one included, and glides from one
 spot to the next as the cursor moves. The windows it goes over are blurred,
 but not the dragged one: the blur is a window of its own right behind that.
-Options: [drop indicator](../config/General.md#drop-indicator).
+Options: [on or off](../config/General.md#drop-indicator),
+[look](../config/Window-Effects.md#drop-indicator) and
+[motion](../config/Animations.md#drop-indicator).
 
 In `split` and `dwindle`, it goes by where the cursor is on the window (or
 stack) under it, or else the nearest one:

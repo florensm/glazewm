@@ -1070,18 +1070,15 @@ impl Default for WindowBehaviorConfig {
 }
 
 /// Highlight shown while dragging a window, over where it will land if
-/// dropped: the place it gets, or the stack it joins.
+/// dropped: the place it gets, or the stack it joins. Looks as
+/// [`DropIndicatorEffectConfig`] has it.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default, rename_all(serialize = "camelCase"))]
 pub struct DropIndicatorConfig {
   pub enabled: bool,
 
-  /// Whether it blurs the windows it goes over. Without effect where
-  /// Windows can't, e.g. before Windows 11.
-  pub blur: bool,
-
-  /// Given like a border's color (see [`BorderColorSource`]). The focused
-  /// window's border color when `None`.
+  /// Former place of [`DropIndicatorEffectConfig::color`], which wins
+  /// over it.
   pub color: Option<BorderColorSource>,
 }
 
@@ -1089,7 +1086,6 @@ impl Default for DropIndicatorConfig {
   fn default() -> Self {
     DropIndicatorConfig {
       enabled: true,
-      blur: true,
       color: None,
     }
   }
@@ -1183,6 +1179,9 @@ pub struct WindowEffectsConfig {
   /// rings fit within the tiling layout, rather than reaching past it
   /// over neighbors and off the monitor.
   pub reserve_border_space: bool,
+
+  /// Look of the highlight shown where a dragged window will land.
+  pub drop_indicator: DropIndicatorEffectConfig,
 }
 
 impl Default for WindowEffectsConfig {
@@ -1194,6 +1193,7 @@ impl Default for WindowEffectsConfig {
       border_position: None,
       hide_border_on_fullscreen: false,
       reserve_border_space: true,
+      drop_indicator: DropIndicatorEffectConfig::default(),
     }
   }
 }
@@ -1867,6 +1867,54 @@ pub struct TransparencyEffectConfig {
 
   /// The opacity to apply.
   pub opacity: OpacityValue,
+}
+
+/// Look of the drop indicator (see [`DropIndicatorConfig`]).
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(default, rename_all(serialize = "camelCase"))]
+pub struct DropIndicatorEffectConfig {
+  /// Whether it blurs the windows it goes over. Without effect where
+  /// Windows can't, e.g. before Windows 11.
+  pub blur: bool,
+
+  /// What it is faintly filled with, given like a border's color (see
+  /// [`BorderColorSource`]). The focused window's border color when
+  /// `None`.
+  pub color: Option<BorderColorSource>,
+
+  /// Border along the inside of its edge.
+  pub border: DropIndicatorBorderConfig,
+}
+
+impl Default for DropIndicatorEffectConfig {
+  fn default() -> Self {
+    DropIndicatorEffectConfig {
+      blur: true,
+      color: None,
+      border: DropIndicatorBorderConfig::default(),
+    }
+  }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(default, rename_all(serialize = "camelCase"))]
+pub struct DropIndicatorBorderConfig {
+  pub enabled: bool,
+
+  /// The drop indicator's own color when `None`.
+  pub color: Option<BorderColorSource>,
+
+  pub width: LengthValue,
+}
+
+impl Default for DropIndicatorBorderConfig {
+  fn default() -> Self {
+    DropIndicatorBorderConfig {
+      enabled: true,
+      color: None,
+      width: LengthValue::from_px(2),
+    }
+  }
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]

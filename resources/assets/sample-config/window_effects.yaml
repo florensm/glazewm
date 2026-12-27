@@ -116,3 +116,15 @@ window_effects:
   #     enabled: false
   #     opacity: "90%"
   #   # backdrop: same keys as `focused_window`'s.
+
+  # The highlight of where a dragged window will land. Turned on or off in
+  # config.yaml.
+  drop_indicator:
+    blur: true            # The windows it goes over. Windows 11 only.
+    # A faint fill. Defaults to the focused window's border color.
+    # color: "accent"
+    border:
+      enabled: true
+      width: "2px"
+      # Defaults to the drop indicator's color.
+      # color: "#ffffff60"

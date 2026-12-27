@@ -1,7 +1,7 @@
 # Window effects
 
-Options in `window_effects.yaml`: borders, glow, corners, transparency, title bars and blurred
-backdrops.
+Options in `window_effects.yaml`: borders, glow, corners, transparency, title bars, blurred
+backdrops, and the look of the drop indicator.
 
 ```yaml
 window_effects:
@@ -13,6 +13,8 @@ window_effects:
   other_windows:
     # ...
   urgent_window:
+    # ...
+  drop_indicator:
     # ...
 ```
 
@@ -382,4 +384,28 @@ which reads as depth. Default: `1.0`.
 ```yaml
 backdrop:
   parallax: 0.8
+```
+
+## Drop indicator
+
+The highlight of where a dragged window will land. It is turned on or off in
+[`window_behavior.drop_indicator`](General.md#drop-indicator), and how it moves is set in
+[`animations.drop_indicator`](Animations.md#drop-indicator).
+
+- `blur`: blur the windows it goes over, like Windows' own snap preview. The window you drag stays
+  sharp. Needs Windows 11 with its transparency effects on, and pauses with energy saver. Default:
+  `true`.
+- `color`: the [color](Colors.md) of its faint fill. Default: the focused window's border color.
+- `border`: a line along the inside of its edge.
+  - `enabled`: default `true`.
+  - `color`: a [color](Colors.md). Default: the drop indicator's own.
+  - `width`: thickness, as a length. Default: `"2px"`.
+
+```yaml
+window_effects:
+  drop_indicator:
+    blur: true
+    color: "accent"
+    border:
+      enabled: false
 ```

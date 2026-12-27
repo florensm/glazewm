@@ -87,13 +87,10 @@ window_behavior:
   # Leave fullscreen when a new window opens on the same workspace.
   exit_fullscreen_on_new_window: true
 
-  # Highlight where a dragged window will land.
+  # Highlight where a dragged window will land. Its look is set in
+  # window_effects.yaml, how it moves in animations.yaml.
   drop_indicator:
     enabled: true
-    # Blur the windows it goes over. Needs Windows 11.
-    blur: true
-    # Defaults to the focused window's border color.
-    # color: "accent"
 
   # 'tiling' or 'floating'.
   initial_state: "tiling"

@@ -2,7 +2,7 @@
 //! dragged.
 
 use anyhow::Context;
-use wm_common::ActiveDragOperation;
+use wm_common::{ActiveDragOperation, BorderColorSource};
 use wm_platform::{
   NativeDropIndicator, NativeStackTabBar, Point, Rect, HWND,
 };
@@ -86,13 +86,30 @@ fn indicator_style(
   window: &WindowContainer,
   config: &UserConfig,
 ) -> wm_platform::DropIndicatorStyle {
-  let effects = &config.value.window_effects.focused_window;
-  let options = &config.value.window_behavior.drop_indicator;
-  let color = options.color.as_ref().unwrap_or(&effects.border.color);
+  let effects = &config.value.window_effects;
+  let options = &effects.drop_indicator;
+  let color = options
+    .color
+    .as_ref()
+    .or(config.value.window_behavior.drop_indicator.color.as_ref())
+    .unwrap_or(&effects.focused_window.border.color)
+    .resolve();
+  let border = &options.border;
 
   wm_platform::DropIndicatorStyle {
-    color: color.resolve(),
-    corner_radius: effects.window_corner_radius_px(corner_scale(window)),
+    color,
+    border_color: border
+      .color
+      .as_ref()
+      .map_or(color, BorderColorSource::resolve),
+    border_width: if border.enabled {
+      border.width.to_px(0, None).max(0)
+    } else {
+      0
+    },
+    corner_radius: effects
+      .focused_window
+      .window_corner_radius_px(corner_scale(window)),
     blur: options.blur,
     motion: drop_indicator_motion(&config.value.animations.drop_indicator),
   }
@@ -162,4 +179,65 @@ pub fn landing_rect(
   window_drop(window, cursor, state)?
     .map(|drop| Ok((drop.landing_rect(&tile)?, drop.workspace)))
     .transpose()
+}
+
+#[cfg(test)]
+mod tests {
+  use wm_common::ParsedConfig;
+  use wm_platform::DropIndicatorStyle;
+
+  use super::*;
+  use crate::models::TilingWindow;
+
+  /// The indicator's style with `look` set under `window_effects` and
+  /// `behavior` under `window_behavior`, where the focused window's border
+  /// is `#000001`.
+  fn style(look: &str, behavior: &str) -> DropIndicatorStyle {
+    let config: ParsedConfig = serde_yaml::from_str(&format!(
+      "
+window_effects:
+  focused_window:
+    border: {{ color: '#000001' }}
+  drop_indicator: {{ {look} }}
+window_behavior:
+  drop_indicator: {{ {behavior} }}
+"
+    ))
+    .expect("config should parse");
+
+    let window = TilingWindow::mock().call();
+    indicator_style(&window.into(), &UserConfig::from_parsed(config))
+  }
+
+  /// The fill takes the focused window's border color, and the border the
+  /// fill's, unless they are set.
+  #[test]
+  fn unset_colors_take_the_next_one() {
+    let colors = |look, behavior| {
+      let style = style(look, behavior);
+      (style.color.b, style.border_color.b)
+    };
+
+    assert_eq!(colors("", ""), (1, 1));
+    assert_eq!(colors("color: '#000003'", ""), (3, 3));
+    assert_eq!(colors("border: { color: '#000004' }", ""), (1, 4));
+
+    let former = "color: '#000002'";
+    assert_eq!(colors("", former), (2, 2), "set in its former place");
+    assert_eq!(colors("color: '#000003'", former), (3, 3));
+  }
+
+  #[test]
+  fn a_border_turned_off_has_no_width() {
+    let width = |border: &str| {
+      let style = style(&format!("border: {{ {border} }}"), "");
+      assert!(style.blur, "left as it was");
+      style.border_width
+    };
+
+    assert_eq!(width(""), 2);
+    assert_eq!(width("width: '5px'"), 5);
+    assert_eq!(width("width: '-5px'"), 0);
+    assert_eq!(width("enabled: false, width: '5px'"), 0);
+  }
 }
