@@ -439,8 +439,8 @@ Other layouts for some monitors, or for how many workspaces a monitor has, under
 `overview.layout_rules`. Each monitor takes the first rule that applies to it, and `layout`
 when none does.
 
-- `monitor`: the monitor it applies to, numbered from `0` left to right, as in
-  [`bind_to_monitor`](Workspaces.md#bind-to-monitor). Unset (default): any.
+- `monitor`: the [monitor](README.md#values) it applies to: a name, or a number from `0`, left to
+  right. Unset (default): any.
 - `min_workspaces`, `max_workspaces`: the fewest and most workspaces the monitor may have, not
   counting the **+** card and the special workspace. Unset (default): any.
 - `layout`: a whole [layout](#layout), whose keys left out take the same defaults.

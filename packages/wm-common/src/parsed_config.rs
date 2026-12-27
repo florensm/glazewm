@@ -5,13 +5,13 @@ pub use wm_platform::SpringParams;
 use wm_platform::{
   BackdropOverlayParams, BorderGlow, BorderOverlayParams, BorderPosition,
   Color, CornerStyle, GrabModifier, Key, Keybinding, LengthUnit,
-  LengthValue, OpacityValue, OverviewArea, OverviewBackdrop,
-  OverviewCardStates, OverviewCardWindows, OverviewCards,
-  OverviewCardsClose, OverviewCardsMoves, OverviewCardsOpen, OverviewDock,
-  OverviewEasing, OverviewLabelPosition, OverviewLayout,
-  OverviewLayoutRule, OverviewOutline, OverviewPanel, OverviewSearch,
-  OverviewShadow, OverviewTransition, ParticleEffects, ParticleLook,
-  RectDelta,
+  LengthValue, MonitorSelector, OpacityValue, OverviewArea,
+  OverviewBackdrop, OverviewCardStates, OverviewCardWindows,
+  OverviewCards, OverviewCardsClose, OverviewCardsMoves,
+  OverviewCardsOpen, OverviewDock, OverviewEasing, OverviewLabelPosition,
+  OverviewLayout, OverviewLayoutRule, OverviewOutline, OverviewPanel,
+  OverviewSearch, OverviewShadow, OverviewTransition, ParticleEffects,
+  ParticleLook, RectDelta,
 };
 
 use crate::{app_command::InvokeCommand, Layout};
@@ -1899,8 +1899,9 @@ pub struct WorkspaceConfig {
   #[serde(default)]
   pub display_name: Option<String>,
 
+  /// Monitor to keep it on; the leftmost if several match.
   #[serde(default)]
-  pub bind_to_monitor: Option<u32>,
+  pub bind_to_monitor: Option<MonitorSelector>,
 
   #[serde(default = "default_bool::<false>")]
   pub keep_alive: bool,

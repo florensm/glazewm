@@ -8,7 +8,10 @@ use super::{
   tests::{on_screen, ROOM},
   Pose,
 };
-use crate::overview::style::{OverviewCards, OverviewLayout};
+use crate::overview::{
+  model::OverviewScreen,
+  style::{OverviewCards, OverviewLayout},
+};
 
 const DOCS: &str = include_str!("../../../../../docs/config/Overview.md");
 
@@ -187,16 +190,24 @@ fn a_desk_is_the_grid_turned_and_moved_a_little() {
 #[test]
 fn layout_rules_put_a_column_on_the_second_monitor_and_a_row_for_few() {
   let cards = under("### Layout rules\n");
-  let column = cards.for_screen(1, 9);
+  let on_monitor = |number, workspaces| {
+    let screen = OverviewScreen {
+      number,
+      ..OverviewScreen::default()
+    };
+    cards.for_screen(&screen, workspaces)
+  };
+
+  let column = on_monitor(1, 9);
   let poses = arrange(&column, &ROOM, 3, 0).poses;
   assert!(close(poses[0].x, poses[2].x) && poses[2].y > poses[0].y);
   assert!(shown_on_screen(&arrange(&column, &ROOM, 4, 0).poses));
   assert_eq!(arrange(&column, &ROOM, 3, 0).columns, 1);
 
-  let row = arrange(&cards.for_screen(0, 3), &ROOM, 3, 0).poses;
+  let row = arrange(&on_monitor(0, 3), &ROOM, 3, 0).poses;
   assert!(close(row[0].y, row[2].y) && row[2].x > row[0].x);
   assert!(close(row[1].x, ROOM.center().0));
-  assert_eq!(cards.for_screen(0, 5).layout, OverviewLayout::grid());
+  assert_eq!(on_monitor(0, 5).layout, OverviewLayout::grid());
 }
 
 #[test]

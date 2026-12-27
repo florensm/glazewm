@@ -1,21 +1,20 @@
 use anyhow::Context;
+use wm_platform::MonitorSelector;
 
 use crate::{
   commands::workspace::focus_workspace, models::WorkspaceTarget,
   user_config::UserConfig, wm_state::WmState,
 };
 
-/// Focuses a monitor by a given monitor index.
+/// Focuses the monitor `selector` refers to.
 pub fn focus_monitor(
-  monitor_index: usize,
+  selector: &MonitorSelector,
   state: &mut WmState,
   config: &UserConfig,
 ) -> anyhow::Result<()> {
-  let monitors = state.monitors();
-
-  let target_monitor = monitors.get(monitor_index).with_context(|| {
-    format!("Monitor at index {monitor_index} was not found.")
-  })?;
+  let target_monitor = state
+    .monitor_by_selector(selector)
+    .with_context(|| format!("Monitor '{selector}' was not found."))?;
 
   let workspace_name = target_monitor
     .displayed_workspace()

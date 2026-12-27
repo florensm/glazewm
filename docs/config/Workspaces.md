@@ -39,15 +39,16 @@ workspaces:
 
 ### Bind to monitor
 
-Keep the workspace on this monitor whenever it is connected. Monitors are numbered from `0`,
-left to right. Default: unset.
+Keep the workspace on this [monitor](README.md#values) whenever it is connected: a name, or a
+number from `0`, left to right. Named, the workspace goes back to it wherever you plug it in. If
+several match, it means the leftmost. Default: unset.
 
 ```yaml
 workspaces:
   - name: "1"
     bind_to_monitor: 0
   - name: "6"
-    bind_to_monitor: 1
+    bind_to_monitor: "DEL40A3"
 ```
 
 ### Keep alive

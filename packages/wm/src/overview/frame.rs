@@ -136,6 +136,7 @@ fn overview_screen(
     bounds: covered,
     scale_factor: properties.scale_factor,
     number: monitor.index(),
+    names: properties.names().map(ToString::to_string).collect(),
     is_focused,
     workspaces,
   }

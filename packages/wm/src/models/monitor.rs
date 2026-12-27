@@ -7,7 +7,7 @@ use std::{
 use anyhow::Context;
 use uuid::Uuid;
 use wm_common::{ContainerDto, MonitorDto};
-use wm_platform::{Display, OverviewDock, Rect};
+use wm_platform::{Display, MonitorSelector, OverviewDock, Rect};
 
 use crate::{
   impl_common_getters, impl_container_debug,
@@ -72,6 +72,22 @@ impl Monitor {
     native_properties: NativeMonitorProperties,
   ) {
     self.0.borrow_mut().native_properties = native_properties;
+  }
+
+  /// Whether `selector` refers to it, and maybe to others too.
+  pub fn matches(&self, selector: &MonitorSelector) -> bool {
+    selector
+      .matches(self.index(), self.0.borrow().native_properties.names())
+  }
+
+  /// Whether `selector` refers to it where only one monitor can be meant,
+  /// e.g. for `bind_to_monitor`: the leftmost that matches.
+  pub fn is_first_match(&self, selector: &MonitorSelector) -> bool {
+    self.matches(selector)
+      && !self
+        .prev_siblings()
+        .filter_map(|sibling| sibling.as_monitor().cloned())
+        .any(|monitor| monitor.matches(selector))
   }
 
   /// Where its windows tile: its working area, less the strip of the
@@ -166,10 +182,81 @@ impl PositionGetters for Monitor {
 
 impl std::fmt::Display for Monitor {
   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    let properties = self.native_properties();
+
     write!(
       f,
-      "Monitor(device_name={})",
-      self.native_properties().device_name,
+      "Monitor(device_name={}, hardware_id={})",
+      properties.device_name,
+      properties.hardware_id.as_deref().unwrap_or("none"),
     )
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use wm_platform::MonitorSelector;
+
+  use crate::{
+    models::{Monitor, NativeMonitorProperties},
+    test_utils::{mock_config_with, mock_right_monitor},
+    traits::CommonGetters,
+    wm_state::WmState,
+  };
+
+  /// Two monitors of one model, left to right.
+  fn twins() -> (WmState, [Monitor; 2]) {
+    let monitors = [Monitor::mock().call(), mock_right_monitor(vec![])];
+    for (monitor, device_name) in
+      monitors.iter().zip([r"\\.\DISPLAY2", r"\\.\DISPLAY1"])
+    {
+      monitor.set_native_properties(NativeMonitorProperties {
+        hardware_id: Some("DEL40A3".to_string()),
+        device_name: device_name.to_string(),
+        ..monitor.native_properties()
+      });
+    }
+    (WmState::mock(monitors.to_vec()), monitors)
+  }
+
+  #[test]
+  fn one_monitor_is_meant_by_what_may_match_several() {
+    let (state, [left, right]) = twins();
+    let selector =
+      |text: &str| text.parse::<MonitorSelector>().expect("a selector");
+
+    let model = selector("DEL40A3");
+    assert!(left.matches(&model) && right.matches(&model));
+    assert!(left.is_first_match(&model) && !right.is_first_match(&model));
+
+    for (text, monitor) in [
+      ("DEL40A3", &left),
+      ("0", &left),
+      ("1", &right),
+      ("DISPLAY1", &right),
+    ] {
+      let selector = selector(text);
+      assert!(monitor.is_first_match(&selector), "{text}");
+      let found = state.monitor_by_selector(&selector);
+      assert_eq!(found.map(|found| found.id()), Some(monitor.id()));
+    }
+    assert!(state.monitor_by_selector(&selector("GSM5B55")).is_none());
+  }
+
+  #[test]
+  fn a_monitor_is_given_the_workspaces_bound_to_its_name() {
+    let (_state, [left, right]) = twins();
+    let config = mock_config_with(|value| {
+      value.workspaces[1].bind_to_monitor = "display1".parse().ok();
+      value.workspaces[2].bind_to_monitor = "DEL40A3".parse().ok();
+    });
+
+    let name = |monitor| {
+      config
+        .workspace_config_for_monitor(monitor, &[])
+        .map(|config| config.name.as_str())
+    };
+    assert_eq!(name(&left), Some("3"));
+    assert_eq!(name(&right), Some("2"));
   }
 }

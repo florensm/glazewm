@@ -4,7 +4,9 @@ use clap::{error::KindFormatter, Args, Parser, ValueEnum};
 use serde::{Deserialize, Deserializer, Serialize};
 use tracing::Level;
 use uuid::Uuid;
-use wm_platform::{Delta, Direction, LengthValue, OpacityValue};
+use wm_platform::{
+  Delta, Direction, LengthValue, MonitorSelector, OpacityValue,
+};
 
 use crate::{ColumnDisplay, Layout, TilingDirection};
 
@@ -449,8 +451,10 @@ pub struct InvokeFocusCommand {
   #[clap(long)]
   pub workspace: Option<String>,
 
+  /// Focus a monitor, by its number from 0 left to right or a name of its
+  /// device.
   #[clap(long)]
-  pub monitor: Option<usize>,
+  pub monitor: Option<MonitorSelector>,
 
   #[clap(long)]
   pub next_active_workspace: bool,
@@ -632,7 +636,7 @@ pub struct InvokeUpdateWorkspaceConfig {
   pub display_name: Option<String>,
 
   #[clap(long)]
-  pub bind_to_monitor: Option<u32>,
+  pub bind_to_monitor: Option<MonitorSelector>,
 
   #[clap(long)]
   pub keep_alive: Option<bool>,
@@ -718,6 +722,23 @@ mod tests {
         ..
       })
     ));
+  }
+
+  #[test]
+  fn parses_monitors_by_number_and_name() {
+    let monitor = |text: &str| {
+      let args = ["", "focus", "--monitor", text];
+      match InvokeCommand::try_parse_from(args) {
+        Ok(InvokeCommand::Focus(focus)) => focus.monitor,
+        _ => None,
+      }
+    };
+
+    assert_eq!(monitor("1"), Some(MonitorSelector::Number(1)));
+    assert_eq!(
+      monitor("DEL40A3"),
+      Some(MonitorSelector::Name("DEL40A3".to_string()))
+    );
   }
 
   #[test]

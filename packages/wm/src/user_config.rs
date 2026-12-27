@@ -9,7 +9,7 @@ use wm_common::{
 use crate::{
   config_files,
   models::{Monitor, NativeWindowProperties, WindowContainer, Workspace},
-  traits::{CommonGetters, WindowGetters},
+  traits::WindowGetters,
 };
 
 /// Sample config files by file name, the main one first. The main one's
@@ -423,9 +423,7 @@ impl UserConfig {
       config
         .bind_to_monitor
         .as_ref()
-        .is_some_and(|monitor_index| {
-          monitor.index() == *monitor_index as usize
-        })
+        .is_some_and(|selector| monitor.is_first_match(selector))
     })
   }
 

@@ -38,6 +38,8 @@ pub fn add_monitor(
   Ok(monitor)
 }
 
+/// Brings the workspaces bound to `monitor` onto it, now that it is
+/// connected.
 pub fn move_bounded_workspaces_to_new_monitor(
   monitor: &Monitor,
   state: &mut WmState,
@@ -48,9 +50,10 @@ pub fn move_bounded_workspaces_to_new_monitor(
     .workspaces
     .iter()
     .filter(|config| {
-      config.bind_to_monitor.is_some_and(|monitor_index| {
-        monitor.index() == monitor_index as usize
-      })
+      config
+        .bind_to_monitor
+        .as_ref()
+        .is_some_and(|selector| monitor.is_first_match(selector))
     })
     .collect::<Vec<_>>();
 
@@ -59,13 +62,19 @@ pub fn move_bounded_workspaces_to_new_monitor(
       state.workspace_by_name(&workspace_config.name);
 
     if let Some(existing_workspace) = existing_workspace {
+      let is_there = existing_workspace
+        .monitor()
+        .is_some_and(|current| current.id() == monitor.id());
+
       // Move workspaces that should be bound to the newly added monitor.
-      move_workspace_to_monitor(
-        &existing_workspace,
-        monitor,
-        state,
-        config,
-      )?;
+      if !is_there {
+        move_workspace_to_monitor(
+          &existing_workspace,
+          monitor,
+          state,
+          config,
+        )?;
+      }
     } else if workspace_config.keep_alive {
       // Activate all `keep_alive` workspaces for this monitor.
       activate_workspace(
