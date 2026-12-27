@@ -686,6 +686,24 @@ pub(crate) fn keep_behind(
   Ok(true)
 }
 
+/// The last of `window` and those of `followers`, e.g. its overlays, that
+/// are lined up right behind it.
+///
+/// They are given rather than told by [`is_wm_chrome`], which would take
+/// in the border of the window below where that is kept in front of it.
+pub(crate) fn last_of_run(window: HWND, followers: &[HWND]) -> HWND {
+  let mut last = window;
+  for _ in followers {
+    let next = next_in_z_order(last);
+    if !followers.contains(&next) {
+      break;
+    }
+    last = next;
+  }
+
+  last
+}
+
 /// Whether `hwnd` is a window the WM keeps next to another: a backdrop or
 /// border overlay, or a stack's tab bar.
 fn is_wm_chrome(hwnd: HWND) -> bool {

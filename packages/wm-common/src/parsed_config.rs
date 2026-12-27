@@ -1070,11 +1070,15 @@ impl Default for WindowBehaviorConfig {
 }
 
 /// Highlight shown while dragging a window, over where it will land if
-/// dropped: the half of the window it goes beside, or the stack it joins.
+/// dropped: the place it gets, or the stack it joins.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default, rename_all(serialize = "camelCase"))]
 pub struct DropIndicatorConfig {
   pub enabled: bool,
+
+  /// Whether it blurs the windows it goes over. Without effect where
+  /// Windows can't, e.g. before Windows 11.
+  pub blur: bool,
 
   /// Given like a border's color (see [`BorderColorSource`]). The focused
   /// window's border color when `None`.
@@ -1085,6 +1089,7 @@ impl Default for DropIndicatorConfig {
   fn default() -> Self {
     DropIndicatorConfig {
       enabled: true,
+      blur: true,
       color: None,
     }
   }

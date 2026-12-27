@@ -90,6 +90,8 @@ window_behavior:
   # Highlight where a dragged window will land.
   drop_indicator:
     enabled: true
+    # Blur the windows it goes over. Needs Windows 11.
+    blur: true
     # Defaults to the focused window's border color.
     # color: "accent"
 

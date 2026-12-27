@@ -3,6 +3,7 @@ use wm_platform::{MouseButton, MouseEvent, Point};
 
 use crate::{
   commands::container::set_focused_descendant,
+  drop_indicator::hide_drop_indicator,
   layout::scrolling::is_focusable_by_hover,
   traits::{CommonGetters, WindowGetters},
   user_config::UserConfig,
@@ -27,6 +28,10 @@ pub fn handle_mouse_move(
     ..
   } = event
   {
+    // Not only once the app ends its drag, as one that hangs never does:
+    // the indicator would stay in the way of every other window.
+    hide_drop_indicator(state);
+
     // A click on the overview is its own: a peek behind it focused here
     // would fight its pick, e.g. scrolling or switching back mid-zoom.
     if !state.overview.is_shown() {

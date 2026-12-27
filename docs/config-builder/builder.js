@@ -82,6 +82,7 @@ const Builder = (() => {
         { key: 'window_behavior.initial_state', kind: 'enum', options: ['tiling', 'floating'], def: 'tiling', np: true },
         { key: 'window_behavior.exit_fullscreen_on_new_window', kind: 'bool', def: true, np: true },
         { key: 'window_behavior.drop_indicator.enabled', kind: 'bool', def: true, np: true, help: 'Highlight where a dragged window will land.' },
+        { key: 'window_behavior.drop_indicator.blur', kind: 'bool', def: true, np: true, help: 'Blur the windows it goes over. Needs Windows 11, with its transparency effects on.' },
         { key: 'window_behavior.drop_indicator.color', kind: 'color', def: null, optional: true, np: true, help: 'Unset: the focused window\'s border color.' },
         { key: 'window_behavior.state_defaults.floating.centered', kind: 'bool', def: true, np: true },
         { key: 'window_behavior.state_defaults.floating.shown_on_top', kind: 'bool', def: true, np: true },

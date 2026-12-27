@@ -135,7 +135,8 @@ While a tiling window is dragged, a highlight shows where it lands if
 dropped: the very place and size it gets there, with the windows around it
 having made room and a scrolling layout's view having moved to show it. It
 is in front of every window, the dragged one included, and glides from one
-spot to the next as the cursor moves.
+spot to the next as the cursor moves. The windows it goes over are blurred,
+but not the dragged one: the blur is a window of its own right behind that.
 Options: [drop indicator](../config/General.md#drop-indicator).
 
 In `split` and `dwindle`, it goes by where the cursor is on the window (or

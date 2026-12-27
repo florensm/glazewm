@@ -6,7 +6,8 @@ use std::{
 use windows::{
   core::{w, PCWSTR},
   Win32::{
-    Foundation::{E_ACCESSDENIED, HWND},
+    Foundation::{BOOL, E_ACCESSDENIED, HWND},
+    Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_HOSTBACKDROPBRUSH},
     UI::WindowsAndMessaging::{
       DestroyWindow, GetClassNameW, GetWindow, SetLayeredWindowAttributes,
       SetWindowPos, ShowWindow, GW_HWNDPREV, HWND_BOTTOM, HWND_TOPMOST,
@@ -30,6 +31,8 @@ pub(crate) enum OverlayKind {
   Backdrop,
   Border,
   DropIndicator,
+  /// The blur behind a drop indicator.
+  DropIndicatorGlass,
   BackdropSource,
 }
 
@@ -39,6 +42,7 @@ impl OverlayKind {
       Self::Backdrop => w!("GlazeWM_BackdropOverlay"),
       Self::Border => w!("GlazeWM_BorderOverlay"),
       Self::DropIndicator => w!("GlazeWM_DropIndicator"),
+      Self::DropIndicatorGlass => w!("GlazeWM_DropIndicatorGlass"),
       Self::BackdropSource => w!("GlazeWM_BackdropSource"),
     }
   }
@@ -46,7 +50,8 @@ impl OverlayKind {
   /// Whether `hwnd` is a backdrop or border overlay window.
   ///
   /// Leaves out the drop indicator, which is in front of every window
-  /// rather than behind one of its own.
+  /// rather than behind one of its own, and its glass, which covers the
+  /// windows below it.
   pub(crate) fn is_overlay(hwnd: HWND) -> bool {
     let mut buf = [0u16; 32];
     // SAFETY: `buf` outlives the call; a stale `hwnd` just returns 0.
@@ -65,6 +70,10 @@ impl OverlayKind {
   /// [`OverlayWindow::set_alpha`]), and keeps the drop indicator, which
   /// covers a whole monitor in front of everything, out of
   /// `WindowFromPoint`.
+  ///
+  /// The drop indicator's glass isn't, as a host backdrop brush isn't
+  /// documented to work there. So it can take clicks, and mustn't outlast
+  /// the drag: until then, the dragged window is over it at the cursor.
   fn is_layered(self) -> bool {
     matches!(
       self,
@@ -76,12 +85,14 @@ impl OverlayKind {
     static BACKDROP: OnceLock<()> = OnceLock::new();
     static BORDER: OnceLock<()> = OnceLock::new();
     static DROP_INDICATOR: OnceLock<()> = OnceLock::new();
+    static DROP_INDICATOR_GLASS: OnceLock<()> = OnceLock::new();
     static BACKDROP_SOURCE: OnceLock<()> = OnceLock::new();
 
     match self {
       Self::Backdrop => &BACKDROP,
       Self::Border => &BORDER,
       Self::DropIndicator => &DROP_INDICATOR,
+      Self::DropIndicatorGlass => &DROP_INDICATOR_GLASS,
       Self::BackdropSource => &BACKDROP_SOURCE,
     }
   }
@@ -92,6 +103,7 @@ impl OverlayKind {
       Self::Backdrop => "Backdrop overlay",
       Self::Border => "Border overlay",
       Self::DropIndicator => "Drop indicator",
+      Self::DropIndicatorGlass => "Drop indicator glass",
       Self::BackdropSource => "Backdrop source",
     }
   }
@@ -439,6 +451,29 @@ impl OverlayWindow {
     Ok(())
   }
 
+  /// Lets the window's visual tree show what is behind the window, with a
+  /// host backdrop brush. Fails before Windows 11.
+  pub(crate) fn enable_host_backdrop(&self) -> crate::Result<()> {
+    let is_enabled = BOOL::from(true);
+
+    // SAFETY: `self.hwnd()` is valid for the lifetime of `self`, and the
+    // attribute matches its documented `BOOL` size.
+    unsafe {
+      DwmSetWindowAttribute(
+        self.hwnd(),
+        DWMWA_USE_HOSTBACKDROPBRUSH,
+        std::ptr::from_ref(&is_enabled).cast(),
+        u32::try_from(std::mem::size_of::<BOOL>()).unwrap_or(4),
+      )
+    }
+    .map_err(|err| {
+      crate::Error::Platform(format!(
+        "{} can't show what is behind it: {err}.",
+        self.kind.label()
+      ))
+    })
+  }
+
   /// Sets what DWM shows of a layered window on screen, from transparent
   /// (`0`) to opaque. Thumbnails of the window leave this alpha out, so at
   /// `0` they still draw it while the screen shows nothing.
@@ -616,6 +651,8 @@ pub trait Overlay: Sized {
 
 #[cfg(test)]
 mod tests {
+  use windows::Win32::UI::WindowsAndMessaging::{GetWindow, GW_HWNDPREV};
+
   use super::{OverlayKind, OverlayWindow, Stacking, HWND};
   use crate::{companion::is_above, platform_impl, window_class, Rect};
 
@@ -673,6 +710,78 @@ mod tests {
       assert!(is_above(border.hwnd(), anchor));
       assert_eq!(window_class::is_topmost(border.hwnd()), topmost);
     }
+
+    Ok(())
+  }
+
+  /// However the dragged window was raised, and wherever its border is, a
+  /// drop indicator's glass goes right behind it and its own overlays, but
+  /// over the border the window below has in front of it.
+  #[test]
+  fn glass_goes_right_behind_the_dragged_window() -> crate::Result<()> {
+    let (
+      Some(below),
+      Some(mut below_border),
+      Some(dragged),
+      Some(mut backdrop),
+      Some(mut border),
+      Some(mut glass),
+    ) = (
+      create(OverlayKind::DropIndicator),
+      create(OverlayKind::Border),
+      create(OverlayKind::DropIndicator),
+      create(OverlayKind::Backdrop),
+      create(OverlayKind::Border),
+      create(OverlayKind::DropIndicatorGlass),
+    )
+    else {
+      return Ok(());
+    };
+    let chrome = [backdrop.hwnd(), border.hwnd()];
+    below_border.set_stacking(Stacking::InFront);
+
+    for (stacking, topmost) in [
+      (Stacking::Behind, false),
+      (Stacking::Behind, true),
+      (Stacking::InFront, false),
+      (Stacking::InFront, true),
+    ] {
+      border.set_stacking(stacking);
+
+      // Leaves the glass below both, and the lower one's border right
+      // below the dragged one's overlays.
+      window_class::raise_to_top_of_band(below.hwnd(), false)?;
+      below_border.sync_z_order(below.hwnd(), false)?;
+      window_class::raise_to_top_of_band(dragged.hwnd(), topmost)?;
+      backdrop.sync_z_order(dragged.hwnd(), false)?;
+      border.sync_z_order(dragged.hwnd(), false)?;
+
+      let last = window_class::last_of_run(dragged.hwnd(), &chrome);
+      match stacking {
+        Stacking::Behind => assert!(chrome.contains(&last)),
+        Stacking::InFront => assert_eq!(last, backdrop.hwnd()),
+      }
+      glass.sync_z_order(last, false)?;
+
+      // SAFETY: Takes any handle.
+      let prev = unsafe { GetWindow(glass.hwnd(), GW_HWNDPREV) };
+      assert_eq!(prev, last);
+      assert!(is_above(dragged.hwnd(), last));
+      assert!(is_above(glass.hwnd(), below_border.hwnd()));
+      assert!(is_above(below_border.hwnd(), below.hwnd()));
+      assert_eq!(window_class::is_topmost(glass.hwnd()), topmost);
+
+      // Settled: neither it nor the overlays make the other move.
+      backdrop.sync_z_order(dragged.hwnd(), false)?;
+      border.sync_z_order(dragged.hwnd(), false)?;
+      assert_eq!(window_class::last_of_run(dragged.hwnd(), &chrome), last);
+    }
+
+    // Without overlays, right behind the window itself.
+    assert_eq!(
+      window_class::last_of_run(below.hwnd(), &chrome),
+      below.hwnd()
+    );
 
     Ok(())
   }

@@ -1953,6 +1953,58 @@ impl DropIndicatorVisual {
     self.root.SetOpacity(0.0)?;
     Ok(())
   }
+
+  /// Builds the blur of what is behind `hwnd`, a host backdrop window
+  /// covering the same monitor, where the rectangle is.
+  ///
+  /// It is cut out by the rectangle's own geometry and takes the opacity
+  /// of this tree, so it glides and fades along by itself.
+  pub(crate) fn create_glass(
+    &self,
+    hwnd: HWND,
+  ) -> crate::Result<DropIndicatorGlassVisual> {
+    let hwnd_raw = hwnd.0;
+    let geometry = self.geometry.clone();
+    let indicator = self.root.clone();
+
+    with_composition_thread(move |compositor, _| {
+      // SAFETY: `hwnd` is a valid, already-created top-level window.
+      let target = unsafe {
+        compositor
+          .cast::<ICompositorDesktopInterop>()?
+          .CreateDesktopWindowTarget(HWND(hwnd_raw), false)?
+      };
+
+      let root = compositor.CreateSpriteVisual()?;
+      root.SetRelativeSizeAdjustment(FILL_PARENT)?;
+      // Windows blurs what this brush shows by itself.
+      root.SetBrush(&compositor.CreateHostBackdropBrush()?)?;
+      root.SetClip(
+        &compositor.CreateGeometricClipWithGeometry(&geometry)?,
+      )?;
+
+      let opacity = compositor.CreateExpressionAnimationWithExpression(
+        h!("indicator.Opacity"),
+      )?;
+      opacity.SetReferenceParameter(h!("indicator"), &indicator)?;
+      root.StartAnimation(h!("Opacity"), &opacity)?;
+      target.SetRoot(&root)?;
+
+      Ok(DropIndicatorGlassVisual {
+        _target: target,
+        _root: root,
+      })
+    })
+  }
+}
+
+/// The blur behind a drop indicator's rectangle, which it follows (see
+/// [`DropIndicatorVisual::create_glass`]).
+pub(crate) struct DropIndicatorGlassVisual {
+  /// Binds the visual tree to the `HWND`. Kept alive but never touched
+  /// again.
+  _target: DesktopWindowTarget,
+  _root: SpriteVisual,
 }
 
 /// A drop indicator's animations, as built for `motion`.

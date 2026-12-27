@@ -39,6 +39,7 @@ mod tab_bar;
 pub mod test_utils;
 mod text;
 mod thread_bound;
+mod transparency_effects;
 mod turned_stand_in;
 mod ui_thread;
 mod window_class;

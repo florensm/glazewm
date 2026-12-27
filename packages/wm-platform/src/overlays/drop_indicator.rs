@@ -5,7 +5,11 @@ use windows::Win32::Foundation::HWND;
 use crate::{
   companion::is_above,
   overlays::window::{OverlayKind, OverlayWindow},
-  platform_impl::composition::DropIndicatorVisual,
+  platform_impl::composition::{
+    DropIndicatorGlassVisual, DropIndicatorVisual,
+  },
+  transparency_effects::transparency_effects_enabled,
+  window_class::last_of_run,
   Color, Rect,
 };
 
@@ -16,6 +20,9 @@ pub struct DropIndicatorStyle {
 
   /// Radius of its outer corners.
   pub corner_radius: f32,
+
+  /// Whether it blurs the windows it goes over, where Windows can.
+  pub blur: bool,
 
   pub motion: DropIndicatorMotion,
 }
@@ -52,7 +59,7 @@ pub enum GlideCurve {
 
 /// Highlights where a dragged window will land: a rounded rectangle washed
 /// with an accent color and outlined in it, gliding from one drop target
-/// to the next.
+/// to the next, with the windows it goes over blurred.
 ///
 /// It is in front of every window, the dragged one included, which often
 /// covers most of the place it lands in. Its window covers the whole
@@ -65,6 +72,13 @@ pub struct NativeDropIndicator {
   composition: DropIndicatorVisual,
 
   window: OverlayWindow,
+
+  /// The blur; `None` to do without.
+  glass: Option<Glass>,
+
+  /// Whether Windows is known to have no blur for it, e.g. before Windows
+  /// 11, so it isn't tried again for every drag.
+  lacks_glass: bool,
 
   /// Monitor rect the window covers.
   viewport: Rect,
@@ -87,12 +101,17 @@ impl NativeDropIndicator {
     let composition =
       DropIndicatorVisual::create(window.hwnd(), viewport, style)?;
 
-    Ok(Self {
+    let mut indicator = Self {
       composition,
       window,
+      glass: None,
+      lacks_glass: false,
       viewport: viewport.clone(),
       target: None,
-    })
+    };
+    indicator.set_blur(style.blur);
+
+    Ok(indicator)
   }
 
   #[must_use]
@@ -101,8 +120,15 @@ impl NativeDropIndicator {
   }
 
   /// Shows the indicator at `rect` on the monitor at `viewport`, for a
-  /// drag of `dragged`. Glides there when already shown on that monitor.
-  pub fn show(&mut self, rect: &Rect, viewport: &Rect, dragged: HWND) {
+  /// drag of `dragged`, whose overlays and tab bar are `chrome`. Glides
+  /// there when already shown on that monitor.
+  pub fn show(
+    &mut self,
+    rect: &Rect,
+    viewport: &Rect,
+    dragged: HWND,
+    chrome: &[HWND],
+  ) {
     let target = rect.translate_to_coordinates(
       rect.x() - viewport.x(),
       rect.y() - viewport.y(),
@@ -119,6 +145,10 @@ impl NativeDropIndicator {
         }
       }
 
+      if let Some(glass) = &mut self.glass {
+        glass.restack(dragged, chrome);
+      }
+
       if is_moving {
         if let Err(err) = self.composition.glide_to(&target) {
           tracing::warn!("Drop indicator glide failed: {err}");
@@ -131,7 +161,7 @@ impl NativeDropIndicator {
     // Revealed, or moved to another monitor, while hidden: the window and
     // its tree commit on their own schedules, and a cleared tree shows
     // nothing whichever lands first.
-    self.window.hide();
+    self.hide_windows();
 
     if let Err(err) = self
       .composition
@@ -146,6 +176,10 @@ impl NativeDropIndicator {
     if let Err(err) = self.window.place_on_top(viewport) {
       tracing::warn!("{err}");
       return;
+    }
+
+    if let Some(glass) = &mut self.glass {
+      glass.show(viewport, dragged, chrome);
     }
 
     if let Err(err) = self.composition.fade_in() {
@@ -168,6 +202,27 @@ impl NativeDropIndicator {
     {
       tracing::warn!("Drop indicator style update failed: {err}");
     }
+
+    self.set_blur(style.blur);
+  }
+
+  /// Adds or removes the blur, which it does without where Windows has
+  /// none to give.
+  fn set_blur(&mut self, is_wanted: bool) {
+    if !is_wanted || self.lacks_glass || !transparency_effects_enabled() {
+      self.glass = None;
+      return;
+    }
+
+    if self.glass.is_none() {
+      match Glass::create(&self.composition, &self.viewport) {
+        Ok(glass) => self.glass = Some(glass),
+        Err(err) => {
+          tracing::info!("Drop indicator does without a blur: {err}");
+          self.lacks_glass = true;
+        }
+      }
+    }
   }
 
   /// Hides the indicator. No-op when already hidden.
@@ -176,11 +231,78 @@ impl NativeDropIndicator {
       return;
     }
 
-    self.window.hide();
+    self.hide_windows();
     self.target = None;
 
     if let Err(err) = self.composition.clear() {
       tracing::warn!("Drop indicator clear failed: {err}");
+    }
+  }
+
+  fn hide_windows(&mut self) {
+    self.window.hide();
+
+    if let Some(glass) = &mut self.glass {
+      glass.window.hide();
+    }
+  }
+}
+
+/// The blur of the windows a drop indicator goes over, as under Windows'
+/// own snap preview.
+///
+/// It blurs whatever is behind its window, so it has one of its own, right
+/// behind the dragged window. On the indicator's, in front of everything,
+/// it would blur the dragged window too.
+struct Glass {
+  /// Declared before `window`, as the indicator's own tree is.
+  _composition: DropIndicatorGlassVisual,
+
+  window: OverlayWindow,
+}
+
+impl Glass {
+  /// Creates the blur of `indicator`, hidden, for a monitor at `viewport`.
+  fn create(
+    indicator: &DropIndicatorVisual,
+    viewport: &Rect,
+  ) -> crate::Result<Self> {
+    let window = OverlayWindow::create(
+      OverlayKind::DropIndicatorGlass,
+      viewport,
+      HWND(0),
+    )?;
+    window.enable_host_backdrop()?;
+
+    Ok(Self {
+      _composition: indicator.create_glass(window.hwnd())?,
+      window,
+    })
+  }
+
+  /// Shows it on the monitor at `viewport`, right behind `dragged` and its
+  /// `chrome`.
+  fn show(&mut self, viewport: &Rect, dragged: HWND, chrome: &[HWND]) {
+    // Hidden still, as joining the always-on-top band puts it at the top
+    // of that for a moment.
+    self.put_behind(dragged, chrome);
+    self.window.place(viewport, last_of_run(dragged, chrome));
+  }
+
+  /// Puts it back there if other windows got in between, e.g. as `dragged`
+  /// was raised.
+  fn restack(&mut self, dragged: HWND, chrome: &[HWND]) {
+    // Left hidden if it couldn't be put there in the first place.
+    if self.window.is_visible() {
+      self.put_behind(dragged, chrome);
+    }
+  }
+
+  fn put_behind(&mut self, dragged: HWND, chrome: &[HWND]) {
+    let anchor = last_of_run(dragged, chrome);
+
+    if let Err(err) = self.window.sync_z_order(anchor, false) {
+      tracing::debug!("Drop indicator glass restack failed: {err}");
     }
   }
 }

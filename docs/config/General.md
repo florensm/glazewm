@@ -228,6 +228,9 @@ gets when dropped there, or the stack it joins. See
 [dragging windows](../layouts.md#dragging-windows).
 
 - `enabled`: default `true`.
+- `blur`: blur the windows it goes over, like Windows' own snap preview. The window you drag stays
+  sharp. Needs Windows 11 with its transparency effects on, and pauses with energy saver. Default:
+  `true`.
 - `color`: a [color](Colors.md). Default: the focused window's border color.
 
 How it moves is set in [`animations.drop_indicator`](Animations.md#drop-indicator).
@@ -236,6 +239,7 @@ How it moves is set in [`animations.drop_indicator`](Animations.md#drop-indicato
 window_behavior:
   drop_indicator:
     enabled: true
+    blur: true
     color: "accent"
 ```
 

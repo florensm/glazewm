@@ -1,5 +1,5 @@
 use wm_platform::{
-  NativeBackdropOverlay, NativeBorderOverlay, Rect, HWND,
+  NativeBackdropOverlay, NativeBorderOverlay, Overlay, Rect, HWND,
 };
 
 /// A managed window's overlays, kept in one entry so they are created,
@@ -25,6 +25,13 @@ impl WindowOverlays {
   /// Whether the window has neither overlay.
   pub fn is_empty(&self) -> bool {
     self.backdrop.is_none() && self.border.is_none()
+  }
+
+  /// The overlays' own windows.
+  pub fn hwnds(&self) -> impl Iterator<Item = HWND> + '_ {
+    let backdrop = self.backdrop.as_ref().map(Overlay::hwnd);
+    let border = self.border.as_ref().map(Overlay::hwnd);
+    backdrop.into_iter().chain(border)
   }
 }
 

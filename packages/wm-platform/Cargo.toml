@@ -23,8 +23,12 @@ windows = { version = "0.52", features = [
   "Graphics_DirectX",
   "Graphics_DirectX_Direct3D11",
   "System",
+  # `UISettings` and `PowerManager`, for whether Windows draws transparency
+  # effects.
+  "System_Power",
   "UI_Composition",
   "UI_Composition_Desktop",
+  "UI_ViewManagement",
   "Win32_Devices_HumanInterfaceDevice",
   "Win32_Foundation",
   # The wallpaper backdrop bakes its blur once into a composition surface,

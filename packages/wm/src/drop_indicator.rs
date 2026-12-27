@@ -3,7 +3,9 @@
 
 use anyhow::Context;
 use wm_common::ActiveDragOperation;
-use wm_platform::{NativeDropIndicator, Point, Rect};
+use wm_platform::{
+  NativeDropIndicator, NativeStackTabBar, Point, Rect, HWND,
+};
 
 use crate::{
   animation::engine::drop_indicator_motion,
@@ -14,6 +16,7 @@ use crate::{
   models::{WindowContainer, Workspace},
   traits::{CommonGetters, PositionGetters, WindowGetters},
   user_config::UserConfig,
+  window_overlays::WindowOverlays,
   wm_state::WmState,
 };
 
@@ -57,9 +60,25 @@ pub fn sync_drop_indicator(
     }
   }
 
+  let chrome = chrome_of(window, state);
   if let Some(indicator) = &mut state.drop_indicator {
-    indicator.show(&rect, &viewport, window.native().hwnd());
+    indicator.show(&rect, &viewport, window.native().hwnd(), &chrome);
   }
+}
+
+/// The windows the WM keeps next to `window`: its overlays and, in a
+/// stack, the tab bar.
+fn chrome_of(window: &WindowContainer, state: &WmState) -> Vec<HWND> {
+  let overlays = state.window_overlays.get(&window.id());
+  let tab_bar = window
+    .parent()
+    .and_then(|parent| state.tab_bars.get(&parent.id()));
+
+  overlays
+    .into_iter()
+    .flat_map(WindowOverlays::hwnds)
+    .chain(tab_bar.map(NativeStackTabBar::hwnd))
+    .collect()
 }
 
 /// How the indicator looks and moves while `window` is dragged.
@@ -68,11 +87,13 @@ fn indicator_style(
   config: &UserConfig,
 ) -> wm_platform::DropIndicatorStyle {
   let effects = &config.value.window_effects.focused_window;
-  let color = &config.value.window_behavior.drop_indicator.color;
+  let options = &config.value.window_behavior.drop_indicator;
+  let color = options.color.as_ref().unwrap_or(&effects.border.color);
 
   wm_platform::DropIndicatorStyle {
-    color: color.as_ref().unwrap_or(&effects.border.color).resolve(),
+    color: color.resolve(),
     corner_radius: effects.window_corner_radius_px(corner_scale(window)),
+    blur: options.blur,
     motion: drop_indicator_motion(&config.value.animations.drop_indicator),
   }
 }
