@@ -96,10 +96,6 @@ the nearest edge or corner. Escape cancels. See [Grab and move](../grab-and-move
 - `modifier`: the key to hold, `alt` (default) or `win`.
 - `resize`: whether right-drag resizes. Off, right clicks with the key held reach the window as
   usual. Default: `true`.
-- `draw`: how a resize draws the windows it changes.
-  - `live`: the real windows, each at its new size once its app has caught up. Default.
-  - `peeks`: stand-ins kept in step with the layout every frame, while the real windows resize
-    behind them. Tiled windows outside stacks only; the rest are drawn live.
 
 ```yaml
 general:
@@ -107,7 +103,6 @@ general:
     enabled: true
     modifier: "alt"
     resize: true
-    draw: "live"
 ```
 
 ### Show all in taskbar

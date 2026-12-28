@@ -26,8 +26,7 @@ const EDGE_COLOR_CACHE_PRUNE_LEN: usize = 128;
 
 impl AnimationManager {
   /// Queues a first edge-color sample for a window just shown that has
-  /// none, so its first `fill` resize, or grab resize on peeks, has a
-  /// fill.
+  /// none, so its first `fill` resize has a fill.
   ///
   /// Taken at the next idle point like a resize's, by then after any open
   /// animation has landed; never at a resize's start (see
@@ -38,12 +37,7 @@ impl AnimationManager {
     config: &UserConfig,
   ) {
     let resize = &config.value.animations.window_resize;
-    let grab = &config.value.general.grab_and_move;
-    let grab_fills = grab.enabled
-      && grab.resize
-      && grab.draw == wm_common::GrabDraw::Peeks;
-    let fills =
-      (resize.enabled && resize.style == ResizeStyle::Fill) || grab_fills;
+    let fills = resize.enabled && resize.style == ResizeStyle::Fill;
     if fills && self.cached_edge_color(hwnd.0).is_none() {
       self.pending_edge_samples.insert(hwnd.0);
     }

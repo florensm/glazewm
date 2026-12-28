@@ -12,7 +12,7 @@ use super::{
   motions::PeekRaise,
   overlays::{ring_reach, visible_frame},
   ready::is_stale_surface,
-  Hold, PeekView, Role,
+  PeekView, Role,
 };
 use crate::{
   animation::state::WindowAnimationState,
@@ -39,24 +39,11 @@ pub(super) struct Tenancy {
   /// The order its tile was put on top in, as a peek of its own is raised
   /// in: by each command that moves it, not by one that retargets it.
   pub(super) rank: Rank,
-  /// Whether its motion raised nothing, as a grab's doesn't (see
-  /// [`hold_on_peek`](super::motions::hold_on_peek)): its surface is
-  /// wherever it went up for it, so it goes above the window as that
-  /// lands, as a column's does.
-  pub(super) never_raised: bool,
   /// Whether its pass raises it in its band after the tiles (see
   /// [`Host::InBand`]): its surface may be under its window as that lands
   /// (raised past it, or into its band), so it goes above it then, as its
-  /// own peek would.
+  /// own peek would (see `WindowPeek::stay_over_window`).
   pub(super) in_band: bool,
-}
-
-impl Tenancy {
-  /// Whether its surface goes above its window as that lands (see
-  /// `WindowPeek::stay_over_window`).
-  pub(super) fn lifts_at_landing(&self) -> bool {
-    self.never_raised || self.in_band
-  }
 }
 
 /// Which of its monitor's surfaces for tiles a hosted peek draws on.
@@ -209,49 +196,23 @@ impl Lane {
   }
 }
 
-/// Whether a window put on a peek may be drawn on one of its monitor's
-/// `PeekSurface`s, which [`host_for`] picks: a move or
-/// resize by command ([`move_on_peek`](super::motions::move_on_peek)), a
-/// crossing between floating and tiling, a fullscreen toggle
-/// ([`fullscreen_on_peek`](super::motions::fullscreen_on_peek)), an open,
-/// restore, close or minimize
-/// ([`enter_on_peek`](super::motions::enter_on_peek),
-/// [`restore_on_peek`](super::motions::restore_on_peek),
-/// [`leave_on_peek`](super::motions::leave_on_peek)). A stack's window
-/// too, its tab bar drawn by a copy over the surface's other tiles as it
-/// moves (see `carry_tab_bar`).
-/// Not a scrolling layout's column, which the scroll view draws. One drawn
-/// on two monitors is, on each one's surface (see
-/// [`Trail`](super::Trail)).
+/// Which of its monitor's `PeekSurface`s a window put on a peek is drawn
+/// on, as a peek of its own would play: a tile's (`is_tile`) among the
+/// tiles, unless its pass also `raise`s it in a band (see [`PeekRaise`]);
+/// then on that band's surface, after the pass's tiles. A window other
+/// than a tile that no band raise takes (an unfocused floating one not
+/// shown on top, a leaving one) keeps a peek of its own: that stays just
+/// below its window, under the floating windows above it, where a surface
+/// raised for other tenants can't stay.
 ///
-/// Nor one entering beside a tile a grab holds (`beside_held`, see
-/// [`hosts_transit`]).
-// Independent conditions, each keeping a window on a peek of its own.
-fn hosts_on_surface(is_column: bool, beside_held: bool) -> bool {
-  !is_column && !beside_held
-}
-
-/// Where a tile moving onto another monitor that [`host_for`] puts on
-/// `host` is drawn: there, both its parts (see [`Trail`](super::Trail)),
-/// unless a grab holds a tile on either monitor's tiles' surface
-/// (`held_on_either`), which the tile's raise would top over the floating
-/// windows held tiles stay under (see [`hosts_hold`]). Kept off surfaces,
-/// it plays on peeks of its own.
-pub(super) fn crossing_host(
-  host: Option<Host>,
-  held_on_either: bool,
-) -> Option<Host> {
-  host.filter(|host| host.layer() != Layer::Tiles || !held_on_either)
-}
-
-/// The surface a peek that [`hosts_on_surface`] allows is drawn on, as its
-/// own peek would play: a tile's (`is_tile`, fullscreen toggles included)
-/// among the tiles, unless its pass also `raise`s it in a band (see
-/// [`PeekRaise`]); then on that band's surface, after the pass's tiles. A
-/// window other than a tile that no band raise takes (an unfocused
-/// floating one not shown on top, a leaving one) keeps a peek of its own:
-/// that stays just below its window, under the floating windows above it,
-/// where a surface raised for other tenants can't stay.
+/// So for a move or resize by command
+/// ([`move_on_peek`](super::motions::move_on_peek)), a crossing between
+/// floating and tiling, a fullscreen toggle
+/// ([`fullscreen_on_peek`](super::motions::fullscreen_on_peek)), and an
+/// open, restore, close or minimize (see [`hosts_transit`]). A stack's
+/// window too, its tab bar drawn by a copy over the surface's other tiles
+/// as it moves (see `carry_tab_bar`), and one drawn on two monitors, on
+/// each one's surface (see [`Trail`](super::Trail)).
 pub(super) fn host_for(
   is_tile: bool,
   raise: Option<PeekRaise>,
@@ -263,26 +224,12 @@ pub(super) fn host_for(
   }
 }
 
-/// Whether a tile a grab resize holds (see
-/// [`hold_on_peek`](super::motions::hold_on_peek)) is drawn on
-/// its monitor's `PeekSurface`: only if that surface is not
-/// `topped`, as a held peek stays just under its window for the whole
-/// grab, never over floating windows above it,
-/// and a topped surface is above them until its last tenant has gone.
-/// [`can_hold`](super::motions::can_hold) has left out what else keeps a
-/// tile on a peek of its own.
-pub(super) fn hosts_hold(topped: bool) -> bool {
-  !topped
-}
-
 /// Whether a scrolling layout's column, which the scroll view may draw on
-/// the `PeekSurface` of its working area, a grab holding it or not, a
-/// stack's included (see
-/// `carry_tab_bar`), is drawn
-/// there in its role: one that `rests` (at rest, or moving to rest hidden)
-/// only if no other tenant of that surface does (`rests_elsewhere`, one
-/// kept for a workspace switch's surrogate included), as the surface has
-/// one place at rest.
+/// the `PeekSurface` of its working area, a stack's included (see
+/// `carry_tab_bar`), is drawn there in its role: one that `rests` (at
+/// rest, or moving to rest hidden) only if no other tenant of that surface
+/// does (`rests_elsewhere`, one kept for a workspace switch's surrogate
+/// included), as the surface has one place at rest.
 pub(super) fn keeps_rest_hosted(
   rests: bool,
   rests_elsewhere: bool,
@@ -311,41 +258,19 @@ fn rest_anchor(
   anchor
 }
 
-/// Where `window`, entering or leaving, and raised in a band by its pass
-/// as `raise` says, is drawn (see [`hosts_on_surface`], [`host_for`]).
-///
-/// One `entering` the tiles' surface beside a tile a grab holds keeps a
-/// peek of its own: that surface would be raised to the top, putting the
-/// held tiles there over the floating windows they stay under (see
-/// [`hosts_hold`]). One leaving is never raised.
+/// Where `window`, opening, restoring, closing or minimizing, and raised
+/// in a band by its pass as `raise` says, is drawn (see [`host_for`]). Not
+/// a scrolling layout's column, which the scroll view draws. One leaving
+/// is never raised.
 pub(super) fn hosts_transit(
   window: &WindowContainer,
-  entering: bool,
   raise: Option<PeekRaise>,
-  peeks: &PeekView,
 ) -> Option<Host> {
-  let host = host_for(window.state() == WindowState::Tiling, raise)?;
-  let beside_held = entering
-    && host.layer() == Layer::Tiles
-    && has_held_neighbour(window, peeks);
-  hosts_on_surface(
-    crate::layout::scrolling::column_of(&window.as_container()).is_some(),
-    beside_held,
-  )
-  .then_some(host)
-}
+  let is_column =
+    crate::layout::scrolling::column_of(&window.as_container()).is_some();
 
-/// Whether another tile of `window`'s workspace is on a peek a grab holds.
-pub(super) fn has_held_neighbour(
-  window: &WindowContainer,
-  peeks: &PeekView,
-) -> bool {
-  window.workspace().is_some_and(|workspace| {
-    workspace
-      .descendants()
-      .filter_map(|container| container.as_window_container().ok())
-      .any(|other| other.id() != window.id() && peeks.is_held(&other.id()))
-  })
+  host_for(window.state() == WindowState::Tiling, raise)
+    .filter(|_| !is_column)
 }
 
 /// Whether two tiles drawn along lanes `a` and `b` on one clock never
@@ -661,7 +586,6 @@ impl PeekView {
         reach,
         lane,
         rank,
-        never_raised: false,
         in_band: matches!(host, Host::InBand(_)),
       },
     ))
@@ -700,16 +624,6 @@ impl PeekView {
         None
       }
     }
-  }
-
-  /// Whether a grab holds a tile drawn on the tiles' surface spanning
-  /// `clip`, if any.
-  pub(super) fn holds_on_surface(&self, clip: &Rect) -> bool {
-    self.surface_at(Layer::Tiles, clip).is_some_and(|surface| {
-      self.entries.values().any(|entry| {
-        entry.hold == Hold::Held && entry.is_on(surface.hwnd())
-      })
-    })
   }
 
   /// The surfaces of `layer`.
@@ -867,16 +781,6 @@ impl PeekView {
         Some((*id, anchor.hwnd()))
       })
       .collect()
-  }
-
-  /// Whether the `PeekSurface` spanning `clip`, if any, is at the top of
-  /// its band (see `PeekSurface::is_topped`).
-  pub(super) fn is_surface_topped(&self, clip: &Rect) -> bool {
-    self
-      .surfaces
-      .iter()
-      .find(|surface| surface.clip() == clip)
-      .is_some_and(PeekSurface::is_topped)
   }
 
   /// Whether a tiles' and columns' `PeekSurface` spans `clip`.
@@ -1072,44 +976,38 @@ impl PeekView {
 
 #[cfg(test)]
 mod tests {
-
+  use wm_common::Layout;
   use wm_platform::{LengthValue, Rect, RectDelta, HWND};
 
   use super::{
-    by_surface, crossing_host, host_for, hosts_hold, hosts_on_surface,
-    keeps_above_neighbours, keeps_rest_hosted, lanes_meet,
-    lanes_stay_apart, lowest, out_of_order, rank, ranks_before_pass,
-    reranks_leaving, rest_anchor, rests, Host, Lane, Layer, Level, Rank,
-    Stacking,
+    by_surface, host_for, hosts_transit, keeps_above_neighbours,
+    keeps_rest_hosted, lanes_meet, lanes_stay_apart, lowest, out_of_order,
+    rank, ranks_before_pass, reranks_leaving, rest_anchor, rests, Host,
+    Lane, Layer, Level, Rank, Stacking,
   };
-  use crate::animation::{
-    peek_view::{motions::PeekRaise, Part, Role},
-    AwayTransition,
+  use crate::{
+    animation::{
+      peek_view::{motions::PeekRaise, Part, Role},
+      AwayTransition,
+    },
+    models::{TilingWindow, Workspace},
   };
 
+  /// A tile opens and closes on a surface, but not a scrolling layout's
+  /// column, which the scroll view draws.
   #[test]
   fn only_plain_tiles_go_on_a_surface() {
-    assert!(hosts_on_surface(false, false));
-    assert!(!hosts_on_surface(true, false));
-    assert!(!hosts_on_surface(false, true));
-  }
-
-  /// Both parts go on surfaces, unless a grab holds a tile on either
-  /// monitor's tiles' surface, which a raise there would top.
-  #[test]
-  fn a_crossing_tile_is_hosted_unless_a_grab_holds_tiles_there() {
-    let band = Some(Host::InBand(Layer::TopBand));
-    for host in [Some(Host::Tiles), Some(Host::InBand(Layer::Tiles)), band]
-    {
-      assert_eq!(crossing_host(host, false), host);
+    for (layout, host) in [
+      (Layout::Split, Some(Host::Tiles)),
+      (Layout::Scrolling, None),
+    ] {
+      let window = TilingWindow::mock().call();
+      let _workspace = Workspace::mock()
+        .layout(layout)
+        .tiling_containers(vec![window.clone().into()])
+        .call();
+      assert_eq!(hosts_transit(&window.into(), None), host, "{layout:?}");
     }
-    assert_eq!(crossing_host(Some(Host::Tiles), true), None);
-    assert_eq!(
-      crossing_host(Some(Host::InBand(Layer::Tiles)), true),
-      None
-    );
-    assert_eq!(crossing_host(band, true), band);
-    assert_eq!(crossing_host(None, false), None);
   }
 
   /// A tile on two surfaces is restacked on each, by its one rank.
@@ -1264,14 +1162,6 @@ mod tests {
       }
     );
     assert_eq!(reach(None).lane(&window, &moved).from.top, 26);
-  }
-
-  /// A held tile goes on its surface unless that is at the top of its
-  /// band, over the floating windows a held peek stays under.
-  #[test]
-  fn a_held_tile_goes_on_a_surface_not_raised_to_the_top() {
-    assert!(hosts_hold(false));
-    assert!(!hosts_hold(true));
   }
 
   /// A surface has one place at rest: a second

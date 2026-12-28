@@ -76,7 +76,6 @@ const Builder = (() => {
         { key: 'general.grab_and_move.enabled', kind: 'bool', def: false, np: true, help: 'Hold the modifier and drag anywhere on a window: left moves it, right resizes it.' },
         { key: 'general.grab_and_move.modifier', kind: 'enum', options: ['alt', 'win'], def: 'alt', np: true },
         { key: 'general.grab_and_move.resize', kind: 'bool', def: true, np: true },
-        { key: 'general.grab_and_move.draw', kind: 'enum', options: ['live', 'peeks'], def: 'live', np: true },
       ]),
       group('New and moved windows', [
         { key: 'window_behavior.initial_state', kind: 'enum', options: ['tiling', 'floating'], def: 'tiling', np: true },

@@ -256,18 +256,9 @@ impl Stretch {
   }
 
   /// The part of the real window to draw at `now`: what is sure to be
-  /// painted, or all of it if a grab resizes it live (`is_grabbed`), which
-  /// is to follow the mouse. `None` if it couldn't be read.
-  pub(super) fn drawable(
-    &self,
-    now: Instant,
-    is_grabbed: bool,
-  ) -> Option<Rect> {
+  /// painted. `None` if it couldn't be read.
+  pub(super) fn drawable(&self, now: Instant) -> Option<Rect> {
     let actual = self.actual.as_ref()?;
-    if is_grabbed {
-      return Some(actual.clone());
-    }
-
     let (width, height) = self.reads.as_ref()?.painted_at(now);
     Some(Rect::from_xy(actual.x(), actual.y(), width, height))
   }
@@ -283,15 +274,14 @@ impl Stretch {
   }
 
   /// Notes at `now`, drawn at `rect`, whether the window has reached the
-  /// size of `target`, from when its cover settles. Its fill, unless
-  /// `is_grabbed`, fades out from when it has painted all `target` shows
-  /// of it, though it may be larger until its motion is done.
+  /// size of `target`, from when its cover settles. Its fill fades out
+  /// from when it has painted all `target` shows of it, though it may be
+  /// larger until its motion is done.
   pub(super) fn note_target(
     &mut self,
     target: &Rect,
     rect: &Rect,
     now: Instant,
-    is_grabbed: bool,
   ) {
     self.has_size = self
       .actual
@@ -311,9 +301,8 @@ impl Stretch {
       .reads
       .as_ref()
       .is_some_and(|reads| covers(reads.painted_at(now)));
-    if let Some(from) = self
-      .gap
-      .filter(|from| has_painted_target && !is_grabbed && !covers(*from))
+    if let Some(from) =
+      self.gap.filter(|from| has_painted_target && !covers(*from))
     {
       self.fade = Some(FillFade { since: now, from });
     }
@@ -521,9 +510,7 @@ pub(in crate::animation) fn note_fill_inputs(state: &mut WmState) {
     .entries
     .iter()
     .filter(|(_, entry)| {
-      entry.stretch.as_ref().is_some_and(|stretch| {
-        stretch.is_filled() || entry.hold.is_by_grab()
-      })
+      entry.stretch.as_ref().is_some_and(Stretch::is_filled)
     })
     .filter_map(|(id, _)| {
       let native = state.window_by_id(*id)?.native().clone();
@@ -538,13 +525,10 @@ pub(in crate::animation) fn note_fill_inputs(state: &mut WmState) {
     else {
       continue;
     };
-    let is_grabbed = entry.hold.is_by_grab();
     if let Some(stretch) = &mut entry.stretch {
       stretch.edge_color = color.or(stretch.edge_color);
       stretch.in_flight = in_flight;
-      if !is_grabbed {
-        stretch.scale_if_colorless(&entry.motion.target_rect);
-      }
+      stretch.scale_if_colorless(&entry.motion.target_rect);
     }
   }
 }
@@ -628,7 +612,7 @@ mod tests {
     );
     stretch.cover = (2.0, 1.0);
     let drawn = Rect::from_xy(0, 0, 1000, 600);
-    stretch.note_target(&target, &drawn, t0, false);
+    stretch.note_target(&target, &drawn, t0);
 
     // Past the settle time, half the way left: half the cover left.
     let later = t0 + STRETCH_SETTLE * 2;
@@ -653,24 +637,24 @@ mod tests {
       Stretch::at(Some(tile()), PeekResize::Stretch, false);
     stretch.cover = (1.5, 1.0);
 
-    stretch.note_target(&target, &target, t0, false);
+    stretch.note_target(&target, &target, t0);
     assert!(!stretch.reached && stretch.is_settled(t0, &target));
     assert_eq!(stretch.cover_at(t0, &target), (1.0, 1.0));
 
     // At its size wherever it is, it is waited for to paint at it.
     stretch.note_actual(Rect::from_xy(500, 50, 1200, 600), t0);
-    stretch.note_target(&target, &target, t0, false);
+    stretch.note_target(&target, &target, t0);
     assert!(!stretch.reached && !stretch.is_settled(t0, &target));
 
     let painted = t0 + PAINT_GRACE;
-    stretch.note_target(&target, &target, painted, false);
+    stretch.note_target(&target, &target, painted);
     assert!(stretch.reached);
     assert_eq!(stretch.cover_at(painted, &target), (1.5, 1.0));
     assert!(!stretch.is_settled(painted, &target));
 
     // Noted again later, it doesn't start over.
     let later = painted + STRETCH_SETTLE;
-    stretch.note_target(&target, &target, later, false);
+    stretch.note_target(&target, &target, later);
     assert_eq!(stretch.cover_at(later, &target), (1.0, 1.0));
     assert!(stretch.is_settled(later, &target));
   }
@@ -698,7 +682,7 @@ mod tests {
     let read = || {
       let mut stretch =
         Stretch::at(Some(old.clone()), PeekResize::Stretch, false);
-      stretch.note_target(&old, &old, t0, false);
+      stretch.note_target(&old, &old, t0);
       stretch
     };
     let unread = || -> Option<Rect> { panic!("read again") };
@@ -823,8 +807,8 @@ mod tests {
     let mut stretch =
       Stretch::at(Some(at_size(800, 600)), PeekResize::Fill, false);
     let place = |stretch: &mut Stretch, now| {
-      stretch.note_target(&target, &target, now, false);
-      let drawable = stretch.drawable(now, false).expect("was read");
+      stretch.note_target(&target, &target, now);
+      let drawable = stretch.drawable(now).expect("was read");
       let sampled = sampled_size(&drawable, &target, None);
       (
         sampled,
@@ -867,7 +851,7 @@ mod tests {
     stretch.place_fill(&at_size(800, 600), (800, 600), &target, t0);
     stretch.note_actual(target.clone(), t0);
     let painted = t0 + PAINT_GRACE;
-    stretch.note_target(&target, &target, painted, false);
+    stretch.note_target(&target, &target, painted);
     assert!(stretch.reached && stretch.fade.is_some());
 
     let past = at_size(1020, 600);
@@ -877,7 +861,7 @@ mod tests {
     // Nor does it fade anew once back: nothing was left to paint there.
     let gone = painted + FILL_FADE;
     stretch.place_fill(&target, (1000, 600), &past, gone);
-    stretch.note_target(&target, &target, gone, false);
+    stretch.note_target(&target, &target, gone);
     assert!(stretch.is_settled(gone, &target));
   }
 
@@ -892,8 +876,8 @@ mod tests {
     let mut stretch =
       Stretch::at(Some(at_size(800, 600)), PeekResize::Fill, true);
     let draw = |stretch: &mut Stretch, rect: &Rect, now| {
-      stretch.note_target(&target, rect, now, false);
-      let drawable = stretch.drawable(now, false).expect("was read");
+      stretch.note_target(&target, rect, now);
+      let drawable = stretch.drawable(now).expect("was read");
       let sampled = sampled_size(&drawable, rect, None);
       stretch.place_fill(&drawable, sampled, rect, now)
     };
@@ -929,7 +913,7 @@ mod tests {
     let target = at_size(800, 600);
     let mut stretch =
       Stretch::at(Some(target.clone()), PeekResize::Fill, true);
-    stretch.note_target(&target, &target, t0, false);
+    stretch.note_target(&target, &target, t0);
     assert!(stretch.reached);
 
     assert!(stretch.end_deferral());
@@ -952,32 +936,13 @@ mod tests {
     assert!(stretch.is_short_of(&target));
 
     stretch.note_actual(target.clone(), t0);
-    stretch.note_target(&target, &target, t0, false);
+    stretch.note_target(&target, &target, t0);
     assert!(!stretch.is_settled(t0, &target));
     assert!(!stretch.is_short_of(&target));
 
     let painted = t0 + PAINT_GRACE;
-    stretch.note_target(&target, &target, painted, false);
+    stretch.note_target(&target, &target, painted);
     assert!(stretch.is_settled(painted, &target));
-  }
-
-  /// Resized live by a grab, a window is drawn at its size as read, and
-  /// its fill doesn't fade.
-  #[test]
-  fn a_grabbed_window_is_drawn_as_read() {
-    let t0 = Instant::now();
-    let target = at_size(1000, 600);
-    let mut stretch =
-      Stretch::at(Some(at_size(800, 600)), PeekResize::Fill, false);
-    stretch.place_fill(&at_size(800, 600), (800, 600), &target, t0);
-    stretch.note_actual(target.clone(), t0);
-
-    assert_eq!(stretch.drawable(t0, true), Some(target.clone()));
-    assert_eq!(stretch.drawable(t0, false), Some(at_size(800, 600)));
-
-    let painted = t0 + PAINT_GRACE;
-    stretch.note_target(&target, &target, painted, true);
-    assert!(stretch.reached && stretch.is_settled(painted, &target));
   }
 
   /// Turned back mid-way, a filled window is sent its new size when that
@@ -1013,10 +978,10 @@ mod tests {
       Stretch::at(Some(large.clone()), PeekResize::Fill, false);
 
     stretch.retarget(&small, &large, false, t0);
-    assert_eq!(stretch.drawable(t0, false), Some(small));
+    assert_eq!(stretch.drawable(t0), Some(small));
 
     stretch.note_actual(large.clone(), t0);
-    assert_eq!(stretch.drawable(t0 + PAINT_GRACE, false), Some(large));
+    assert_eq!(stretch.drawable(t0 + PAINT_GRACE), Some(large));
   }
 
   /// With no color to fill with, a growing window is scaled instead; not

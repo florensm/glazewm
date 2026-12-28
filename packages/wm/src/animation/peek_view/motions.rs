@@ -1,5 +1,5 @@
 //! Putting windows on peeks as the layout changes: opening, moving,
-//! fullscreen, grab resizes, restoring, closing and minimizing.
+//! fullscreen, restoring, closing and minimizing.
 
 use std::{
   collections::{HashMap, HashSet},
@@ -17,10 +17,7 @@ use super::{
   overlays::{existing_ring, track_overlays},
   ready::drop_stray_ready,
   stretch::is_same_size,
-  surfaces::{
-    crossing_host, has_held_neighbour, host_for, hosts_hold,
-    hosts_transit, surface_monitor_clips, Host, Layer,
-  },
+  surfaces::{host_for, hosts_transit, surface_monitor_clips},
   Leave, Left, PeekResize,
 };
 use crate::{
@@ -289,8 +286,7 @@ pub fn enter_on_peek(
     return false;
   };
 
-  let host =
-    hosts_transit(window, true, raise, &state.animation_manager.peeks);
+  let host = hosts_transit(window, raise);
   let monitor_clips = surface_monitor_clips(state, host, &clip);
   let now = state.animation_manager.frame_time();
   let entered = state.animation_manager.peeks.enter(
@@ -330,7 +326,7 @@ pub fn enter_on_peek(
 ///
 /// Not a window another stand-in draws, which keeps it, nor one moving
 /// onto another monitor unless [`tile_clips`] draws it on two peeks:
-/// on each monitor's surface (see [`move_host`]). Each tile of a
+/// on each monitor's surface (see [`host_for`]). Each tile of a
 /// relayout is taken or refused on its own; a refused one snaps.
 ///
 /// One crossing between floating and tiling (see
@@ -389,7 +385,10 @@ pub fn move_on_peek(
   };
   let (duration_ms, easing) =
     relayout_timing(motion, cycle_has_resize, making_way, config);
-  let host = move_host(state, window, &clip, trail_clip.as_ref(), raise);
+  let host = host_for(
+    !state.pending_sync.is_window_state_change(&window.id()),
+    raise,
+  );
   let mut monitor_clips = surface_monitor_clips(state, host, &clip);
   if let Some(trail_clip) =
     trail_clip.as_ref().filter(|_| monitor_clips.is_empty())
@@ -439,37 +438,6 @@ pub fn move_on_peek(
   }
 
   moved
-}
-
-/// Where [`move_on_peek`] draws `window`, cut at `clip` and, crossing
-/// monitors, at `trail_clip` too (see [`crossing_host`]), its pass
-/// raising it in a band as `raise` says.
-fn move_host(
-  state: &WmState,
-  window: &WindowContainer,
-  clip: &Rect,
-  trail_clip: Option<&Rect>,
-  raise: Option<PeekRaise>,
-) -> Option<Host> {
-  let peeks = &state.animation_manager.peeks;
-  let host = host_for(
-    !state.pending_sync.is_window_state_change(&window.id()),
-    raise,
-  )
-  // Its band raise would top the tiles' surface over held tiles, as an
-  // entering one's would (see `hosts_transit`).
-  .filter(|host| {
-    *host != Host::InBand(Layer::Tiles)
-      || !has_held_neighbour(window, peeks)
-  });
-
-  match trail_clip {
-    Some(trail_clip) => crossing_host(
-      host,
-      peeks.holds_on_surface(clip) || peeks.holds_on_surface(trail_clip),
-    ),
-    None => host,
-  }
 }
 
 /// How a WM fullscreen toggle is drawn on peeks, if it is: enabled, in
@@ -621,120 +589,6 @@ pub(super) fn hides_ring_for_fullscreen(
   state
     .window_by_id(id)
     .is_some_and(|window| border_hidden_for_fullscreen(&window, config))
-}
-
-/// Whether a grab resize can draw `window` on a peek it holds (see
-/// [`hold_on_peek`], and `sync_scroll_view` for a column): a tile shown
-/// in its layout, its real window on its monitor unless it is a column,
-/// on a peek that never moves, and with no other stand-in. A stack's
-/// window is left out, its tab bar being a window of its own.
-pub fn can_hold(state: &WmState, window: &WindowContainer) -> bool {
-  hold_refusal(state, window).is_none()
-}
-
-/// Why a grab resize can't draw `window` on a peek it holds (see
-/// [`can_hold`]), or `None` if it can.
-pub fn hold_refusal(
-  state: &WmState,
-  window: &WindowContainer,
-) -> Option<&'static str> {
-  let is_shown = window
-    .workspace()
-    .is_some_and(|workspace| workspace.is_displayed())
-    && !is_hidden_in_layout(window)
-    && window.display_state() == wm_common::DisplayState::Shown;
-  // A column's peek is cut at its monitor by the scroll view, which also
-  // keeps the real window of one partly shown on it; one off screen is
-  // drawn once a step brings it into view. A tile's real window must be on
-  // its monitor, or the peek would cut it at that monitor's edge.
-  let is_column =
-    crate::layout::scrolling::column_of(&window.as_container()).is_some();
-  let fits_monitor = is_column
-    || window
-      .monitor()
-      .and_then(|monitor| monitor.to_rect().ok())
-      .zip(window.native().frame_with_shadows().ok())
-      .is_some_and(|(clip, rect)| {
-        clip.contains_point(&rect.center_point())
-      });
-
-  if window.state() != WindowState::Tiling {
-    Some("not tiling")
-  } else if !is_shown {
-    Some("not shown")
-  } else if !fits_monitor {
-    Some("not on its monitor")
-  } else if window
-    .parent()
-    .is_some_and(|parent| parent.as_stack().is_some())
-  {
-    Some("in a stack")
-  } else if has_other_stand_in(&state.animation_manager, &window.id()) {
-    Some("drawn by another animation")
-  } else {
-    None
-  }
-}
-
-/// Puts `window` on a peek a grab resize holds where it puts it, from
-/// `from` at `target`: drawn filled, its ring in cells, never landing
-/// until the grab lets go of it (see [`Hold`](super::Hold)). Its real
-/// window is taken over from and cloaked by the redraw that called this,
-/// as for a move on a peek, and then resized behind it. Returns whether it
-/// is.
-///
-/// Drawn on its monitor's `PeekSurface` as [`hosts_hold`] says, which is
-/// then never raised for it: it stays where the tile's admission put it.
-pub fn hold_on_peek(
-  state: &mut WmState,
-  window: &WindowContainer,
-  from: &Rect,
-  target: &Rect,
-  config: &UserConfig,
-  is_focused: bool,
-) -> bool {
-  let Some((clip, handle)) = window.monitor().and_then(|monitor| {
-    let clip = monitor.to_rect().ok()?;
-    Some((clip, monitor.native_properties().handle))
-  }) else {
-    return false;
-  };
-
-  let (_, easing) = movement_timing(Motion::Resize, true, config);
-  let host =
-    hosts_hold(state.animation_manager.peeks.is_surface_topped(&clip))
-      .then_some(Host::Tiles);
-  let monitor_clips = surface_monitor_clips(state, host, &clip);
-  let now = state.animation_manager.frame_time();
-  let ring = existing_ring(state, window);
-  let peeks = &mut state.animation_manager.peeks;
-  let moved = peeks.move_tile(
-    window,
-    from,
-    target.clone(),
-    &clip,
-    0,
-    easing,
-    Some(PeekResize::Fill),
-    host,
-    ring,
-    &monitor_clips,
-    config,
-    is_focused,
-    now,
-  );
-  if moved {
-    peeks.hold(window.id(), true);
-  } else {
-    tracing::debug!("{window}: live, its peek couldn't be put up.");
-  }
-
-  if moved {
-    state.animation_manager.ensure_waiter_for(handle);
-    state.animation_manager.ensure_timer_running();
-  }
-
-  moved
 }
 
 /// Whether a window laid out at `target`, its frame read by `actual`, is
@@ -898,8 +752,7 @@ pub fn leave_on_peek(
   };
 
   // Never raised: only a tile goes on a surface.
-  let host =
-    hosts_transit(window, false, None, &state.animation_manager.peeks);
+  let host = hosts_transit(window, None);
   let monitor_clips = surface_monitor_clips(state, host, &clip);
   let now = state.animation_manager.frame_time();
   let leave = state.animation_manager.peeks.leave(
