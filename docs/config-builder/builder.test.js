@@ -1,9 +1,33 @@
 // Checks the config builder's model: `node docs/config-builder/builder.test.js`.
 
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
 const B = require('./builder.js');
 
 const near = (a, b, eps = 0.5) => assert.ok(Math.abs(a - b) <= eps, `${a} != ${b}`);
+
+// The builder starts from the sample config: loading that changes nothing.
+{
+  const dir = path.join(__dirname, '../../resources/assets/sample-config');
+  const config = {};
+  for (const file of fs.readdirSync(dir)) {
+    // Enough YAML for its maps; lists of maps are none of the builder's.
+    const maps = [{ indent: -1, map: config }];
+    for (const line of fs.readFileSync(path.join(dir, file), 'utf8').split(/\r?\n/)) {
+      const [, space, key, value] = line.match(/^( *)(\w+):(?: +("[^"]*"|\[.*\]|[^#\s]+))?(?: *#.*)?$/) ?? [];
+      if (!key) continue;
+      while (maps.at(-1).indent >= space.length) maps.pop();
+      const { map } = maps.at(-1);
+      if (value === undefined) maps.push({ indent: space.length, map: map[key] ??= {} });
+      else map[key] = JSON.parse(value);
+    }
+  }
+  const state = B.defaults();
+  const read = B.importConfig(config, state);
+  assert.ok(read.length > 100, `only ${read.length} options read`);
+  assert.deepEqual(B.configObject(state, true), {});
+}
 
 // The sample config, unchanged, writes nothing; a change writes its section.
 {

@@ -73,7 +73,7 @@ const Builder = (() => {
         { key: 'general.cursor_jump.on_workspace_switch', kind: 'bool', def: false, np: true },
       ]),
       group('Grab and move', [
-        { key: 'general.grab_and_move.enabled', kind: 'bool', def: false, np: true, help: 'Hold the modifier and drag anywhere on a window: left moves it, right resizes it.' },
+        { key: 'general.grab_and_move.enabled', kind: 'bool', def: true, np: true, help: 'Hold the modifier and drag anywhere on a window: left moves it, right resizes it.' },
         { key: 'general.grab_and_move.modifier', kind: 'enum', options: ['alt', 'win'], def: 'alt', np: true },
         { key: 'general.grab_and_move.resize', kind: 'bool', def: true, np: true },
       ]),
@@ -194,7 +194,7 @@ const Builder = (() => {
         { key: 'opacity_to', kind: 'num', min: 0, max: 1, step: 0.05, def: 0 },
         { key: 'zoom_to', kind: 'num', min: 0, max: 1, step: 0.05, def: 0.85 },
       ]),
-      animation('workspace_switch', 'Switching workspaces', { duration_ms: 350, easing: 'ease_out_cubic' }, [
+      animation('workspace_switch', 'Switching workspaces', { duration_ms: 250, easing: 'cubic_bezier(0.16, 1.0, 0.3, 1.0)' }, [
         { key: 'style', kind: 'enum', options: ['slide', 'fade', 'zoom', 'drift', 'soft_zoom', 'cut'], def: 'slide' },
         { key: 'direction', kind: 'enum', options: ['horizontal', 'vertical'], def: 'horizontal' },
         { key: 'opacity_outgoing', kind: 'num', min: 0, max: 1, step: 0.05, def: 1 },
