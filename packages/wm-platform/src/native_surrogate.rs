@@ -26,7 +26,9 @@ use crate::{
   CornerStyle, PeekSurface, Rect,
 };
 
-pub(crate) const CLASS_NAME: PCWSTR = w!("GlazeWM_Surrogate");
+/// Shades looks for this name, to keep its overlays above stand-ins:
+/// renaming it means changing `z_order.rs` there too.
+pub(crate) const CLASS_NAME: PCWSTR = w!("Gloss_Surrogate");
 
 /// How often a stand-in showing no companion looks for one shown since
 /// (see [`NativeSurrogate::rechecks_companion`]). Time-based, as ticks run

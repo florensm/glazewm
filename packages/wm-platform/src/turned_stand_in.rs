@@ -27,7 +27,7 @@ use crate::{
   platform_impl::turned_visual::TurnedVisual, window_class, Rect,
 };
 
-const CLASS_NAME: windows::core::PCWSTR = w!("GlazeWM_TurnedStandIn");
+const CLASS_NAME: windows::core::PCWSTR = w!("Gloss_TurnedStandIn");
 
 /// How a window turns as it goes away.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

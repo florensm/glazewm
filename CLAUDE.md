@@ -1,7 +1,7 @@
 <project_overview>
 Gloss is a window manager for Windows, written in Rust. It started as a fork of GlazeWM, whose names it
-keeps where other programs rely on them: `glazewm.exe`, `.glzr/glazewm/`, `GLAZEWM_*`, the IPC port and
-`GlazeWM_*` window classes.
+keeps where other programs rely on them: `glazewm.exe`, `.glzr/glazewm/`, `GLAZEWM_*` and the IPC
+port.
 
 Crate structure:
 

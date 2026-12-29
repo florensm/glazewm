@@ -62,7 +62,7 @@ use crate::{
 };
 
 /// Window class of every screen's window.
-const CLASS_NAME: windows::core::PCWSTR = w!("GlazeWM_Overview");
+const CLASS_NAME: windows::core::PCWSTR = w!("Gloss_Overview");
 
 /// Laid over the wallpaper, `dim` opaque.
 const SHADE: Color = Color {
