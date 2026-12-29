@@ -170,7 +170,7 @@ impl NativeStackTabBar {
         let hwnd = unsafe {
           CreateWindowExW(
             WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
-            w!("Gloss_TabBar"),
+            w!("WindowManager_TabBar"),
             w!(""),
             WS_POPUP,
             0,
@@ -329,7 +329,7 @@ impl Drop for NativeStackTabBar {
 fn ensure_class_registered() {
   window_class::ensure_class_registered(
     &CLASS_REGISTERED,
-    w!("Gloss_TabBar"),
+    w!("WindowManager_TabBar"),
     wnd_proc,
   );
 }

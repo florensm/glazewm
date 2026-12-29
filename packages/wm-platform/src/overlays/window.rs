@@ -36,10 +36,10 @@ pub(crate) enum OverlayKind {
 impl OverlayKind {
   fn class_name(self) -> PCWSTR {
     match self {
-      Self::Backdrop => w!("Gloss_BackdropOverlay"),
-      Self::Border => w!("Gloss_BorderOverlay"),
-      Self::DropIndicator => w!("Gloss_DropIndicator"),
-      Self::BackdropSource => w!("Gloss_BackdropSource"),
+      Self::Backdrop => w!("WindowManager_BackdropOverlay"),
+      Self::Border => w!("WindowManager_BorderOverlay"),
+      Self::DropIndicator => w!("WindowManager_DropIndicator"),
+      Self::BackdropSource => w!("WindowManager_BackdropSource"),
     }
   }
 

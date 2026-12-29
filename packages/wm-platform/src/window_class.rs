@@ -506,7 +506,7 @@ fn is_wm_chrome(hwnd: HWND) -> bool {
   let len = unsafe { GetClassNameW(hwnd, &mut buf) };
   let name = &buf[..usize::try_from(len).unwrap_or(0)];
   // SAFETY: `w!` yields a static, null-terminated literal.
-  name == unsafe { w!("Gloss_TabBar").as_wide() }
+  name == unsafe { w!("WindowManager_TabBar").as_wide() }
 }
 
 /// Restacks `window` directly above `anchor`, in `anchor`'s always-on-top

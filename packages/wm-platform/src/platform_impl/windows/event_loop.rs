@@ -33,7 +33,8 @@ thread_local! {
   /// with `Box::from_raw`. `LPARAM` is unused.
   ///
   /// This message is sent using `PostMessageW` and handled in
-  /// [`EventLoop::window_proc`].
+  /// [`EventLoop::window_proc`]. Named after the app, unlike the window
+  /// classes, as the name is shared by every running program.
   static WM_DISPATCH_CALLBACK: u32 = unsafe { RegisterWindowMessageW(w!("Gloss:Dispatch")) };
 
   /// Registered callbacks that pre-process messages in the event loop's

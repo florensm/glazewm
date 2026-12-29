@@ -33,7 +33,7 @@ use crate::{
   Gesture, Point, Rect, ResizeEdges,
 };
 
-const CLASS_NAME: PCWSTR = w!("Gloss_GrabCursor");
+const CLASS_NAME: PCWSTR = w!("WindowManager_GrabCursor");
 
 /// Width and height of the window, in physical pixels. It is moved onto
 /// each cursor position before the move is delivered, so any size works;

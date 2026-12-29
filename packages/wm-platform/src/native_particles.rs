@@ -79,7 +79,7 @@ fn show(burst: &ParticleBurst, seed: u64) -> crate::Result<()> {
   // Layered and transparent, so it is passed over by clicks and by
   // `WindowFromPoint`.
   let hwnd = window_class::create_owned_popup(
-    w!("Gloss_Particles"),
+    w!("WindowManager_Particles"),
     WS_EX_NOACTIVATE
       | WS_EX_TOOLWINDOW
       | WS_EX_TRANSPARENT
@@ -145,7 +145,7 @@ fn register_class() {
 
   window_class::ensure_class_registered(
     &REGISTERED,
-    w!("Gloss_Particles"),
+    w!("WindowManager_Particles"),
     particles_wnd_proc,
   );
 }

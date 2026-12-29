@@ -324,7 +324,7 @@ fn create_control_window() -> crate::Result<HWND> {
   static REGISTERED: OnceLock<()> = OnceLock::new();
   window_class::ensure_class_registered(
     &REGISTERED,
-    w!("Gloss_OverviewControl"),
+    w!("WindowManager_OverviewControl"),
     control_proc,
   );
 
@@ -332,7 +332,7 @@ fn create_control_window() -> crate::Result<HWND> {
   let hwnd = unsafe {
     CreateWindowExW(
       WINDOW_EX_STYLE::default(),
-      w!("Gloss_OverviewControl"),
+      w!("WindowManager_OverviewControl"),
       w!(""),
       WINDOW_STYLE::default(),
       0,
