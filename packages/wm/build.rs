@@ -60,8 +60,8 @@ fn main() {
   res.set_language(0x0409);
 
   res.set("OriginalFilename", "glazewm.exe");
-  res.set("ProductName", "GlazeWM");
-  res.set("FileDescription", "GlazeWM");
+  res.set("ProductName", "Gloss");
+  res.set("FileDescription", "Gloss");
 
   let version_parts = env!("VERSION_NUMBER")
     .split('.')

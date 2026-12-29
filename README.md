@@ -1,10 +1,10 @@
 <div align="center">
 
   <br>
-  <img src="./resources/assets/logo.svg" width="200" alt="GlazeWM logo" />
+  <img src="./resources/assets/logo.svg" width="140" alt="Gloss logo" />
   <br>
 
-# GlazeWM (fork)
+# Gloss
 
 **A keyboard-driven tiling window manager for Windows, with animations, an overview, stacks and a scrolling layout.**
 
@@ -16,12 +16,13 @@
 </div>
 
 > [!NOTE]
-> **This is a fork** of [GlazeWM](https://github.com/glzr-io/glazewm) by glzr.io, not the official
-> project. For official releases and support, go to
-> [glzr-io/glazewm](https://github.com/glzr-io/glazewm). Report problems with this fork here.
+> **Based on [GlazeWM](https://github.com/glzr-io/glazewm)** by glzr.io, but not made or supported by
+> them. For GlazeWM itself, go to [glzr-io/glazewm](https://github.com/glzr-io/glazewm). Report
+> problems with Gloss here.
 
-Upstream's commands, IPC, YAML config and [Zebar](https://github.com/glzr-io/zebar) support are
-kept. Windows only, no prebuilt releases.
+GlazeWM's commands, IPC and YAML config are kept, so bars made for it, such as
+[Zebar](https://github.com/glzr-io/zebar) and [YASB](https://github.com/amnweb/yasb), work with Gloss.
+That's also why the program is still called `glazewm.exe`. Windows only, no prebuilt releases.
 
 ## Install
 
@@ -56,7 +57,7 @@ examples. The same pages are in [`docs/config`](docs/config/README.md):
 
 ## Features
 
-New in this fork:
+New compared to GlazeWM:
 
 - **Animations** for moves, resizes, opens, closes, fullscreen, minimize and workspace switches,
   with bezier and spring easings. [Config](docs/config/Animations.md)
@@ -126,4 +127,4 @@ From [`keybinds.yaml`](resources/assets/sample-config/keybinds.yaml).
 
 ## License
 
-GPL-3.0, as upstream. See [LICENSE](LICENSE.md). [Contributing](CONTRIBUTING.md).
+GPL-3.0, as GlazeWM, which Gloss is based on. See [LICENSE](LICENSE.md). [Contributing](CONTRIBUTING.md).

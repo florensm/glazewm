@@ -49,7 +49,7 @@ const near = (a, b, eps = 0.5) => assert.ok(Math.abs(a - b) <= eps, `${a} != ${b
   assert.ok(read.includes('gaps.single_window_outer_gap.top'));
 }
 
-// Easing as GlazeWM reads it: springs last until settled, bad text is null.
+// Easing as Gloss reads it: springs last until settled, bad text is null.
 {
   const spring = B.parseEasing('spring(1, 800, 0.0001)', 150);
   near(spring.ms, 415, 10);

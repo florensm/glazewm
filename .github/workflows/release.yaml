@@ -37,9 +37,9 @@ jobs:
           # Add a `v` prefix to the version number.
           VERSION: v${{ inputs.version_number }}
         run: |
-          mv installer-universal.exe "glazewm-$VERSION.exe"
-          mv installer-arm64.msi "standalone-glazewm-$VERSION-arm64.msi"
-          mv installer-x64.msi "standalone-glazewm-$VERSION-x64.msi"
+          mv installer-universal.exe "gloss-$VERSION.exe"
+          mv installer-arm64.msi "standalone-gloss-$VERSION-arm64.msi"
+          mv installer-x64.msi "standalone-gloss-$VERSION-x64.msi"
 
       - name: Create draft release
         env:
@@ -51,6 +51,6 @@ jobs:
             --title "$VERSION" \
             --generate-notes \
             --draft \
-            "./glazewm-$VERSION.exe#$VERSION for Windows (standard)" \
-            "./standalone-glazewm-$VERSION-arm64.msi#$VERSION for Windows (standalone, arm64)" \
-            "./standalone-glazewm-$VERSION-x64.msi#$VERSION for Windows (standalone, x64)"
+            "./gloss-$VERSION.exe#$VERSION for Windows (standard)" \
+            "./standalone-gloss-$VERSION-arm64.msi#$VERSION for Windows (standalone, arm64)" \
+            "./standalone-gloss-$VERSION-x64.msi#$VERSION for Windows (standalone, x64)"

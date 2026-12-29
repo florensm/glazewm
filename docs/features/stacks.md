@@ -5,7 +5,7 @@ To use the feature, read the [short guide](../stacks.md).
 
 A stack shows several windows in one tile, one at a time, with a tab bar to
 switch between them. The windows stay normal top-level windows managed by
-GlazeWM: only the active tab is shown, the other tabs are cloaked.
+Gloss: only the active tab is shown, the other tabs are cloaked.
 
 ## Commands
 
@@ -35,15 +35,15 @@ These are available for your own bindings or scripts:
 Moving or resizing a window in a stack moves or resizes the stack as a
 whole. Directional focus enters a stack through its active tab.
 
-WPF windows lay their content out to the size GlazeWM gives them, in a
-stack, a tile, or by a resize command or grab. GlazeWM asks a window for
+WPF windows lay their content out to the size Gloss gives them, in a
+stack, a tile, or by a resize command or grab. Gloss asks a window for
 its minimum size with the defaults Windows itself hands it; asked with
 zeroes, as before, WPF took 0x0 for its maximum, laid its content out at
 its minimum size from then on and left the rest of its tab white, until
 a resize by its border. A WPF window that sizes itself to its content
-(`SizeToContent`) is asked, as GlazeWM changes its size, to lay its
+(`SizeToContent`) is asked, as Gloss changes its size, to lay its
 content out to the size it gets, as after a resize with the mouse, until
-it answers once. A floating window GlazeWM only moves keeps sizing
+it answers once. A floating window Gloss only moves keeps sizing
 itself. With `--verbose`, how each WPF window answers is logged to
 `~/.glzr/glazewm/debug.log`, along with a size past the most the window
 allows (WPF draws no larger than that).
@@ -156,7 +156,7 @@ the window, so the popup would otherwise stay invisible.
   (`set-floating`, `move --workspace`, ...) are skipped when it is
   auto-stacked.
 - `send_keys_on_join` and `duplicates` only apply to windows that open
-  while GlazeWM is running, never to windows stacked at startup or on a
+  while Gloss is running, never to windows stacked at startup or on a
   config reload.
 - The `send_keys_on_join` keys are pressed about 250ms after the window
   joins, and only while it is the foreground window, since key presses go

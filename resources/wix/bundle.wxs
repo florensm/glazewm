@@ -2,9 +2,9 @@
   xmlns="http://wixtoolset.org/schemas/v4/wxs"
   xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui"
   xmlns:bal="http://wixtoolset.org/schemas/v4/wxs/bal">
-  <Bundle Name="GlazeWM" Version="$(var.VERSION_NUMBER)"
-    UpgradeCode="f57adff3-4521-4a6b-87b1-d34a7d9bae1e"
-    Manufacturer="Glzr Software Pte. Ltd."
+  <Bundle Name="Gloss" Version="$(var.VERSION_NUMBER)"
+    UpgradeCode="757402d7-0496-4aa7-a729-50f2cd850b68"
+    Manufacturer="florensm"
     DisableModify="yes"
     DisableRemove="yes"
     IconSourceFile="resources/assets/icon.ico"
@@ -19,23 +19,23 @@
         ShowVersion="yes" />
     </BootstrapperApplication>
 
-    <!-- User input variable for whether to install GlazeWM and Zebar. -->
-    <Variable Name="Custom_InstallGlazeWM" Type="numeric" Value="1" bal:Overridable="yes" />
+    <!-- User input variable for whether to install Gloss and Zebar. -->
+    <Variable Name="Custom_InstallGloss" Type="numeric" Value="1" bal:Overridable="yes" />
     <Variable Name="Custom_InstallZebar" Type="numeric" Value="1" bal:Overridable="yes" />
 
     <Chain>
-      <!-- GlazeWM MSI for x64 architectures. -->
+      <!-- Gloss MSI for x64 architectures. -->
       <MsiPackage
-        Id="Custom_GlazeWMPackageX64"
+        Id="Custom_GlossPackageX64"
         SourceFile="out/installer-x64.msi"
         InstallCondition="(VersionNT64 AND NOT NativeMachine) OR (NativeMachine = 34404)"
         bal:DisplayInternalUICondition="1"
         Permanent="yes"
       />
 
-      <!-- GlazeWM MSI for arm64 architectures. -->
+      <!-- Gloss MSI for arm64 architectures. -->
       <MsiPackage
-        Id="Custom_GlazeWMPackageArm64"
+        Id="Custom_GlossPackageArm64"
         SourceFile="out/installer-arm64.msi"
         InstallCondition="NativeMachine = 43620"
         bal:DisplayInternalUICondition="1"

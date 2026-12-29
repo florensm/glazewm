@@ -21,11 +21,11 @@ use windows::{
         SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
       },
       WindowsAndMessaging::{
-        GetCursorPos, MessageBoxW, SetCursorPos, SystemParametersInfoW,
-        ANIMATIONINFO, MB_ICONERROR, MB_OK, MB_SYSTEMMODAL,
-        SPIF_SENDCHANGE, SPIF_UPDATEINIFILE, SPI_GETANIMATION,
-        SPI_SETANIMATION, SW_HIDE, SW_NORMAL,
-        SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+        GetCursorPos, GetSystemMetrics, MessageBoxW, SetCursorPos,
+        SystemParametersInfoW, ANIMATIONINFO, MB_ICONERROR, MB_OK,
+        MB_SYSTEMMODAL, SM_CXSMICON, SM_CYSMICON, SPIF_SENDCHANGE,
+        SPIF_UPDATEINIFILE, SPI_GETANIMATION, SPI_SETANIMATION, SW_HIDE,
+        SW_NORMAL, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
       },
     },
   },
@@ -380,6 +380,17 @@ impl Dispatcher {
       .as_ref()
       .unwrap()
       .deregister_wndproc_callback(id)
+  }
+
+  /// Gets the width and height in pixels of the system's small icons, e.g.
+  /// those in the notification area.
+  #[must_use]
+  pub fn small_icon_size(&self) -> (u32, u32) {
+    // SAFETY: Plain queries.
+    let (width, height) = unsafe {
+      (GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON))
+    };
+    (width.unsigned_abs(), height.unsigned_abs())
   }
 
   /// Gets whether system-wide window transition animations are enabled.

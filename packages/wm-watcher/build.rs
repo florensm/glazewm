@@ -16,8 +16,8 @@ fn main() {
   res.set_language(0x0409);
 
   res.set("OriginalFilename", "glazewm-watcher.exe");
-  res.set("ProductName", "GlazeWM Watcher");
-  res.set("FileDescription", "GlazeWM Watcher");
+  res.set("ProductName", "Gloss Watcher");
+  res.set("FileDescription", "Gloss Watcher");
 
   let version_parts = env!("VERSION_NUMBER")
     .split('.')

@@ -285,7 +285,7 @@ impl OverlayWindow {
     if is_new {
       tracing::warn!(
         "{} can't be placed behind window {:#x}: access denied, as for a \
-         window of an app run as administrator when GlazeWM isn't. \
+         window of an app run as administrator when Gloss isn't. \
          Further denials for that window aren't logged.",
         self.kind.label(),
         anchor.0

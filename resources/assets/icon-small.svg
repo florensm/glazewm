@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <title>Gloss, for sizes up to 24 pixels</title>
+  <rect id="frame" x="8" y="16" width="240" height="232" rx="60" fill="#1597A5"/>
+  <rect id="face" x="38" y="46" width="180" height="172" rx="34" fill="#F2FCFC"/>
+  <path id="glaze" fill="#0C6F7D" d="M68,16H188C222,16 248,42 248,76V82H184V96C184,114 152,114 152,96V82H104V108C104,126 72,126 72,108V82H8V76C8,42 34,16 68,16Z"/>
+  <g id="eyes">
+    <ellipse cx="86" cy="164" rx="24" ry="32" fill="#1E1B19"/>
+    <ellipse cx="170" cy="164" rx="24" ry="32" fill="#1E1B19"/>
+    <circle cx="80" cy="152" r="10" fill="#FFF"/>
+    <circle cx="164" cy="152" r="10" fill="#FFF"/>
+  </g>
+</svg>

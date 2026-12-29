@@ -1,5 +1,5 @@
 // The config builder's model: every option it sets, where windows go for a
-// layout, easing curves as GlazeWM plays them, and the YAML it writes.
+// layout, easing curves as Gloss plays them, and the YAML it writes.
 // Pure, so `node builder.test.js` checks it without a browser.
 
 const Builder = (() => {
@@ -59,7 +59,7 @@ const Builder = (() => {
   }
 
   const TABS = [
-    tab('general', 'General', 'How GlazeWM behaves. Little of it shows in a picture.', [
+    tab('general', 'General', 'How Gloss behaves. Little of it shows in a picture.', [
       group('Focus', [
         { key: 'general.focus_follows_cursor', kind: 'bool', def: false, np: true, help: 'Focus the window under the cursor as it moves.' },
         { key: 'general.toggle_workspace_on_refocus', kind: 'bool', def: false, np: true, help: 'Focusing the current workspace again goes back to the previous one.' },
@@ -274,7 +274,7 @@ const Builder = (() => {
     return out;
   }
 
-  // --- Easing, as GlazeWM plays it -----------------------------------------
+  // --- Easing, as Gloss plays it -----------------------------------------
 
   const BEZIERS = { linear: [0, 0, 1, 1], ease_in: [0.42, 0, 1, 1], ease_out: [0, 0, 0.58, 1], ease_in_out: [0.42, 0, 0.58, 1], ease_in_cubic: [0.32, 0, 0.67, 0], ease_out_cubic: [0.33, 1, 0.68, 1], ease_in_out_cubic: [0.65, 0, 0.35, 1], snappy: [0.16, 1, 0.3, 1] };
 
@@ -308,7 +308,7 @@ const Builder = (() => {
     return last + 0.001;
   }
 
-  // `easing` text into `{ ms, at(progress) }`, or null if GlazeWM wouldn't
+  // `easing` text into `{ ms, at(progress) }`, or null if Gloss wouldn't
   // read it. A spring lasts until it settles, whatever `ms` says.
   function parseEasing(text, ms) {
     const t = String(text || '').trim().toLowerCase();

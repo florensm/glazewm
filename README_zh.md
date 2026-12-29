@@ -3,8 +3,11 @@
 > V3 终于发布了 - 查看更新日志 [这里](https://github.com/glzr-io/GlazeWM/releases) 🔥
 
   <br>
-  <img src="./resources/assets/logo.svg" width="230" alt="GlazeWM logo" />
+  <img src="./resources/assets/logo.svg" width="140" alt="Gloss logo" />
   <br>
+
+> 本项目现名为 **Gloss**，基于 glzr.io 的 [GlazeWM](https://github.com/glzr-io/glazewm)。
+> 以下是 GlazeWM 的原始说明，不完全适用于 Gloss。最新说明请参阅[英文 README](README.md)。
 
 # GlazeWM
 

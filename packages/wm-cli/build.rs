@@ -10,8 +10,8 @@ fn main() {
   res.set_language(0x0409);
 
   res.set("OriginalFilename", "glazewm.exe");
-  res.set("ProductName", "GlazeWM CLI");
-  res.set("FileDescription", "GlazeWM CLI");
+  res.set("ProductName", "Gloss CLI");
+  res.set("FileDescription", "Gloss CLI");
 
   let version_parts = env!("VERSION_NUMBER")
     .split('.')

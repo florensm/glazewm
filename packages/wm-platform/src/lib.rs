@@ -2,7 +2,7 @@
 #![feature(iterator_try_collect)]
 
 #[cfg(not(target_os = "windows"))]
-compile_error!("GlazeWM only supports Windows.");
+compile_error!("Gloss only supports Windows.");
 
 mod backdrop_source;
 mod click_guard;

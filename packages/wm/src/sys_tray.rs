@@ -88,6 +88,7 @@ impl SystemTray {
       let tray_icon = Self::create_tray_icon(
         *animations_enabled.lock().unwrap(),
         *run_on_startup_enabled.lock().unwrap(),
+        dispatcher.small_icon_size(),
       )
       .unwrap();
       ThreadBound::new(tray_icon, dispatcher.clone())
@@ -126,6 +127,7 @@ impl SystemTray {
   fn create_tray_icon(
     animations_enabled: bool,
     run_on_startup_enabled: bool,
+    icon_size: (u32, u32),
   ) -> anyhow::Result<TrayIcon> {
     let reload_config_item = MenuItem::with_id(
       TrayMenuId::ReloadConfig,
@@ -170,13 +172,14 @@ impl SystemTray {
       &exit_item,
     ])?;
 
-    // The executable's own icon, embedded by `build.rs`.
-    let icon = Icon::from_resource(APP_ICON_RESOURCE_ID, None)
+    // The executable's own icon, embedded by `build.rs`. Asked for by
+    // size, as it is drawn simpler where it is small.
+    let icon = Icon::from_resource(APP_ICON_RESOURCE_ID, Some(icon_size))
       .context("Failed to load the tray icon from the executable.")?;
 
     let tray_icon = TrayIconBuilder::new()
       .with_menu(Box::new(tray_menu))
-      .with_tooltip(format!("GlazeWM v{}", env!("VERSION_NUMBER")))
+      .with_tooltip(format!("Gloss v{}", env!("VERSION_NUMBER")))
       .with_icon(icon)
       .build()?;
 
@@ -239,6 +242,8 @@ fn auto_launch_instance() -> anyhow::Result<AutoLaunch> {
   let exe_path = std::env::current_exe()?.to_string_lossy().to_string();
   let args: [&str; 0] = [];
 
+  // Still under its old name, so a startup entry made before the rename is
+  // found again. The installer removes it by this name too.
   let instance = AutoLaunch::new("GlazeWM", &exe_path, &args);
 
   Ok(instance)

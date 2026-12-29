@@ -1,6 +1,6 @@
 # Config
 
-Docs for [florensm/glazewm](https://github.com/florensm/glazewm), a fork of
+Docs for [Gloss](https://github.com/florensm/glazewm), a tiling window manager based on
 [GlazeWM](https://github.com/glzr-io/glazewm). Every config option, file by file, with examples.
 
 The config is YAML. On first launch the default config is written to

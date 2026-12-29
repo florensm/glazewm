@@ -54,7 +54,7 @@
         VisibleCondition="WixStdBAShowVersion"
       >#(loc.InstallVersion)</Label>
       <Checkbox
-        Name="Custom_InstallGlazeWM"
+        Name="Custom_InstallGloss"
         X="185"
         Y="180"
         Width="-11"
@@ -62,14 +62,14 @@
         TabStop="yes"
         FontId="6"
         EnableCondition="0=1"
-      >#(loc.CustomInstallGlazeWM)</Checkbox>
+      >#(loc.CustomInstallGloss)</Checkbox>
       <Hypertext
         X="204"
         Y="200"
         Width="-11"
         Height="20"
         FontId="3"
-      >#(loc.CustomInstallGlazeWMHint)</Hypertext>
+      >#(loc.CustomInstallGlossHint)</Hypertext>
       <Checkbox
         Name="Custom_InstallZebar"
         X="185"
