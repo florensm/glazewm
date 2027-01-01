@@ -27,7 +27,7 @@ animations:
     duration_ms: 180
     easing: "cubic_bezier(0.165, 0.84, 0.44, 1.0)"
     threshold_px: 10
-    # 'fill' keeps the content's size and fills the rest with its edge color;
+    # 'fill' keeps the content's size and fills the rest with its edge colors;
     # 'stretch' scales it to the moving tile while the apps resize; 'zoom'
     # scales it evenly, keeping its proportions, cut at the tile's edges.
     style: "fill"
@@ -41,7 +41,7 @@ animations:
     # in its first frame or two, which reads as a jump.
     easing: "cubic_bezier(0.2, 0.0, 0.0, 1.0)"
     # Same as `window_resize`'s; 'fill' paints most of the monitor in the
-    # window's edge color until the app has redrawn at its new size, and
+    # window's edge colors until the app has redrawn at its new size, and
     # 'stretch' squashes a tile's content to the monitor's proportions.
     style: "zoom"
 

@@ -172,14 +172,14 @@ pub struct AnimationManager {
   /// than at `Instant::now()`, which varies with how late the thread
   /// woke and how long the WM thread took to get to the tick.
   frame_clock: Arc<Mutex<FrameClock>>,
-  /// Recently sampled backdrop fill colors keyed by window handle, kept
-  /// for `EDGE_COLOR_CACHE_TTL`.
+  /// Recently sampled edge colors keyed by window handle, kept for
+  /// `EDGE_COLOR_CACHE_TTL`.
   /// Shared (rather than owned outright) because
-  /// `sample_edge_color_async`'s background thread inserts into this
+  /// `sample_edge_colors_async`'s background thread inserts into this
   /// same map directly once a sample completes, instead of routing the
   /// result back through the event loop.
   edge_color_cache: EdgeColorCache,
-  /// Windows whose edge color is re-sampled once animations go idle.
+  /// Windows whose edge colors are re-sampled once animations go idle.
   pending_edge_samples: HashSet<isize>,
   /// Active workspace-switch slide animation, or `None` when idle.
   workspace_switch: Option<WorkspaceSwitchState>,

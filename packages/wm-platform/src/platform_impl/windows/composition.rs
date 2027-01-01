@@ -829,32 +829,19 @@ fn build_visual_tree(
   })
 }
 
-/// A solid color painted over a window but for a covered area at its
-/// top-left: what a `FillSource` shows, with nothing covered.
-///
-/// The uncovered area is an L -- the thumbnail is anchored top-left -- so
-/// it is two sprites: a full-height strip right of the covered width, and
-/// a bottom strip under it only as wide as the covered width, so the two
-/// never overlap and double-composite the corner. Both size themselves
-/// relative to the window, offset by the covered size: a per-frame resize
-/// of the surrogate needs no composition write at all, and a strip whose
-/// relative size goes negative (the surrogate narrower than the thumbnail)
-/// simply renders nothing.
-pub(crate) struct SurrogateFill {
-  /// Binds the visual tree to the surrogate's `HWND`. Kept alive but
-  /// never touched again -- dropping it would unbind composition from
-  /// the window.
+/// Flat colored parts of a window, the rest see-through: what a
+/// `FillSource` shows.
+pub(crate) struct FillVisual {
+  /// Binds the visual tree to the `HWND`. Kept alive but never touched
+  /// again -- dropping it would unbind composition from the window.
   _target: DesktopWindowTarget,
-  root: ContainerVisual,
-  brush: CompositionColorBrush,
-  right: SpriteVisual,
-  bottom: SpriteVisual,
+  parts: Vec<(SpriteVisual, CompositionColorBrush)>,
 }
 
-impl SurrogateFill {
-  /// Builds a hidden fill rooted on `hwnd`, which must have been created
+impl FillVisual {
+  /// Builds `count` hidden parts on `hwnd`, which must have been created
   /// with `WS_EX_NOREDIRECTIONBITMAP`.
-  pub(crate) fn create(hwnd: HWND) -> crate::Result<Self> {
+  pub(crate) fn create(hwnd: HWND, count: usize) -> crate::Result<Self> {
     let hwnd_raw = hwnd.0;
 
     with_composition_thread(move |compositor, _| {
@@ -865,67 +852,50 @@ impl SurrogateFill {
           .CreateDesktopWindowTarget(HWND(hwnd_raw), false)?
       };
 
-      let brush = compositor.CreateColorBrush()?;
-      let right = compositor.CreateSpriteVisual()?;
-      right.SetBrush(&brush)?;
-      right.SetRelativeSizeAdjustment(FILL_PARENT)?;
-      let bottom = compositor.CreateSpriteVisual()?;
-      bottom.SetBrush(&brush)?;
-      bottom.SetRelativeSizeAdjustment(Vector2 { X: 0.0, Y: 1.0 })?;
-
       let root = compositor.CreateContainerVisual()?;
       root.SetRelativeSizeAdjustment(FILL_PARENT)?;
-      root.SetIsVisible(false)?;
-      root.Children()?.InsertAtTop(&right)?;
-      root.Children()?.InsertAtTop(&bottom)?;
+      let children = root.Children()?;
+      let parts = (0..count)
+        .map(|_| {
+          let brush = compositor.CreateColorBrush()?;
+          let sprite = compositor.CreateSpriteVisual()?;
+          sprite.SetBrush(&brush)?;
+          sprite.SetIsVisible(false)?;
+          children.InsertAtTop(&sprite)?;
+          Ok((sprite, brush))
+        })
+        .collect::<windows::core::Result<Vec<_>>>()?;
       target.SetRoot(&root)?;
 
       Ok(Self {
         _target: target,
-        root,
-        brush,
-        right,
-        bottom,
+        parts,
       })
     })
   }
 
-  /// Shows the fill in `color`, or hides it when `None`.
-  pub(crate) fn set_color(
+  /// Shows `parts`, in the window's coordinates, in their colors, and
+  /// nothing else. Those past the count it was made for are left out.
+  pub(crate) fn set_parts(
     &self,
-    color: Option<crate::Color>,
+    parts: &[(Rect, crate::Color)],
   ) -> crate::Result<()> {
-    if let Some(color) = color {
-      self.brush.SetColor(to_ui_color(color))?;
+    for (index, (sprite, brush)) in self.parts.iter().enumerate() {
+      let part = parts.get(index);
+      if let Some((rect, color)) = part {
+        brush.SetColor(to_ui_color(*color))?;
+        sprite.SetOffset(Vector3 {
+          X: pixels_to_dips(rect.x()),
+          Y: pixels_to_dips(rect.y()),
+          Z: 0.0,
+        })?;
+        sprite.SetSize(Vector2 {
+          X: pixels_to_dips(rect.width()),
+          Y: pixels_to_dips(rect.height()),
+        })?;
+      }
+      sprite.SetIsVisible(part.is_some())?;
     }
-    self.root.SetIsVisible(color.is_some())?;
-    Ok(())
-  }
-
-  /// Sets the thumbnail's covered size, in physical pixels from the
-  /// surrogate's top-left.
-  pub(crate) fn set_covered(
-    &self,
-    covered: (i32, i32),
-  ) -> crate::Result<()> {
-    let (width, height) =
-      (pixels_to_dips(covered.0), pixels_to_dips(covered.1));
-
-    self.right.SetOffset(Vector3 {
-      X: width,
-      Y: 0.0,
-      Z: 0.0,
-    })?;
-    self.right.SetSize(Vector2 { X: -width, Y: 0.0 })?;
-    self.bottom.SetOffset(Vector3 {
-      X: 0.0,
-      Y: height,
-      Z: 0.0,
-    })?;
-    self.bottom.SetSize(Vector2 {
-      X: width,
-      Y: -height,
-    })?;
     Ok(())
   }
 }

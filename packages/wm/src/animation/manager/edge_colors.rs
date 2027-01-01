@@ -1,20 +1,20 @@
 //! Edge colors of windows, which their stand-ins fill with while the
 //! windows are resized.
 
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use wm_common::ResizeStyle;
-use wm_platform::{sample_edge_color_async, Color, HWND};
+use wm_platform::{sample_edge_colors_async, EdgeColors, HWND};
 
 use super::AnimationManager;
 use crate::user_config::UserConfig;
 
-/// How long a sampled surrogate backdrop color stays valid per window.
+/// How long a window's sampled edge colors stay valid.
 ///
 /// Sampling costs two GPU→CPU `BitBlt` readbacks; now always done on a
-/// background thread via `sample_edge_color_async` rather than blocking
+/// background thread via `sample_edge_colors_async` rather than blocking
 /// the WM's main thread, but a miss still means the *current* motion
-/// plays with a transparent backdrop instead of a matched color. App
+/// plays with a transparent backdrop instead of matched colors. App
 /// background colors change rarely (theme switches), so a stale hit is a
 /// cosmetic-only risk -- kept generous so a window resized only
 /// occasionally still benefits from the earlier background sample instead
@@ -44,7 +44,7 @@ impl AnimationManager {
       && grab.draw == wm_common::GrabDraw::Peeks;
     let fills =
       (resize.enabled && resize.style == ResizeStyle::Fill) || grab_fills;
-    if fills && self.cached_edge_color(hwnd.0).is_none() {
+    if fills && self.cached_edge_colors(hwnd.0).is_none() {
       self.pending_edge_samples.insert(hwnd.0);
     }
   }
@@ -56,7 +56,7 @@ impl AnimationManager {
   /// motion's start, it more than tripled keypress-to-motion latency.
   pub(super) fn sample_pending_edge_colors(&mut self) {
     for hwnd in self.pending_edge_samples.drain() {
-      sample_edge_color_async(
+      sample_edge_colors_async(
         HWND(hwnd),
         self.edge_color_cache.clone(),
         EDGE_COLOR_CACHE_PRUNE_LEN,
@@ -66,26 +66,25 @@ impl AnimationManager {
     }
   }
 
-  /// Returns the last sampled surrogate backdrop color for `hwnd`,
-  /// however old it is.
+  /// Returns the last sampled edge colors of `hwnd`, however old they are.
   ///
-  /// Age is not consulted: the color only ever stands in for window
+  /// Age is not consulted: they only ever stand in for window
   /// content in a strip the thumbnail has not reached yet, and an app's
   /// background changes about as often as its theme -- so the previous
   /// sample beats none, which leaves that strip showing the backdrop raw
   /// and undimmed. Callers re-sample after every motion (see
-  /// [`sample_edge_color_async`]), so this entry is never more than one
+  /// [`sample_edge_colors_async`]), so this entry is never more than one
   /// animation behind the window.
   ///
-  /// `sample_edge_color_async`'s background thread populates this same map
-  /// directly (see `edge_color_cache`'s doc comment), so a lock failure
-  /// here is treated the same as a miss rather than propagated.
-  pub(in crate::animation) fn cached_edge_color(
+  /// `sample_edge_colors_async`'s background thread populates this same
+  /// map directly (see `edge_color_cache`'s doc comment), so a lock
+  /// failure here is treated the same as a miss rather than propagated.
+  pub(in crate::animation) fn cached_edge_colors(
     &self,
     hwnd: isize,
-  ) -> Option<Color> {
+  ) -> Option<Arc<EdgeColors>> {
     let map = self.edge_color_cache.lock().ok()?;
-    map.get(&hwnd).map(|(color, _)| *color)
+    map.get(&hwnd).map(|(colors, _)| colors.clone())
   }
 }
 
@@ -95,6 +94,7 @@ mod tests {
 
   use tokio::sync::mpsc;
   use wm_common::ParsedConfig;
+  use wm_platform::Color;
 
   use super::*;
 
@@ -113,7 +113,8 @@ mod tests {
             b: 3,
             a: 255,
           };
-          map.insert(7, (color, Instant::now()));
+          let colors = Arc::new(EdgeColors::flat(color));
+          map.insert(7, (colors, Instant::now()));
         }
       }
       let mut parsed = ParsedConfig::default();

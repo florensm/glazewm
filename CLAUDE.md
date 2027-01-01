@@ -54,6 +54,8 @@ in the glossary at the top of `wm/src/animation/mod.rs`. Feature docs (full refe
 - `window_peek.rs`, `peek_surface.rs`, `native_surrogate.rs`, `workspace_surrogate.rs`,
   `dwm_thumbnail.rs`: stand-ins' windows and DWM thumbnails. `turned_stand_in.rs`: windows turned
   in 3D from a capture (`platform_impl/windows/window_capture.rs`, `turned_visual.rs`).
+- `window_edges.rs`, `edge_colors.rs`: sampling the colors along a window's edges at rest, and
+  telling them apart in bands (pure, tested), which `backdrop_source.rs`' `FillSource` draws.
 - `companion/`: other apps' windows drawn over ours (e.g. shades). `perf.rs`: the profiler.
 - `platform_impl/windows/`: low-level Win32 and composition code.
 

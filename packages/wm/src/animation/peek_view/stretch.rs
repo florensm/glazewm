@@ -1,9 +1,12 @@
 //! Windows drawn scaled on their peeks as their size changes, their apps
 //! resized behind them.
 
-use std::time::{Duration, Instant};
+use std::{
+  sync::Arc,
+  time::{Duration, Instant},
+};
 
-use wm_platform::{Color, FillEdge, FillPlace, Rect};
+use wm_platform::{EdgeColors, FillEdge, FillPlace, Rect};
 
 use super::PeekResize;
 use crate::{traits::WindowGetters, wm_state::WmState};
@@ -246,9 +249,9 @@ pub(super) struct Stretch {
   /// Its fill right of its content, and under it.
   right: AxisFill,
   bottom: AxisFill,
-  /// The window's edge color, as last sampled, which it is filled with
+  /// The window's edge colors, as last sampled, which it is filled with
   /// (see [`note_fill_inputs`]).
-  pub(super) edge_color: Option<Color>,
+  pub(super) edge_colors: Option<Arc<EdgeColors>>,
   /// The smallest size, per axis, the window was sent by a grab and may
   /// not have reported yet (see `WindowPlacer::unlanded`).
   pub(super) in_flight: Option<(i32, i32)>,
@@ -308,7 +311,7 @@ impl Stretch {
       deferred: resize == PeekResize::Fill && deferred,
       right: AxisFill::default(),
       bottom: AxisFill::default(),
-      edge_color: None,
+      edge_colors: None,
       in_flight: None,
     }
   }
@@ -437,7 +440,7 @@ impl Stretch {
   /// loses, `way_left` of its way there: none for one without a color to
   /// fill with.
   fn cut_fill_opacity(&self, way_left: f32) -> f32 {
-    if !self.deferred || self.edge_color.is_none() {
+    if !self.deferred || self.edge_colors.is_none() {
       return 0.0;
     }
 
@@ -461,7 +464,7 @@ impl Stretch {
       actual.width() < target.width() || actual.height() < target.height()
     });
     if self.is_filled()
-      && self.edge_color.is_none()
+      && self.edge_colors.is_none()
       && grows
       && !self.deferred
       && self.right.gap.is_none()
@@ -617,7 +620,7 @@ pub(super) fn sampled_size(
     })
 }
 
-/// Notes on the peek of each window drawn filled its edge color, as last
+/// Notes on the peek of each window drawn filled its edge colors, as last
 /// sampled, to fill with, and the sizes a grab sent it that it may not
 /// have reported yet.
 pub(in crate::animation) fn note_fill_inputs(state: &mut WmState) {
@@ -633,20 +636,20 @@ pub(in crate::animation) fn note_fill_inputs(state: &mut WmState) {
     })
     .filter_map(|(id, _)| {
       let native = state.window_by_id(*id)?.native().clone();
-      let color =
-        state.animation_manager.cached_edge_color(native.hwnd().0);
-      Some((*id, color, state.grab.unlanded(native.id())))
+      let colors =
+        state.animation_manager.cached_edge_colors(native.hwnd().0);
+      Some((*id, colors, state.grab.unlanded(native.id())))
     })
     .collect::<Vec<_>>();
 
-  for (id, color, in_flight) in inputs {
+  for (id, colors, in_flight) in inputs {
     let Some(entry) = state.animation_manager.peeks.entries.get_mut(&id)
     else {
       continue;
     };
     let is_grabbed = entry.hold.is_by_grab();
     if let Some(stretch) = &mut entry.stretch {
-      stretch.edge_color = color.or(stretch.edge_color);
+      stretch.edge_colors = colors.or(stretch.edge_colors.take());
       stretch.in_flight = in_flight;
       if !is_grabbed {
         stretch.scale_if_colorless(&entry.motion.target_rect);
@@ -687,9 +690,12 @@ pub(super) fn restretched(
 
 #[cfg(test)]
 mod tests {
-  use std::time::{Duration, Instant};
+  use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+  };
 
-  use wm_platform::{Color, FillEdge, FillPlace, Rect};
+  use wm_platform::{Color, EdgeColors, FillEdge, FillPlace, Rect};
 
   use super::{
     resizes_at_start, restretched, sampled_size, size_way_left, time_left,
@@ -882,12 +888,14 @@ mod tests {
     Rect::from_xy(0, 0, width, height)
   }
 
-  const GREY: Color = Color {
-    r: 40,
-    g: 40,
-    b: 40,
-    a: 255,
-  };
+  fn grey() -> Arc<EdgeColors> {
+    Arc::new(EdgeColors::flat(Color {
+      r: 40,
+      g: 40,
+      b: 40,
+      a: 255,
+    }))
+  }
 
   /// The fill drawn at full past `size`.
   fn past(size: (i32, i32)) -> FillPlace {
@@ -1065,7 +1073,7 @@ mod tests {
     let (from, target) = (at_size(1000, 600), at_size(800, 600));
     let mut stretch =
       Stretch::at(Some(from.clone()), PeekResize::Fill, true);
-    stretch.edge_color = Some(GREY);
+    stretch.edge_colors = Some(grey());
     let place = |stretch: &mut Stretch, rect: &Rect, left| {
       let drawable = stretch.drawable(t0, false).expect("was read");
       let in_flight = (!stretch.deferred).then_some((800, 600));
@@ -1216,7 +1224,7 @@ mod tests {
       stretch.right.gap = Some(800);
     }));
     assert!(is_filled(&small, &large, |stretch| {
-      stretch.edge_color = Some(GREY);
+      stretch.edge_colors = Some(grey());
     }));
   }
 

@@ -2481,7 +2481,7 @@ pub struct WindowFullscreenConfig {
   pub easing: EasingFunction,
   /// How the window's content is shown while it grows or shrinks.
   /// Defaults to `zoom`: `fill` would paint most of the monitor in the
-  /// window's edge color until the app has redrawn at its new size, and
+  /// window's edge colors until the app has redrawn at its new size, and
   /// `stretch` squashes a tile's content to the monitor's proportions.
   pub style: ResizeStyle,
 }
@@ -2505,12 +2505,12 @@ impl Default for WindowFullscreenConfig {
 pub enum ResizeStyle {
   /// Content stays at its real size: a growing window reveals it as the
   /// app catches up, with the uncovered strip filled in the window's
-  /// sampled edge color; a shrinking one is clipped. Its real window is
-  /// resized late in the animation, once that color covers what it loses.
+  /// sampled edge colors; a shrinking one is clipped. Its real window is
+  /// resized late in the animation, once those cover what it loses.
   #[default]
   Fill,
   /// Content is scaled to the animated size. The real window is sent its
-  /// final size on the first frame, and no edge color is sampled. With
+  /// final size on the first frame, and no edge colors are sampled. With
   /// peeks (the default), the picture always covers the moving tile and
   /// its scale eases, rather than steps, as the app's new content
   /// arrives.

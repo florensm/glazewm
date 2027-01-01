@@ -9,7 +9,7 @@
 //! reach DWM on schedules of their own. The backdrop is cut from one that
 //! spans the monitor instead (see `BackdropSource`).
 
-use std::rc::Rc;
+use std::{rc::Rc, sync::Arc};
 
 use windows::Win32::Foundation::{HWND, RECT};
 
@@ -19,8 +19,8 @@ use crate::{
   dwm_thumbnail::{clip_rects, Look, Thumbnail},
   lerp_f32,
   native_surrogate::{fill_start, placed_rects},
-  parallax_crop_origin, BackdropOverlayParams, Color, Rect, StyleBlend,
-  TabBarPlace,
+  parallax_crop_origin, BackdropOverlayParams, EdgeColors, Rect,
+  StyleBlend, TabBarPlace,
 };
 
 /// Where a surrogate draws its window: at `frame`, cut at `clip`, into a
@@ -413,15 +413,14 @@ fn register_all(
     .collect()
 }
 
-/// The two strips of one color that cover the part of a window's frame
-/// its content does not reach (see [`fill_strips`]).
+/// The two strips in a window's edge colors that cover the part of its
+/// frame its content does not reach (see [`fill_strips`]).
 struct FillCopy {
   /// Declared before `source`, so they are unregistered before that
   /// window goes.
   right: Thumbnail,
   bottom: Thumbnail,
   source: Rc<FillSource>,
-  color: Color,
   /// Whether it is drawn, and at what opacities, right of the content and
   /// under it, when it is.
   is_shown: bool,
@@ -445,16 +444,24 @@ impl FillCopy {
     self.opacity = opacity;
     self.apply_opacity();
 
-    for (thumbnail, strip) in
-      [&mut self.right, &mut self.bottom].into_iter().zip(strips)
-    {
-      match strip {
-        Some(dest) => {
-          let _ = thumbnail.show(FillSource::sample_rect(), dest);
-        }
-        None => thumbnail.hide(),
-      }
+    // To the clip's size at once, rather than growing with the frame.
+    if let Err(err) = self.source.reach((
+      frame.width().max(clip.width()),
+      frame.height().max(clip.height()),
+    )) {
+      tracing::warn!("Failed to size a window's fill: {err}");
     }
+
+    // Along the edge 1:1, where the colors were sampled, and stretched
+    // across it.
+    let [right, bottom] = strips;
+    let (left, top) = (frame.x() - origin.0, frame.y() - origin.1);
+    show_or_hide(&mut self.right, right, |dest| {
+      self.source.right_part(dest.top - top, dest.bottom - top)
+    });
+    show_or_hide(&mut self.bottom, bottom, |dest| {
+      self.source.bottom_part(dest.left - left, dest.right - left)
+    });
   }
 
   /// Applies whether it is shown and its opacity to its thumbnails.
@@ -481,10 +488,19 @@ impl FillCopy {
   }
 }
 
-/// Whether a fill copy in `kept` can cover a window whose edge color is
-/// now `color`: only in the same color, as its source is that color.
-fn keeps_fill(kept: Color, color: Color) -> bool {
-  kept == color
+/// Shows on `thumbnail`, at `dest`, the part of its source `source_of`
+/// gives for it, or nothing without one.
+fn show_or_hide(
+  thumbnail: &mut Thumbnail,
+  dest: Option<RECT>,
+  source_of: impl FnOnce(RECT) -> RECT,
+) {
+  match dest {
+    Some(dest) => {
+      let _ = thumbnail.show(source_of(dest), dest);
+    }
+    None => thumbnail.hide(),
+  }
 }
 
 /// The part behind a window of a backdrop spanning its monitor, in one
@@ -1390,48 +1406,51 @@ impl OverlayCopies {
   }
 
   /// Covers the part of the window's frame its content does not reach in
-  /// `color` from now on, once [`place_fill`](Self::place_fill) says
+  /// `colors` from now on, once [`place_fill`](Self::place_fill) says
   /// where: two strips over the backdrop, under the ring. Over the
   /// window's own thumbnail too, which they only reach into by the rows
   /// its hidden border leaves see-through (see `fill_start`). Returns
-  /// whether it does; the same `color` again keeps what is drawn.
-  pub(crate) fn carry_fill(&mut self, dest: HWND, color: Color) -> bool {
-    if self.fill.as_ref().is_some_and(|fill| fill.color == color) {
-      return true;
-    }
+  /// whether it does; strips already drawn stay, in `colors`.
+  pub(crate) fn carry_fill(
+    &mut self,
+    dest: HWND,
+    colors: &Arc<EdgeColors>,
+  ) -> bool {
     // A ready peek's fill, still registered under its ring, is drawn as
-    // one registered now would be; one of another color goes.
-    if let Some(mut fill) = self
-      .spare_fill
-      .take()
-      .filter(|fill| keeps_fill(fill.color, color))
-    {
-      fill.set_held(self.held);
-      self.fill = Some(fill);
+    // one registered now would be.
+    if self.fill.is_none() {
+      if let Some(mut fill) = self.spare_fill.take() {
+        fill.set_held(self.held);
+        self.fill = Some(fill);
+      }
+    }
+    if let Some(fill) = &self.fill {
+      if let Err(err) = fill.source.set_colors(colors) {
+        tracing::warn!("Failed to recolor a window's fill: {err}");
+      }
       return true;
     }
 
-    let source = match FillSource::acquire(color) {
+    let source = match FillSource::acquire(colors) {
       Ok(source) => source,
       Err(err) => {
         tracing::warn!("Failed to draw a window's fill: {err}");
         return false;
       }
     };
-    // The new strips go up as the old ones were drawn, before they go.
-    let (looks, is_shown, opacity) = self.fill.as_ref().map_or_else(
-      || ((Look::default(), Look::default()), false, (0, 0)),
-      |fill| {
-        (
-          (*fill.right.look(), *fill.bottom.look()),
-          fill.is_shown,
-          fill.opacity,
-        )
-      },
-    );
     let (Some(right), Some(bottom)) = (
-      Thumbnail::register_held(dest, source.hwnd(), looks.0, self.held),
-      Thumbnail::register_held(dest, source.hwnd(), looks.1, self.held),
+      Thumbnail::register_held(
+        dest,
+        source.hwnd(),
+        Look::default(),
+        self.held,
+      ),
+      Thumbnail::register_held(
+        dest,
+        source.hwnd(),
+        Look::default(),
+        self.held,
+      ),
     ) else {
       return false;
     };
@@ -1440,9 +1459,8 @@ impl OverlayCopies {
       right,
       bottom,
       source,
-      color,
-      is_shown,
-      opacity,
+      is_shown: false,
+      opacity: (0, 0),
     });
     // A spare ring is under the new strips now: it is registered anew
     // over them as it is carried.
@@ -2048,9 +2066,9 @@ fn shifted(rect: &Rect, origin: (i32, i32)) -> RECT {
 mod tests {
   use super::{
     bar_rects, copy_rects, crop_fade, crop_rects, crop_weights,
-    fill_strips, keeps_backdrop, keeps_fill, keeps_ring, map_rect,
-    ring_part_rects, same_set, scale_alpha, vignette_strength,
-    BackdropOverlayParams, Band, Cut, Rect, RingPart, RECT,
+    fill_strips, keeps_backdrop, keeps_ring, map_rect, ring_part_rects,
+    same_set, scale_alpha, vignette_strength, BackdropOverlayParams, Band,
+    Cut, Rect, RingPart, RECT,
   };
   use crate::{corner_bands::band_count, Color};
 
@@ -2131,19 +2149,6 @@ mod tests {
     ));
     assert!(!keeps_backdrop(&[focused], [&MONITOR], &[], &MONITOR));
     assert!(!keeps_backdrop(&[focused], [&other], &[focused], &MONITOR));
-  }
-
-  #[test]
-  fn a_kept_fill_needs_the_same_color() {
-    let color = |r| Color {
-      r,
-      g: 0,
-      b: 0,
-      a: 255,
-    };
-
-    assert!(keeps_fill(color(10), color(10)));
-    assert!(!keeps_fill(color(10), color(11)));
   }
 
   const MONITOR: Rect = Rect {

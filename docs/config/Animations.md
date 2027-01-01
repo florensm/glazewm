@@ -107,10 +107,11 @@ A window changing size.
 
 - `threshold_px`: as above.
 - `style`: what the window shows while its size changes.
-  - `fill`: the content stays its size; a growing window shows its edge color where the app
-    hasn't drawn yet, which fades out once it has. A shrinking one is cut off. Over the last of
-    the way its edge color covers what it is about to lose, and its app is resized behind that,
-    so it is usually ready as the motion ends. Default.
+  - `fill`: the content stays its size; a growing window shows the colors along its edges, e.g.
+    its title bar's, page's and sidebar's, where the app hasn't drawn yet, which fade out once it
+    has. A shrinking one is cut off. Over the last of the way those colors cover what it is about
+    to lose, and its app is resized behind that, so it is usually ready as the motion ends.
+    Default.
   - `stretch`: the content is scaled to the moving size.
   - `zoom`: as `stretch`, but scaled evenly so it keeps its proportions; what reaches past the
     window's right and bottom edges is cut off.
@@ -130,7 +131,7 @@ animations:
 A window going in or out of fullscreen with `toggle-fullscreen`. Windows it covers stay put
 meanwhile.
 
-- `style`: as `window_resize`'s. Default: `zoom`, since `fill` would show the edge color over
+- `style`: as `window_resize`'s. Default: `zoom`, since `fill` would show the edge colors over
   most of the monitor until the app has redrawn, and `stretch` squashes a tile's content to the
   monitor's proportions.
 - `easing`: a sharp ease-out (e.g. `cubic_bezier(0.16, 1.0, 0.3, 1.0)`) covers most of the

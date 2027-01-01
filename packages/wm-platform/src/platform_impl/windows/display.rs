@@ -1,7 +1,7 @@
 use windows::{
   core::PCWSTR,
   Win32::{
-    Foundation::{BOOL, LPARAM, RECT},
+    Foundation::{BOOL, HWND, LPARAM, RECT},
     Graphics::Gdi::{
       EnumDisplayDevicesW, EnumDisplayMonitors, GetMonitorInfoW,
       MonitorFromWindow, DISPLAY_DEVICEW, DISPLAY_DEVICE_ACTIVE, HDC,
@@ -286,9 +286,17 @@ pub(crate) fn nearest_display(
   native_window: &NativeWindow,
   _: &Dispatcher,
 ) -> crate::Display {
-  let handle = unsafe {
-    MonitorFromWindow(native_window.inner.hwnd(), MONITOR_DEFAULTTONEAREST)
-  };
+  display_of(native_window.inner.hwnd()).into()
+}
 
-  Display::new(handle.0).into()
+/// The scale factor of the display `hwnd` is on, from any thread.
+pub(crate) fn scale_factor_of(hwnd: HWND) -> crate::Result<f32> {
+  display_of(hwnd).scale_factor()
+}
+
+fn display_of(hwnd: HWND) -> Display {
+  // SAFETY: Any handle does; a stale one gives the primary monitor.
+  let handle =
+    unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
+  Display::new(handle.0)
 }

@@ -136,7 +136,7 @@ pub enum PeekResize {
   Stretch,
   /// Scaled evenly on both axes, cut where it reaches past its frame.
   Zoom,
-  /// 1:1, cut at its tile, the rest of the tile in its edge color (see
+  /// 1:1, cut at its tile, the rest of the tile in its edge colors (see
   /// `WindowPeek::place_filled`).
   Fill,
 }
@@ -552,9 +552,9 @@ impl Entry {
       let fill = stretch
         .place_fill(&drawable, sampled, rect, target, way_left, now);
       for (peek, clip) in peeks {
-        if let Some(color) = stretch.edge_color {
+        if let Some(colors) = &stretch.edge_colors {
           let _scope = perf::scope(Stage::PeekFill);
-          peek.carry_fill(color);
+          peek.carry_fill(colors);
         }
         peek.place_filled(sampled, &fill, rect, clip, self.opacity);
       }
@@ -767,8 +767,8 @@ pub struct Landed {
   pub released: Vec<Uuid>,
   /// Done leaving, whose peeks were dropped (see [`finish_leaving`]).
   pub left: Vec<Left>,
-  /// Landed after a resize to be drawn filled, whose edge color is to be
-  /// sampled again.
+  /// Landed after a resize to be drawn filled, whose edge colors are to
+  /// be sampled again.
   pub filled: Vec<Uuid>,
   /// Yet to land, whose real windows, still cloaked, are to be sent the
   /// size kept from them until now (see [`PeekView::defers_resize`]).

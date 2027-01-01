@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use windows::Win32::Foundation::{HWND, RECT};
 
 use crate::{
@@ -7,7 +9,7 @@ use crate::{
   perf::{self, Stage},
   platform_impl::wallpaper_surface,
   window_edges::compute_border_inset,
-  BackdropOverlayParams, Color, CornerStyle, NativeSurrogate,
+  BackdropOverlayParams, CornerStyle, EdgeColors, NativeSurrogate,
   NativeWindow, PeekSurface, Rect, StyleBlend, TabBarPlace,
 };
 
@@ -579,11 +581,11 @@ impl WindowPeek {
   }
 
   /// Covers the part of the window's frame its content does not reach in
-  /// `color` from now on, while the peek draws it filled (see
+  /// `colors` from now on, while the peek draws it filled (see
   /// [`place_filled`](Self::place_filled)) and draws the window at all.
-  /// The same `color` again keeps what is drawn. Returns whether it does.
-  pub fn carry_fill(&mut self, color: Color) -> bool {
-    let carries = self.copies.carry_fill(self.surrogate.hwnd(), color);
+  /// Returns whether it does.
+  pub fn carry_fill(&mut self, colors: &Arc<EdgeColors>) -> bool {
+    let carries = self.copies.carry_fill(self.surrogate.hwnd(), colors);
     self.copies.show_fill(self.drawn == Drawn::Shown);
     carries
   }

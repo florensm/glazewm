@@ -7,16 +7,22 @@
 //! cut out anew every frame, with a copy of the window's own vignette
 //! over it.
 
-use std::{cell::RefCell, rc::Rc};
+use std::{
+  cell::{Cell, RefCell},
+  rc::Rc,
+  sync::Arc,
+};
 
 use windows::Win32::{
-  Foundation::RECT, UI::WindowsAndMessaging::HWND_BOTTOM,
+  Foundation::{HWND, RECT},
+  UI::WindowsAndMessaging::HWND_BOTTOM,
 };
 
 use crate::{
+  edge_colors::{Band, EdgeColors, MAX_BANDS},
   overlays::window::{OverlayKind, OverlayWindow},
   platform_impl::composition::{
-    BackdropVisual, SurrogateFill, VignetteVisual,
+    BackdropVisual, FillVisual, VignetteVisual,
   },
   BackdropOverlayParams, Color, Rect,
 };
@@ -25,12 +31,15 @@ use crate::{
 /// as focus returns to a window.
 const MAX_IDLE_SOURCES: usize = 2;
 
-/// Side of a [`FillSource`]'s window, in physical pixels.
-const FILL_SOURCE_SIZE: i32 = 8;
+/// Width of each of a [`FillSource`]'s two lanes, in physical pixels.
+const FILL_LANE_WIDTH: i32 = 8;
 
-/// Pixels of a [`FillSource`]'s edges its copies leave out: a stretched
-/// thumbnail blends its edge pixels with what is past them.
-const FILL_SOURCE_MARGIN: i32 = 2;
+/// Pixels along a lane's sides its copies leave out: a stretched thumbnail
+/// blends its edge pixels with what is past them.
+const FILL_LANE_MARGIN: i32 = 2;
+
+/// How long a [`FillSource`]'s lanes are drawn, past any window's edge.
+const FILL_LANE_LENGTH: i32 = 16_384;
 
 thread_local! {
   /// Every source in use, shared by the copies of windows with the same
@@ -38,8 +47,8 @@ thread_local! {
   static SOURCES: RefCell<Vec<Rc<BackdropSource>>> =
     const { RefCell::new(Vec::new()) };
 
-  /// Every fill source in use, shared by the copies of windows with the
-  /// same edge color.
+  /// Every fill source in use, each by the copy of one window, and idle
+  /// ones for the next.
   static FILL_SOURCES: RefCell<Vec<Rc<FillSource>>> =
     const { RefCell::new(Vec::new()) };
 }
@@ -139,7 +148,7 @@ impl BackdropSource {
     }
   }
 
-  pub(crate) fn hwnd(&self) -> windows::Win32::Foundation::HWND {
+  pub(crate) fn hwnd(&self) -> HWND {
     self.window.hwnd()
   }
 
@@ -194,7 +203,7 @@ impl VignetteSource {
     Ok(())
   }
 
-  pub(crate) fn hwnd(&self) -> windows::Win32::Foundation::HWND {
+  pub(crate) fn hwnd(&self) -> HWND {
     self.window.hwnd()
   }
 
@@ -203,36 +212,46 @@ impl VignetteSource {
   }
 }
 
-/// A few pixels of one color, in a window hidden by its alpha, which
-/// thumbnails of it leave out: what a surrogate stretches over the part of
-/// a window's frame its app has yet to fill (see
-/// `OverlayCopies::carry_fill`).
+/// The colors along a window's edges, in a window hidden by its alpha,
+/// which thumbnails of it leave out: what a surrogate stretches, across
+/// each edge, over the part of a window's frame its app has yet to fill
+/// (see `OverlayCopies::carry_fill`).
+///
+/// Two lanes, each as long as its edge: the right edge's down the window's
+/// left side, and the bottom edge's along its top, beside that.
 ///
 /// A thumbnail rather than a visual on the surrogate, as it is drawn in
 /// the same DWM updates as the window's own, and above the backdrop's
 /// copy, which a visual rooted on the surrogate would be under.
 pub(crate) struct FillSource {
   /// Declared before `window`, which its visual tree is rooted to.
-  _composition: SurrogateFill,
-  window: OverlayWindow,
-  color: Color,
+  composition: FillVisual,
+  window: RefCell<OverlayWindow>,
+  hwnd: HWND,
+  colors: RefCell<Arc<EdgeColors>>,
+  /// The size of the window frame its lanes reach along.
+  reach: Cell<(i32, i32)>,
 }
 
 impl FillSource {
-  /// The source of `color`, shared with the other copies of it.
-  pub(crate) fn acquire(color: Color) -> crate::Result<Rc<Self>> {
-    let cached = FILL_SOURCES.with(|sources| {
+  /// A source showing `colors`, no other copy's: an idle one, or a new
+  /// one.
+  pub(crate) fn acquire(
+    colors: &Arc<EdgeColors>,
+  ) -> crate::Result<Rc<Self>> {
+    let idle = FILL_SOURCES.with(|sources| {
       sources
         .borrow()
         .iter()
-        .find(|source| source.color == color)
+        .find(|source| Rc::strong_count(source) == 1)
         .cloned()
     });
 
-    let source = if let Some(source) = cached {
+    let source = if let Some(source) = idle {
+      source.set_colors(colors)?;
       source
     } else {
-      let source = Rc::new(Self::create(color)?);
+      let source = Rc::new(Self::create(colors)?);
       FILL_SOURCES
         .with(|sources| sources.borrow_mut().push(source.clone()));
       source
@@ -246,9 +265,9 @@ impl FillSource {
 
   /// At the primary monitor's top-left, which is always on screen, at the
   /// bottom of the z-order.
-  fn create(color: Color) -> crate::Result<Self> {
+  fn create(colors: &Arc<EdgeColors>) -> crate::Result<Self> {
     let _scope = crate::perf::scope(crate::perf::Stage::FillSource);
-    let rect = Rect::from_xy(0, 0, FILL_SOURCE_SIZE, FILL_SOURCE_SIZE);
+    let rect = Rect::from_xy(0, 0, FILL_LANE_WIDTH, FILL_LANE_WIDTH);
     let mut window = OverlayWindow::create(
       OverlayKind::BackdropSource,
       &rect,
@@ -256,38 +275,159 @@ impl FillSource {
     )?;
     window.set_alpha(0)?;
 
-    let composition = SurrogateFill::create(window.hwnd())?;
-    composition.set_covered((0, 0))?;
-    composition.set_color(Some(color))?;
+    let composition = FillVisual::create(window.hwnd(), 2 * MAX_BANDS)?;
+    composition.set_parts(&lanes(colors))?;
     window.place_at_bottom(&rect)?;
 
     Ok(Self {
-      _composition: composition,
-      window,
-      color,
+      composition,
+      hwnd: window.hwnd(),
+      window: RefCell::new(window),
+      colors: RefCell::new(colors.clone()),
+      reach: Cell::new((0, 0)),
     })
   }
 
-  pub(crate) fn hwnd(&self) -> windows::Win32::Foundation::HWND {
-    self.window.hwnd()
+  /// Shows `colors` from now on, in every copy of it.
+  pub(crate) fn set_colors(
+    &self,
+    colors: &Arc<EdgeColors>,
+  ) -> crate::Result<()> {
+    if **self.colors.borrow() != **colors {
+      self.composition.set_parts(&lanes(colors))?;
+      *self.colors.borrow_mut() = colors.clone();
+    }
+    Ok(())
   }
 
-  /// The part of the source its copies draw, in its own coordinates.
-  pub(crate) fn sample_rect() -> RECT {
+  /// Has its lanes reach at least along a frame of `size`, as a copy draws
+  /// nothing of what is past the window.
+  pub(crate) fn reach(&self, size: (i32, i32)) -> crate::Result<()> {
+    let reach = self.reach.get();
+    let longer = (reach.0.max(size.0), reach.1.max(size.1));
+    if longer == reach {
+      return Ok(());
+    }
+
+    self.window.borrow_mut().place_at_bottom(&Rect::from_xy(
+      0,
+      0,
+      FILL_LANE_WIDTH + longer.0,
+      longer.1.max(FILL_LANE_WIDTH),
+    ))?;
+    self.reach.set(longer);
+    Ok(())
+  }
+
+  pub(crate) fn hwnd(&self) -> HWND {
+    self.hwnd
+  }
+
+  /// The part of its window with the colors `from` to `to` down a window's
+  /// right edge.
+  pub(crate) fn right_part(&self, from: i32, to: i32) -> RECT {
+    let (top, bottom) = lane_part(from, to, self.reach.get().1);
     RECT {
-      left: FILL_SOURCE_MARGIN,
-      top: FILL_SOURCE_MARGIN,
-      right: FILL_SOURCE_SIZE - FILL_SOURCE_MARGIN,
-      bottom: FILL_SOURCE_SIZE - FILL_SOURCE_MARGIN,
+      left: FILL_LANE_MARGIN,
+      top,
+      right: FILL_LANE_WIDTH - FILL_LANE_MARGIN,
+      bottom,
     }
   }
+
+  /// The part of its window with the colors `from` to `to` along a
+  /// window's bottom edge.
+  pub(crate) fn bottom_part(&self, from: i32, to: i32) -> RECT {
+    let (left, right) = lane_part(from, to, self.reach.get().0);
+    RECT {
+      left: FILL_LANE_WIDTH + left,
+      top: FILL_LANE_MARGIN,
+      right: FILL_LANE_WIDTH + right,
+      bottom: FILL_LANE_WIDTH - FILL_LANE_MARGIN,
+    }
+  }
+}
+
+/// `from` to `to` along a lane `reach` long, kept inside it: past its end,
+/// its last pixel.
+fn lane_part(from: i32, to: i32, reach: i32) -> (i32, i32) {
+  let to = to.min(reach).max(1);
+  (from.clamp(0, to - 1), to)
+}
+
+/// Where a [`FillSource`] draws each band of `colors`, and in what color.
+fn lanes(colors: &EdgeColors) -> Vec<(Rect, Color)> {
+  let lane = |bands: &[Band]| {
+    let starts = std::iter::once(0)
+      .chain(bands.iter().map(|band| band.until))
+      .collect::<Vec<_>>();
+    starts.into_iter().zip(bands.to_vec()).map(|(from, band)| {
+      (from, band.until.min(FILL_LANE_LENGTH), band.color)
+    })
+  };
+
+  let right = lane(&colors.right).map(|(from, to, color)| {
+    (Rect::from_ltrb(0, from, FILL_LANE_WIDTH, to), color)
+  });
+  let bottom = lane(&colors.bottom).map(|(from, to, color)| {
+    let rect = Rect::from_ltrb(
+      FILL_LANE_WIDTH + from,
+      0,
+      FILL_LANE_WIDTH + to,
+      FILL_LANE_WIDTH,
+    );
+    (rect, color)
+  });
+  right.chain(bottom).collect()
 }
 
 #[cfg(test)]
 mod tests {
   use std::rc::Rc;
 
-  use super::drop_idle;
+  use super::{drop_idle, lane_part, lanes};
+  use crate::{
+    edge_colors::{Band, EdgeColors},
+    Color, Rect,
+  };
+
+  /// Each edge's bands follow one another down its lane, the lanes side by
+  /// side.
+  #[test]
+  fn a_fills_lanes_hold_its_edges_bands() {
+    let color = |r| Color {
+      r,
+      g: 0,
+      b: 0,
+      a: 255,
+    };
+    let band = |until, r| Band {
+      until,
+      color: color(r),
+    };
+    let colors = EdgeColors {
+      right: vec![band(32, 1), band(i32::MAX, 2)],
+      bottom: vec![band(i32::MAX, 3)],
+    };
+
+    assert_eq!(
+      lanes(&colors),
+      [
+        (Rect::from_ltrb(0, 0, 8, 32), color(1)),
+        (Rect::from_ltrb(0, 32, 8, 16_384), color(2)),
+        (Rect::from_ltrb(8, 0, 16_392, 8), color(3)),
+      ]
+    );
+  }
+
+  /// A copy never reads past its lane, which would be see-through.
+  #[test]
+  fn a_lanes_part_stays_inside_it() {
+    assert_eq!(lane_part(10, 500, 600), (10, 500));
+    assert_eq!(lane_part(10, 700, 600), (10, 600));
+    assert_eq!(lane_part(650, 700, 600), (599, 600));
+    assert_eq!(lane_part(0, 10, 0), (0, 1));
+  }
 
   /// Sources in use stay; of the rest, only the first `max_idle` do.
   #[test]

@@ -305,8 +305,8 @@ pub enum Stage {
   /// `Entry::draw_stretched`'s `WindowPeek::carry_fill` calls: the fill's
   /// source and strips, and the ring raised over them on first use.
   PeekFill,
-  /// `FillSource::create`: the window and visual of a fill color not in
-  /// use or kept idle.
+  /// `FillSource::create`: the window and visual of a fill, with none
+  /// kept idle.
   FillSource,
   /// `OverlayCopies::raise_ring`: the ring copy registered anew over what
   /// was registered since.
