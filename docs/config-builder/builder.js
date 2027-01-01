@@ -160,13 +160,13 @@ const Builder = (() => {
       ]),
     ]),
     tab('animations', 'Animations', 'Press a motion above the preview to play it with these settings.', [
-      animation('window_move', 'Moving windows', { duration_ms: 150, easing: 'cubic_bezier(0.2, 0.0, 0.0, 1.0)' }, [
+      animation('window_move', 'Moving windows', { duration_ms: 180, easing: 'cubic_bezier(0.165, 0.84, 0.44, 1.0)' }, [
         { key: 'threshold_px', kind: 'num', min: 0, max: 100, step: 1, def: 10, np: true, help: 'Smallest move that animates, in pixels.' },
       ]),
       animation('scroll', 'Scrolling columns', { duration_ms: 220, easing: 'spring(1.0, 800, 0.0001)' }, [
         { key: 'threshold_px', kind: 'num', min: 0, max: 100, step: 1, def: 10, np: true },
       ]),
-      animation('window_resize', 'Resizing', { duration_ms: 150, easing: 'cubic_bezier(0.2, 0.0, 0.0, 1.0)' }, [
+      animation('window_resize', 'Resizing', { duration_ms: 180, easing: 'cubic_bezier(0.165, 0.84, 0.44, 1.0)' }, [
         { key: 'threshold_px', kind: 'num', min: 0, max: 100, step: 1, def: 10, np: true },
         { key: 'style', kind: 'enum', options: ['fill', 'stretch', 'zoom'], def: 'fill', np: true },
       ]),

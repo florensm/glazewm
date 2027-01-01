@@ -32,7 +32,7 @@ animations:
 ```yaml
 animations:
   window_move:
-    duration_ms: 150
+    duration_ms: 180
 ```
 
 ### Easing
@@ -49,7 +49,7 @@ The pace of the animation. One of:
 ```yaml
 animations:
   window_move:
-    easing: "cubic_bezier(0.2, 0.0, 0.0, 1.0)"
+    easing: "cubic_bezier(0.165, 0.84, 0.44, 1.0)"
 ```
 
 #### Spring
@@ -82,8 +82,8 @@ A window changing position.
 animations:
   window_move:
     enabled: true
-    duration_ms: 150
-    easing: "cubic_bezier(0.2, 0.0, 0.0, 1.0)"
+    duration_ms: 180
+    easing: "cubic_bezier(0.165, 0.84, 0.44, 1.0)"
     threshold_px: 10
 ```
 
@@ -118,8 +118,8 @@ A window changing size.
 animations:
   window_resize:
     enabled: true
-    duration_ms: 150
-    easing: "cubic_bezier(0.2, 0.0, 0.0, 1.0)"
+    duration_ms: 180
+    easing: "cubic_bezier(0.165, 0.84, 0.44, 1.0)"
     threshold_px: 10
     style: "fill"
 ```

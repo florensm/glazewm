@@ -2439,8 +2439,8 @@ impl Default for AnimationTypeConfig {
   fn default() -> Self {
     AnimationTypeConfig {
       enabled: true,
-      duration_ms: 150,
-      easing: EasingFunction::CubicBezier(0.42, 0.0, 0.58, 1.0),
+      duration_ms: 180,
+      easing: EasingFunction::CubicBezier(0.165, 0.84, 0.44, 1.0),
       threshold_px: 10,
     }
   }
@@ -2464,8 +2464,8 @@ impl Default for WindowResizeConfig {
   fn default() -> Self {
     WindowResizeConfig {
       enabled: true,
-      duration_ms: 150,
-      easing: EasingFunction::CubicBezier(0.42, 0.0, 0.58, 1.0),
+      duration_ms: 180,
+      easing: EasingFunction::CubicBezier(0.165, 0.84, 0.44, 1.0),
       threshold_px: 10,
       style: ResizeStyle::default(),
     }
