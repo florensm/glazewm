@@ -33,10 +33,17 @@ enum Drawn {
 /// [`WindowPeek::place_filled`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FillPlace {
-  /// The size of the window it is drawn around, invisible borders
+  pub right: FillEdge,
+  pub bottom: FillEdge,
+}
+
+/// The fill along one axis, right of a window's content or under it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FillEdge {
+  /// The length of the window it is drawn past, invisible borders
   /// included: no more than is sampled of it. Less has the fill cover
-  /// content too, as it fades out over it.
-  pub around: (i32, i32),
+  /// content too, as it fades in or out over it.
+  pub from: i32,
   /// The fraction of its full opacity it is drawn at.
   pub opacity: f32,
 }
@@ -862,8 +869,8 @@ impl WindowPeek {
   /// Shows the window at `rect` 1:1 from its frame's top-left, sampling
   /// `sampled` of it (invisible borders included, see [`filled_rects`]),
   /// cut at its frame and at `clip`, with the fill (see
-  /// [`carry_fill`](Self::carry_fill)) over the part of its frame outside
-  /// `fill`, and its ring and backdrop copies around `rect`.
+  /// [`carry_fill`](Self::carry_fill)) over the part of its frame past
+  /// `fill`'s edges, and its ring and backdrop copies around `rect`.
   pub fn place_filled(
     &mut self,
     sampled: (i32, i32),
@@ -904,11 +911,16 @@ impl WindowPeek {
     self
       .copies
       .set_backdrop_opacity(self.backdrop_opacity(u8::MAX));
-    let unfilled = covered_part(fill.around, &drawn, &self.border_inset);
-    self.copies.place_fill(&drawn, Some(unfilled), clip, origin);
+    let FillPlace { right, bottom } = fill;
+    let unfilled =
+      covered_part((right.from, bottom.from), &drawn, &self.border_inset);
+    let opacity = (
+      scale_alpha(u8::MAX, right.opacity),
+      scale_alpha(u8::MAX, bottom.opacity),
+    );
     self
       .copies
-      .set_fill_opacity(scale_alpha(u8::MAX, fill.opacity));
+      .place_fill(&drawn, unfilled, opacity, clip, origin);
     match content {
       Some((rc_src, rc_dst)) => {
         self.surrogate.set_thumbnail_rects(rc_src, rc_dst);

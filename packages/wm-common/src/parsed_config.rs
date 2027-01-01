@@ -2505,8 +2505,8 @@ impl Default for WindowFullscreenConfig {
 pub enum ResizeStyle {
   /// Content stays at its real size: a growing window reveals it as the
   /// app catches up, with the uncovered strip filled in the window's
-  /// sampled edge color; a shrinking one is clipped. The real window is
-  /// resized late in the animation.
+  /// sampled edge color; a shrinking one is clipped. Its real window is
+  /// resized late in the animation, once that color covers what it loses.
   #[default]
   Fill,
   /// Content is scaled to the animated size. The real window is sent its

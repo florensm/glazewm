@@ -605,13 +605,14 @@ impl AnimationManager {
     apply_focus_effects(state, &focused, false, config);
   }
 
-  /// Sends the real windows of `resized`, done moving but still cloaked,
-  /// their new size. Sent directly rather than by a redraw, which would
-  /// run a whole `platform_sync` while their neighbours may still move.
+  /// Sends the real windows of `resized`, still cloaked behind their
+  /// peeks, their new size. Sent directly rather than by a redraw, which
+  /// would run a whole `platform_sync` while they and their neighbours may
+  /// still move.
   fn send_deferred_sizes(state: &WmState, resized: &[Uuid]) {
     for window in resized.iter().filter_map(|id| state.window_by_id(*id)) {
       if let Err(err) = send_deferred_size(state, &window) {
-        tracing::warn!("Failed to resize {window} as it lands: {err}");
+        tracing::warn!("Failed to resize {window} behind its peek: {err}");
       }
     }
   }

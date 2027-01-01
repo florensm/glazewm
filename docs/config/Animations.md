@@ -108,8 +108,9 @@ A window changing size.
 - `threshold_px`: as above.
 - `style`: what the window shows while its size changes.
   - `fill`: the content stays its size; a growing window shows its edge color where the app
-    hasn't drawn yet, which fades out once it has. A shrinking one is cut off, and its app
-    resized once the motion ends, before the window itself is shown again. Default.
+    hasn't drawn yet, which fades out once it has. A shrinking one is cut off. Over the last of
+    the way its edge color covers what it is about to lose, and its app is resized behind that,
+    so it is usually ready as the motion ends. Default.
   - `stretch`: the content is scaled to the moving size.
   - `zoom`: as `stretch`, but scaled evenly so it keeps its proportions; what reaches past the
     window's right and bottom edges is cut off.

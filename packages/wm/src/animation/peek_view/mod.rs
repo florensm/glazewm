@@ -41,7 +41,8 @@ use ready::{
 };
 pub(super) use stretch::note_fill_inputs;
 use stretch::{
-  is_same_size, resizes_at_start, restretched, sampled_size, Stretch,
+  is_same_size, resizes_at_start, restretched, sampled_size,
+  size_way_left, Stretch,
 };
 pub use surfaces::keep_over_neighbours;
 use surfaces::{
@@ -468,14 +469,34 @@ impl Entry {
     self.turned.as_ref().is_none_or(Turned::is_up)
   }
 
-  /// Whether its window, kept at its old size while it moved (see
-  /// [`Stretch::deferred`]), is to be sent its new one now that its motion
-  /// is done. Once: it is then drawn on until the window has painted at it
-  /// (see [`may_land`](Self::may_land)), rather than uncovering the window
-  /// as it is resized, blank until then.
+  /// Whether its window, kept at its old size as it moved (see
+  /// [`Stretch::deferred`]), is to be sent its new one, now that the fill
+  /// covers what it loses or its motion is done. Once: it is then drawn on
+  /// until the window has painted at it (see
+  /// [`may_land`](Self::may_land)), rather than uncovering the window as
+  /// it is resized, blank until then.
   fn takes_deferred_size(&mut self) -> bool {
-    has_landed(&self.motion, self.transit.as_ref())
-      && self.stretch.as_mut().is_some_and(Stretch::end_deferral)
+    let way_left = self.resize_way_left(&self.rect);
+    let has_landed = has_landed(&self.motion, self.transit.as_ref());
+
+    self.stretch.as_mut().is_some_and(|stretch| {
+      (has_landed || stretch.is_cut_filled(way_left))
+        && stretch.end_deferral()
+    })
+  }
+
+  /// What is left of its window's way to its new size, drawn at `rect`:
+  /// all of it for one that is only resized once it is done, as it enters,
+  /// ends hidden, or is drawn on two monitors, whose scales may differ.
+  fn resize_way_left(&self, rect: &Rect) -> f32 {
+    let is_plain = self.role == Role::Moving { ends_shown: true }
+      && self.transit.is_none()
+      && self.trail.is_none();
+    if !is_plain {
+      return 1.0;
+    }
+
+    size_way_left(&self.motion.start_rect, &self.motion.target_rect, rect)
   }
 
   /// Whether a moving entry may land at `now`: its motion and transit
@@ -506,6 +527,7 @@ impl Entry {
   /// as it is: one that doesn't stretch or couldn't be read.
   fn draw_stretched(&mut self, rect: &Rect, now: Instant) -> bool {
     let is_grabbed = self.hold.is_by_grab();
+    let way_left = self.resize_way_left(rect);
     let Some(stretch) = &mut self.stretch else {
       return false;
     };
@@ -527,7 +549,8 @@ impl Entry {
       ];
       let sampled =
         sampled_size(&drawable, rect, in_flight.into_iter().flatten());
-      let fill = stretch.place_fill(&drawable, sampled, rect, now);
+      let fill = stretch
+        .place_fill(&drawable, sampled, rect, target, way_left, now);
       for (peek, clip) in peeks {
         if let Some(color) = stretch.edge_color {
           let _scope = perf::scope(Stage::PeekFill);
@@ -747,9 +770,8 @@ pub struct Landed {
   /// Landed after a resize to be drawn filled, whose edge color is to be
   /// sampled again.
   pub filled: Vec<Uuid>,
-  /// Done moving but not landed, whose real windows, still cloaked, are
-  /// to be sent the size kept from them until now (see
-  /// [`PeekView::defers_resize`]).
+  /// Yet to land, whose real windows, still cloaked, are to be sent the
+  /// size kept from them until now (see [`PeekView::defers_resize`]).
   pub resized: Vec<Uuid>,
 }
 
@@ -993,8 +1015,8 @@ impl PeekView {
     }
   }
 
-  /// Whether `id`'s window, filled on its peek, is to be shrunk to its
-  /// new size only once its motion is done (see [`resizes_at_start`]).
+  /// Whether `id`'s window, filled on its peek, is not to be shrunk to its
+  /// new size yet: the peek says when (see [`Landed::resized`]).
   pub fn defers_resize(&self, id: &Uuid) -> bool {
     self
       .entries

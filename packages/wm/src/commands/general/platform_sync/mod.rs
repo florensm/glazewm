@@ -952,8 +952,8 @@ fn preposition_cloaked(
   z_order: &WindowZOrder,
   target_rect: &Rect,
 ) {
-  // A window filled on its peek that shrinks isn't made smaller until its
-  // motion is done (see `resizes_at_start` and `send_deferred_size`).
+  // A window filled on its peek that shrinks isn't made smaller until the
+  // peek says so (see `resizes_at_start` and `send_deferred_size`).
   if state.animation_manager.peeks.defers_resize(&window.id()) {
     grow_deferred(state, window, target_rect);
     return;
@@ -968,10 +968,10 @@ fn preposition_cloaked(
 /// Grows a cloaked `window` headed for `target_rect`, but kept from
 /// shrinking while it moves, along the axis it grows on, if it does.
 ///
-/// Its app then paints what that uncovers while the peek still moves, and
-/// is only left to shrink as it lands, which keeps its pixels. Sent both
-/// at once there, as when two tiles side by side are stacked, it was
-/// blank until it had repainted.
+/// Its app then paints what that uncovers as the peek moves, and is only
+/// left to shrink later on, which keeps its pixels. Sent both at once
+/// then, as when two tiles side by side are stacked, it was blank until it
+/// had repainted.
 fn grow_deferred(
   state: &WmState,
   window: &WindowContainer,

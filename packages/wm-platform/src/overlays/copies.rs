@@ -422,25 +422,28 @@ struct FillCopy {
   bottom: Thumbnail,
   source: Rc<FillSource>,
   color: Color,
-  /// Whether it is drawn, and at what opacity when it is.
+  /// Whether it is drawn, and at what opacities, right of the content and
+  /// under it, when it is.
   is_shown: bool,
-  opacity: u8,
+  opacity: (u8, u8),
 }
 
 impl FillCopy {
   /// Draws the strips around content covering `covered` of a frame at
   /// `frame`, cut at `clip`, into a surrogate whose top-left is at
-  /// `origin`; none with no `covered`.
+  /// `origin`, at `opacity` each.
   fn place(
     &mut self,
     frame: &Rect,
-    covered: Option<(i32, i32)>,
+    covered: (i32, i32),
+    opacity: (u8, u8),
     clip: &Rect,
     origin: (i32, i32),
   ) {
-    let strips = covered.map_or([None, None], |covered| {
-      fill_strips(frame, covered, clip, origin)
-    });
+    let is_even = opacity.0 == opacity.1;
+    let strips = fill_strips(frame, covered, is_even, clip, origin);
+    self.opacity = opacity;
+    self.apply_opacity();
 
     for (thumbnail, strip) in
       [&mut self.right, &mut self.bottom].into_iter().zip(strips)
@@ -456,9 +459,10 @@ impl FillCopy {
 
   /// Applies whether it is shown and its opacity to its thumbnails.
   fn apply_opacity(&mut self) {
-    let opacity = if self.is_shown { self.opacity } else { 0 };
-    let _ = self.right.set_opacity(opacity);
-    let _ = self.bottom.set_opacity(opacity);
+    let (right, bottom) =
+      if self.is_shown { self.opacity } else { (0, 0) };
+    let _ = self.right.set_opacity(right);
+    let _ = self.bottom.set_opacity(bottom);
   }
 
   fn set_held(&mut self, held: bool) {
@@ -470,7 +474,7 @@ impl FillCopy {
   /// opacity.
   fn reset(&mut self) {
     self.is_shown = false;
-    self.opacity = 0;
+    self.opacity = (0, 0);
     self.apply_opacity();
     self.right.hide();
     self.bottom.hide();
@@ -1416,7 +1420,7 @@ impl OverlayCopies {
     };
     // The new strips go up as the old ones were drawn, before they go.
     let (looks, is_shown, opacity) = self.fill.as_ref().map_or_else(
-      || ((Look::default(), Look::default()), false, 0),
+      || ((Look::default(), Look::default()), false, (0, 0)),
       |fill| {
         (
           (*fill.right.look(), *fill.bottom.look()),
@@ -1449,26 +1453,20 @@ impl OverlayCopies {
 
   /// Draws the fill around content covering `covered` of the window's
   /// visible frame at `frame`, cut at `clip`, into a surrogate whose
-  /// top-left is at `origin`; none with no `covered`.
+  /// top-left is at `origin`: while shown, at `opacity` right of the
+  /// content and under it. Not at the window's alpha, as its color is
+  /// sampled off the screen, already blended with what is behind a
+  /// see-through window.
   pub(crate) fn place_fill(
     &mut self,
     frame: &Rect,
-    covered: Option<(i32, i32)>,
+    covered: (i32, i32),
+    opacity: (u8, u8),
     clip: &Rect,
     origin: (i32, i32),
   ) {
     if let Some(fill) = &mut self.fill {
-      fill.place(frame, covered, clip, origin);
-    }
-  }
-
-  /// Draws the fill, while shown, at `opacity`: as faded as the window's
-  /// thumbnail, not at its alpha, as its color is sampled off the screen,
-  /// already blended with what is behind a see-through window.
-  pub(crate) fn set_fill_opacity(&mut self, opacity: u8) {
-    if let Some(fill) = &mut self.fill {
-      fill.opacity = opacity;
-      fill.apply_opacity();
+      fill.place(frame, covered, opacity, clip, origin);
     }
   }
 
@@ -1952,13 +1950,16 @@ fn band_span(
 /// Where the fill's two strips go, as `rcDestination`s, around content
 /// drawn from the top-left of a frame at `frame`, covering `covered` of
 /// it, cut at `clip`, into a surrogate whose top-left is at `origin`:
-/// one right of the content, the frame's height, and one under it, as
-/// wide as the content, so the two never overlap. Each reaches under the
-/// content's trailing edge (see `fill_start`), and is `None` where the
-/// content reaches the frame's edge or none of it is inside the clip.
+/// one right of the content, the frame's height, and one under it. That
+/// is as wide as the content if `is_even`, both drawn at one opacity, so
+/// the two never overlap, else the frame's width, so the corner is covered
+/// as one fades in and the other out. Each reaches under the content's
+/// trailing edge (see `fill_start`), and is `None` where the content
+/// reaches the frame's edge or none of it is inside the clip.
 fn fill_strips(
   frame: &Rect,
   covered: (i32, i32),
+  is_even: bool,
   clip: &Rect,
   origin: (i32, i32),
 ) -> [Option<RECT>; 2] {
@@ -1991,7 +1992,7 @@ fn fill_strips(
     strip(Rect::from_ltrb(
       frame.left,
       bottom_from,
-      right_from,
+      if is_even { right_from } else { frame.right },
       frame.bottom,
     )),
   ]
@@ -2583,7 +2584,8 @@ mod tests {
   /// frame at (100, 100, 800x600), cut at `clip`.
   fn strips(covered: (i32, i32), clip: &Rect) -> [Option<Edges>; 2] {
     let frame = Rect::from_xy(100, 100, 800, 600);
-    fill_strips(&frame, covered, clip, (0, 0)).map(|strip| strip.map(ltrb))
+    fill_strips(&frame, covered, true, clip, (0, 0))
+      .map(|strip| strip.map(ltrb))
   }
 
   #[test]
@@ -2599,6 +2601,19 @@ mod tests {
     assert_eq!(
       strips((600, 500), &MONITOR),
       [Some((698, 100, 900, 700)), Some((100, 598, 698, 700))]
+    );
+  }
+
+  /// One strip fading in as the other fades out, both cover the corner,
+  /// so it is never without either.
+  #[test]
+  fn a_fill_at_two_opacities_covers_the_corner_twice() {
+    let frame = Rect::from_xy(100, 100, 800, 600);
+    let strips = fill_strips(&frame, (600, 500), false, &MONITOR, (0, 0));
+
+    assert_eq!(
+      strips.map(|strip| strip.map(ltrb)),
+      [Some((698, 100, 900, 700)), Some((100, 598, 900, 700))]
     );
   }
 
