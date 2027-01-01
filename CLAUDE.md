@@ -28,8 +28,8 @@ in the glossary at the top of `wm/src/animation/mod.rs`. Feature docs (full refe
 - `layout/`: where tiles go (`split`, `dwindle`, `scrolling`, `edge_resize`, drops).
 - `animation/peek_view/`: moves, opens, closes, resizes on peeks. `motions` (putting windows on
   peeks), `surfaces` (per-monitor surfaces, stacking), `ready` (kept peeks), `overlays` (copies
-  moving with peeks), `stretch` (scaled drawing while resizing), `turn` (turned opens and closes
-  over peeks).
+  moving with peeks), `stretch` (how resizes are drawn: scaled, filled, dissolving), `turn`
+  (turned opens and closes over peeks).
 - `animation/manager/`: the per-frame tick (`mod.rs`), `frame_timer` (timer thread, vsync),
   `workspace_switch` (switch surrogates), `edge_colors` (fill colors).
 - `animation/scroll_view.rs`: scrolling-layout columns reaching onto other monitors.

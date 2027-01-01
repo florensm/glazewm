@@ -115,6 +115,11 @@ A window changing size.
   - `stretch`: the content is scaled to the moving size.
   - `zoom`: as `stretch`, but scaled evenly so it keeps its proportions; what reaches past the
     window's right and bottom edges is cut off.
+  - `dissolve`: as `fill`, but the window keeps showing what it did as its size started to
+    change, and fades from that into its new content once the app has drawn it. Its app is
+    resized right away, also when shrinking. Tiled windows only, once they have been at rest for
+    a moment; others, and a resize right after another, are drawn as `fill`. Relies on an
+    undocumented Windows feature: if it shows windows wrong, use `fill`.
 
 ```yaml
 animations:
@@ -131,9 +136,9 @@ animations:
 A window going in or out of fullscreen with `toggle-fullscreen`. Windows it covers stay put
 meanwhile.
 
-- `style`: as `window_resize`'s. Default: `zoom`, since `fill` would show the edge colors over
-  most of the monitor until the app has redrawn, and `stretch` squashes a tile's content to the
-  monitor's proportions.
+- `style`: as `window_resize`'s. Default: `zoom`, since `fill` and `dissolve` would show the
+  edge colors over most of the monitor until the app has redrawn, and `stretch` squashes a
+  tile's content to the monitor's proportions.
 - `easing`: a sharp ease-out (e.g. `cubic_bezier(0.16, 1.0, 0.3, 1.0)`) covers most of the
   monitor in the first frame or two, which reads as a jump; the default eases in a little first.
 

@@ -2519,6 +2519,20 @@ pub enum ResizeStyle {
   /// its proportions, cut at the window's right and bottom edges where it
   /// reaches past them.
   Zoom,
+  /// As `Fill`, but under a picture of the window as it was, which fades
+  /// into its new content once the app has painted it. Its real window is
+  /// resized as soon as that picture is taken. Falls back to `Fill` for a
+  /// window without one ready.
+  Dissolve,
+}
+
+impl ResizeStyle {
+  /// Whether content stays at its real size, what it doesn't reach filled
+  /// in the window's edge colors.
+  #[must_use]
+  pub fn is_filled(self) -> bool {
+    matches!(self, Self::Fill | Self::Dissolve)
+  }
 }
 
 /// Easing function for animations.

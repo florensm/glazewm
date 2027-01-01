@@ -488,6 +488,16 @@ impl FillCopy {
   }
 }
 
+/// A copy of the window itself over its content and its fill, to be frozen
+/// as it is before its size changes (see `Thumbnail::freeze`).
+struct StillCopy {
+  thumbnail: Thumbnail,
+  source: isize,
+  /// Registered anew once it is, it would show the window as it is by
+  /// then.
+  is_frozen: bool,
+}
+
 /// Shows on `thumbnail`, at `dest`, the part of its source `source_of`
 /// gives for it, or nothing without one.
 fn show_or_hide(
@@ -890,6 +900,10 @@ pub(crate) struct OverlayCopies {
   /// [`set_bar_opacity`](Self::set_bar_opacity)).
   bar_opacity: Option<u8>,
   fill: Option<FillCopy>,
+  /// Over the fill and under the ring. Registered only at rest, in a
+  /// ready peek, and drawing nothing until placed (see
+  /// [`reserve_still`](Self::reserve_still)).
+  still: Option<StillCopy>,
   /// Where they were last placed.
   placement: Option<Placement>,
   /// Whether they are all kept hidden, those registered from now on too
@@ -928,6 +942,9 @@ impl OverlayCopies {
     }
     if let Some(fill) = &mut self.fill {
       fill.set_held(held);
+    }
+    if let Some(still) = &mut self.still {
+      still.thumbnail.set_held(held);
     }
     if let Some(ring) = &mut self.ring {
       ring.set_held(held);
@@ -1416,14 +1433,7 @@ impl OverlayCopies {
     dest: HWND,
     colors: &Arc<EdgeColors>,
   ) -> bool {
-    // A ready peek's fill, still registered under its ring, is drawn as
-    // one registered now would be.
-    if self.fill.is_none() {
-      if let Some(mut fill) = self.spare_fill.take() {
-        fill.set_held(self.held);
-        self.fill = Some(fill);
-      }
-    }
+    self.take_spare_fill();
     if let Some(fill) = &self.fill {
       if let Err(err) = fill.source.set_colors(colors) {
         tracing::warn!("Failed to recolor a window's fill: {err}");
@@ -1465,8 +1475,119 @@ impl OverlayCopies {
     // A spare ring is under the new strips now: it is registered anew
     // over them as it is carried.
     self.spare_ring = None;
+    self.still = None;
     self.raise_ring(dest);
     true
+  }
+
+  /// Draws the fill set aside, if any, in place of a new one: still
+  /// registered under its ring, it is drawn as one registered now would
+  /// be.
+  fn take_spare_fill(&mut self) {
+    if self.fill.is_none() {
+      if let Some(mut fill) = self.spare_fill.take() {
+        fill.set_held(self.held);
+        self.fill = Some(fill);
+      }
+    }
+  }
+
+  /// Registers on `dest`, held and drawing nothing, a fill in `colors` and
+  /// over it a copy of `window` to freeze, for a ready peek's next resize
+  /// to [take](Self::take_still). Before
+  /// [`reserve_ring`](Self::reserve_ring), which goes over them.
+  pub(crate) fn reserve_still(
+    &mut self,
+    dest: HWND,
+    window: HWND,
+    colors: &Arc<EdgeColors>,
+  ) {
+    if !self.carry_fill(dest, colors) {
+      return;
+    }
+
+    self.spare_fill = self.fill.take();
+    self.still =
+      self
+        .register_hidden(dest, window)
+        .map(|thumbnail| StillCopy {
+          thumbnail,
+          source: window.0,
+          is_frozen: false,
+        });
+  }
+
+  /// Has the reserved copy of the window drawn for a resize, with the fill
+  /// reserved under it, which then keep their places if all are registered
+  /// anew. Returns whether there is one, yet to be frozen.
+  pub(crate) fn take_still(&mut self) -> bool {
+    let can_freeze =
+      self.still.as_ref().is_some_and(|still| !still.is_frozen);
+    if can_freeze {
+      self.take_spare_fill();
+    }
+    can_freeze
+  }
+
+  /// Whether it has a copy of the window to freeze, or frozen.
+  pub(crate) fn has_still(&self) -> bool {
+    self.still.is_some()
+  }
+
+  pub(crate) fn has_frozen_still(&self) -> bool {
+    self.still.as_ref().is_some_and(|still| still.is_frozen)
+  }
+
+  /// Draws the copy of the window at `rects`, its
+  /// `(rcSource, rcDestination)`, or not at all with none.
+  pub(crate) fn place_still(&mut self, rects: Option<(RECT, RECT)>) {
+    let Some(still) = &mut self.still else {
+      return;
+    };
+
+    match rects {
+      Some((source, dest)) => {
+        let _ = still.thumbnail.show(source, dest);
+      }
+      None => still.thumbnail.hide(),
+    }
+  }
+
+  pub(crate) fn set_still_opacity(&mut self, opacity: u8) {
+    if let Some(still) = &mut self.still {
+      let _ = still.thumbnail.set_opacity(opacity);
+    }
+  }
+
+  /// Keeps the picture the copy of the window shows (see
+  /// `Thumbnail::freeze`). Returns whether it does: not for one that is
+  /// hidden, which shows none.
+  pub(crate) fn freeze_still(&mut self) -> bool {
+    let is_held = self.held;
+    let Some(still) = self
+      .still
+      .as_mut()
+      .filter(|still| !is_held && still.thumbnail.look().visible)
+    else {
+      return false;
+    };
+
+    match still.thumbnail.freeze() {
+      Ok(()) => {
+        still.is_frozen = true;
+        true
+      }
+      Err(err) => {
+        tracing::warn!("Failed to freeze a window's picture: {err}");
+        false
+      }
+    }
+  }
+
+  /// Unregisters the copy of the window, e.g. once something it must stack
+  /// above was registered anew.
+  pub(crate) fn drop_still(&mut self) {
+    self.still = None;
   }
 
   /// Draws the fill around content covering `covered` of the window's
@@ -1619,6 +1740,7 @@ impl OverlayCopies {
     self.backdrop = None;
     self.bar = None;
     self.fill = None;
+    self.still = None;
     self.placement = None;
     self.spare_ring = None;
     self.spare_fill = None;
@@ -1628,10 +1750,13 @@ impl OverlayCopies {
   /// would be before its motion carries them: the backdrop as just
   /// carried, the ring and fill set aside until carried again (see
   /// [`carry_ring`](Self::carry_ring) and
-  /// [`carry_fill`](Self::carry_fill)). For a hidden hosted peek, kept
-  /// for its tile's next motion.
+  /// [`carry_fill`](Self::carry_fill)), and the copy of the window to
+  /// freeze unless it was. For a hidden hosted peek, kept for its tile's
+  /// next motion.
   pub(crate) fn set_aside(&mut self) {
     self.set_held(true);
+    self.still = self.still.take().filter(|still| !still.is_frozen);
+    self.place_still(None);
     // Carried anew by whatever draws the bar next.
     self.bar = None;
     if let Some(backdrop) = &mut self.backdrop {
@@ -1687,10 +1812,13 @@ impl OverlayCopies {
 
   /// Drops the ring and fill set aside (see
   /// [`set_aside`](Self::set_aside)), e.g. once something they must
-  /// stack above is registered anew.
+  /// stack above is registered anew. With a fill, so does a reserved copy
+  /// of the window over it: a new fill would go over that.
   pub(crate) fn drop_spares(&mut self) {
     self.spare_ring = None;
-    self.spare_fill = None;
+    if self.spare_fill.take().is_some() {
+      self.still = None;
+    }
   }
 
   /// The registration orders (see `Thumbnail::order`) of every copy
@@ -1706,6 +1834,7 @@ impl OverlayCopies {
       .iter()
       .chain(&self.spare_fill)
       .flat_map(|fill| [&fill.right, &fill.bottom]);
+    let still = self.still.iter().map(|still| &still.thumbnail);
     let rings =
       self.ring.iter().chain(&self.spare_ring).flat_map(|ring| {
         ring.parts.iter().map(|(_, thumbnail)| thumbnail)
@@ -1714,6 +1843,7 @@ impl OverlayCopies {
     backdrop
       .chain(bar)
       .chain(fills)
+      .chain(still)
       .chain(rings)
       .map(Thumbnail::order)
   }
@@ -1747,9 +1877,10 @@ impl OverlayCopies {
     })
   }
 
-  /// Second thumbnails of the fill's, then of the ring's, registered held
-  /// on `dest` over everything there, into `anew`. `None` if any
-  /// registration failed.
+  /// Second thumbnails of the fill's, of the window's copy, then of the
+  /// ring's, registered held on `dest` over everything there, into `anew`.
+  /// `None` if any registration failed. The window's copy must not be
+  /// frozen: its second would show the window as it is now.
   pub(crate) fn above_window_held_anew(
     &self,
     dest: HWND,
@@ -1764,6 +1895,14 @@ impl OverlayCopies {
           let source = fill.source.hwnd();
           [(&fill.right, source), (&fill.bottom, source)]
         })
+        .collect(),
+    )?;
+    let still = held_anew(
+      dest,
+      self
+        .still
+        .iter()
+        .map(|still| (&still.thumbnail, HWND(still.source)))
         .collect(),
     )?;
     let ring = held_anew(
@@ -1781,17 +1920,30 @@ impl OverlayCopies {
         .collect(),
     )?;
 
-    Some(Anew { fill, ring, ..anew })
+    Some(Anew {
+      fill,
+      still,
+      ring,
+      ..anew
+    })
   }
 
-  /// Draws the ring's, then the fill's, second thumbnails of `anew` in
-  /// place of theirs, each part's let go before its old ones go.
+  /// Draws the ring's, the window's copy's, then the fill's, second
+  /// thumbnails of `anew` in place of theirs, each part's let go before
+  /// its old ones go.
   pub(crate) fn put_above_window_anew(&mut self, anew: &mut Anew) {
     let held = self.held;
     if let Some(ring) = &mut self.ring {
       put_all(
         ring.parts.iter_mut().map(|(_, thumbnail)| thumbnail),
         std::mem::take(&mut anew.ring),
+        held,
+      );
+    }
+    if let Some(still) = &mut self.still {
+      put_all(
+        [&mut still.thumbnail],
+        std::mem::take(&mut anew.still),
         held,
       );
     }
@@ -1824,6 +1976,7 @@ pub(crate) struct Anew {
   backdrop: Vec<Thumbnail>,
   bar: Vec<Thumbnail>,
   fill: Vec<Thumbnail>,
+  still: Vec<Thumbnail>,
   ring: Vec<Thumbnail>,
 }
 

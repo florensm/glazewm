@@ -3,7 +3,6 @@
 
 use std::{sync::Arc, time::Duration};
 
-use wm_common::ResizeStyle;
 use wm_platform::{sample_edge_colors_async, EdgeColors, HWND};
 
 use super::AnimationManager;
@@ -42,8 +41,7 @@ impl AnimationManager {
     let grab_fills = grab.enabled
       && grab.resize
       && grab.draw == wm_common::GrabDraw::Peeks;
-    let fills =
-      (resize.enabled && resize.style == ResizeStyle::Fill) || grab_fills;
+    let fills = (resize.enabled && resize.style.is_filled()) || grab_fills;
     if fills && self.cached_edge_colors(hwnd.0).is_none() {
       self.pending_edge_samples.insert(hwnd.0);
     }
@@ -93,7 +91,7 @@ mod tests {
   use std::time::Instant;
 
   use tokio::sync::mpsc;
-  use wm_common::ParsedConfig;
+  use wm_common::{ParsedConfig, ResizeStyle};
   use wm_platform::Color;
 
   use super::*;
@@ -126,6 +124,11 @@ mod tests {
     };
 
     assert!(queues(|_| {}, false));
+    assert!(queues(
+      |parsed| parsed.animations.window_resize.style =
+        ResizeStyle::Dissolve,
+      false
+    ));
     assert!(!queues(|_| {}, true));
     assert!(!queues(
       |parsed| parsed.animations.window_resize.enabled = false,

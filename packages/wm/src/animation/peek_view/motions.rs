@@ -479,12 +479,20 @@ fn fullscreen_on_peeks(config: &UserConfig) -> Option<PeekResize> {
   fullscreen.enabled.then_some(peek_resize(fullscreen.style))
 }
 
+/// Whether a tile may be drawn under a picture of itself as its size
+/// changes: by a relayout or a fullscreen toggle.
+pub(super) fn dissolves_resizes(config: &UserConfig) -> bool {
+  [resizes_on_peeks(config), fullscreen_on_peeks(config)]
+    .contains(&Some(PeekResize::Dissolve))
+}
+
 /// How a window drawn in `style` is drawn on its peek.
 fn peek_resize(style: ResizeStyle) -> PeekResize {
   match style {
     ResizeStyle::Stretch => PeekResize::Stretch,
     ResizeStyle::Zoom => PeekResize::Zoom,
     ResizeStyle::Fill => PeekResize::Fill,
+    ResizeStyle::Dissolve => PeekResize::Dissolve,
   }
 }
 
@@ -1123,6 +1131,7 @@ mod tests {
     assert_eq!(peek_resize(ResizeStyle::Stretch), PeekResize::Stretch);
     assert_eq!(peek_resize(ResizeStyle::Zoom), PeekResize::Zoom);
     assert_eq!(peek_resize(ResizeStyle::Fill), PeekResize::Fill);
+    assert_eq!(peek_resize(ResizeStyle::Dissolve), PeekResize::Dissolve);
   }
 
   #[test]

@@ -6,7 +6,7 @@ use std::{
   time::{Duration, Instant},
 };
 
-use wm_platform::{EdgeColors, FillEdge, FillPlace, Rect};
+use wm_platform::{EdgeColors, FillEdge, FillPlace, Rect, StillPlace};
 
 use super::PeekResize;
 use crate::{traits::WindowGetters, wm_state::WmState};
@@ -25,7 +25,8 @@ const STRETCH_SETTLE: Duration = Duration::from_millis(80);
 /// flashed there.
 const PAINT_GRACE: Duration = Duration::from_millis(50);
 
-/// How long the fill takes to fade out over its window's new content.
+/// How long the fill, and a picture of the window as it was, take to fade
+/// out over its new content.
 const FILL_FADE: Duration = Duration::from_millis(100);
 
 /// What is left of a shrinking window's way to its new size as the fill
@@ -36,6 +37,11 @@ const FILL_FADE: Duration = Duration::from_millis(100);
 /// of the motion to paint at its new size. Not before a held resize key
 /// repeats (every 33 ms), each of which would have the fill begin anew.
 const CUT_FILL_WAY: (f32, f32) = (0.4, 0.15);
+
+/// How long an app sent its new size under a picture of its window as it
+/// was has to change size before that fades out all the same: it may
+/// refuse the size, or hang.
+const STILL_WAIT: Duration = Duration::from_millis(200);
 
 /// Whether a window going from `from` to `target`, drawn filled, is sent
 /// its new size as its motion starts: only one growing on both axes,
@@ -203,6 +209,59 @@ impl FillFade {
   }
 }
 
+/// A picture of a window as it was, drawn over it while its app is resized
+/// (see [`PeekResize::Dissolve`]).
+#[derive(Clone, Copy, Debug)]
+struct Still {
+  /// The window's size in it.
+  size: (i32, i32),
+  stage: StillStage,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum StillStage {
+  /// Yet to be frozen: it shows what the window does.
+  Live,
+  /// Frozen, covering the window, which was sent its new size at the
+  /// instant given, as large as given until then, if it was.
+  Frozen(Option<(Instant, (i32, i32))>),
+  /// Fading out since the instant given.
+  Fading(Instant),
+}
+
+impl Still {
+  /// Whether it hides all its window's app repaints.
+  fn covers(&self) -> bool {
+    !matches!(self.stage, StillStage::Fading(_))
+  }
+
+  /// The fraction of the window's opacity it is drawn at, at `now`.
+  fn cover_at(&self, now: Instant) -> f32 {
+    match self.stage {
+      StillStage::Live | StillStage::Frozen(_) => 1.0,
+      StillStage::Fading(since) => {
+        left_of(now.saturating_duration_since(since), FILL_FADE)
+      }
+    }
+  }
+
+  /// Has it fade out from `now` once the window, as `reads` say, changed
+  /// size since it was sent its new one and had the time to paint, or
+  /// [`STILL_WAIT`] is over.
+  fn note_painted(&mut self, reads: &SizeReads, now: Instant) {
+    let StillStage::Frozen(Some((sent_at, size))) = self.stage else {
+      return;
+    };
+
+    // By size: when that was read isn't on the clock frames go by.
+    let has_resized = reads.last().1 != size;
+    let has_waited = now.saturating_duration_since(sent_at) >= STILL_WAIT;
+    if (has_resized && reads.is_painted(now)) || has_waited {
+      self.stage = StillStage::Fading(now);
+    }
+  }
+}
+
 /// A window drawn scaled as its size changes, its app resized behind its
 /// cloak as the motion starts.
 ///
@@ -249,6 +308,8 @@ pub(super) struct Stretch {
   /// Its fill right of its content, and under it.
   right: AxisFill,
   bottom: AxisFill,
+  /// The picture of the window as it was over the two, if one is drawn.
+  still: Option<Still>,
   /// The window's edge colors, as last sampled, which it is filled with
   /// (see [`note_fill_inputs`]).
   pub(super) edge_colors: Option<Arc<EdgeColors>>,
@@ -308,9 +369,10 @@ impl Stretch {
       settle: None,
       resize,
       drawn_as: resize,
-      deferred: resize == PeekResize::Fill && deferred,
+      deferred: resize.is_filled() && deferred,
       right: AxisFill::default(),
       bottom: AxisFill::default(),
+      still: None,
       edge_colors: None,
       in_flight: None,
     }
@@ -322,7 +384,66 @@ impl Stretch {
 
   /// Whether it is drawn filled rather than scaled (see [`PeekResize`]).
   pub(super) fn is_filled(&self) -> bool {
-    self.drawn_as == PeekResize::Fill
+    self.drawn_as.is_filled()
+  }
+
+  /// Draws a picture of the window over it from now on, which shows what
+  /// it does until it is [frozen](Self::note_frozen). Until then its new
+  /// size isn't sent. Not for a window that couldn't be read.
+  pub(super) fn cover_with_still(&mut self) {
+    self.still = self.actual.as_ref().map(|actual| Still {
+      size: size_of(actual),
+      stage: StillStage::Live,
+    });
+    self.deferred |= self.still.is_some();
+  }
+
+  /// Draws the window without a picture of it from now on, its new size
+  /// not sent at once if `deferred`.
+  pub(super) fn forgo_still(&mut self, deferred: bool) {
+    if self.still.take().is_some() {
+      self.deferred = deferred;
+    }
+  }
+
+  /// Notes that its picture of the window is no longer drawn. A new size
+  /// kept from the window until it was frozen is then sent as
+  /// [`takes_size`](Self::takes_size) says.
+  pub(super) fn note_still_lost(&mut self) {
+    self.still = None;
+  }
+
+  pub(super) fn has_still(&self) -> bool {
+    self.still.is_some()
+  }
+
+  /// Whether a picture of the window hides all its app repaints.
+  pub(super) fn is_covered(&self) -> bool {
+    self.still.as_ref().is_some_and(Still::covers)
+  }
+
+  /// Whether its picture of the window is yet to be frozen.
+  pub(super) fn has_live_still(&self) -> bool {
+    self
+      .still
+      .as_ref()
+      .is_some_and(|still| matches!(still.stage, StillStage::Live))
+  }
+
+  /// Notes that its picture of the window was frozen, which has to be
+  /// composited before the window is sent its new size.
+  pub(super) fn note_frozen(&mut self) {
+    if let Some(still) = &mut self.still {
+      still.stage = StillStage::Frozen(None);
+    }
+  }
+
+  /// Where its picture of the window goes at `now`, if one is drawn.
+  pub(super) fn place_still(&self, now: Instant) -> Option<StillPlace> {
+    self.still.as_ref().map(|still| StillPlace {
+      size: still.size,
+      cover: still.cover_at(now),
+    })
   }
 
   /// Whether, scaled, it is scaled evenly on both axes.
@@ -370,7 +491,8 @@ impl Stretch {
   /// Notes at `now`, drawn at `rect`, whether the window has reached the
   /// size of `target`, from when its cover settles. Its fill, unless
   /// `is_grabbed`, fades out from when it has painted all `target` shows
-  /// of it, though it may be larger until its motion is done.
+  /// of it, though it may be larger until its motion is done; so does a
+  /// picture of it as it was (see [`Still::note_painted`]).
   pub(super) fn note_target(
     &mut self,
     target: &Rect,
@@ -391,6 +513,15 @@ impl Stretch {
       let (width, height) = reads.painted_at(now);
       self.right.note_painted(width, target.width(), now);
       self.bottom.note_painted(height, target.height(), now);
+    }
+
+    if let Some((still, reads)) =
+      self.still.as_mut().zip(self.reads.as_ref())
+    {
+      still.note_painted(reads, now);
+    }
+    if self.still.is_some_and(|still| still.cover_at(now) <= 0.0) {
+      self.still = None;
     }
 
     if !self.reached && self.has_size && is_painted {
@@ -438,9 +569,9 @@ impl Stretch {
 
   /// The opacity of the fill over what a window yet to be sent its size
   /// loses, `way_left` of its way there: none for one without a color to
-  /// fill with.
+  /// fill with, or under a picture of it, which shows that as it was.
   fn cut_fill_opacity(&self, way_left: f32) -> f32 {
-    if !self.deferred || self.edge_colors.is_none() {
+    if !self.deferred || self.edge_colors.is_none() || self.is_covered() {
       return 0.0;
     }
 
@@ -448,11 +579,22 @@ impl Stretch {
     ((begins - way_left) / (begins - covers)).clamp(0.0, 1.0)
   }
 
-  /// Whether the fill covers all that a window yet to be sent its size
-  /// loses, `way_left` of its way there, so its app can be resized before
-  /// its motion is done without its content falling short of the frame.
-  pub(super) fn is_cut_filled(&self, way_left: f32) -> bool {
-    self.cut_fill_opacity(way_left) >= 1.0
+  /// Whether a window kept from its new size, going from `start` to
+  /// `target` with `way_left` of its way there, can be sent it before its
+  /// motion is done, its app's repaint hidden: by a frozen picture of it,
+  /// or by the fill over all it is to lose, if anything.
+  pub(super) fn takes_size(
+    &self,
+    start: &Rect,
+    target: &Rect,
+    way_left: f32,
+  ) -> bool {
+    if self.is_covered() {
+      !self.has_live_still()
+    } else {
+      resizes_at_start(start, target)
+        || self.cut_fill_opacity(way_left) >= 1.0
+    }
   }
 
   /// Draws a filled window growing to `target` scaled instead if it has no
@@ -467,6 +609,7 @@ impl Stretch {
       && self.edge_colors.is_none()
       && grows
       && !self.deferred
+      && self.still.is_none()
       && self.right.gap.is_none()
       && self.bottom.gap.is_none()
     {
@@ -474,20 +617,33 @@ impl Stretch {
     }
   }
 
-  /// Stops keeping its window from its new size, if it was. Returns
-  /// whether it did: it is to be sent it now, and yet to reach it.
-  pub(super) fn end_deferral(&mut self) -> bool {
+  /// Stops keeping its window from its new size at `now`, if it was.
+  /// Returns whether it did: it is to be sent it now, and yet to reach it.
+  /// A picture of it not frozen by then no longer covers that.
+  pub(super) fn end_deferral(&mut self, now: Instant) -> bool {
     if !std::mem::take(&mut self.deferred) {
       return false;
     }
 
+    let size = self.reads.as_ref().map(|reads| reads.last().1);
+    self.still = self.still.take().and_then(|still| {
+      let stage = match still.stage {
+        StillStage::Live => return None,
+        StillStage::Frozen(_) => {
+          StillStage::Frozen(Some((now, size.unwrap_or(still.size))))
+        }
+        StillStage::Fading(_) => still.stage,
+      };
+      Some(Still { stage, ..still })
+    });
     self.reached = false;
     true
   }
 
   /// Heads it for `target` instead of `from` at `now`: yet to reach it,
   /// its cover settling from what keeps the scale it was last drawn at.
-  /// Its new size isn't sent as its motion starts if `deferred`.
+  /// Its new size isn't sent as its motion starts if `deferred`, or while
+  /// a picture of it covers it: then a tick later.
   #[allow(clippy::cast_precision_loss)]
   fn retarget(
     &mut self,
@@ -506,7 +662,17 @@ impl Stretch {
         );
       }
     }
-    self.deferred = self.is_filled() && deferred;
+    let is_covered = match &mut self.still {
+      Some(Still {
+        stage: StillStage::Frozen(sent),
+        ..
+      }) => {
+        *sent = None;
+        true
+      }
+      _ => self.has_live_still(),
+    };
+    self.deferred = self.is_filled() && (deferred || is_covered);
     self.has_size = false;
 
     let kept = |cover: f32, from: i32, to: i32| {
@@ -539,9 +705,9 @@ impl Stretch {
 
   /// Whether it has come to rest at `now`, drawn at `rect`, so it can
   /// land: painted at its target's size, with its scale back at 1:1, or
-  /// its fill gone. One whose size isn't sent before it lands, or that
-  /// can't be read, isn't waited for, nor a scaled one short of its
-  /// target.
+  /// its fill and any picture of it as it was gone. One whose size isn't
+  /// sent before it lands, or that can't be read, isn't waited for, nor
+  /// a scaled one short of its target.
   pub(super) fn is_settled(&self, now: Instant, rect: &Rect) -> bool {
     if self.deferred || self.actual.is_none() {
       return true;
@@ -553,6 +719,7 @@ impl Stretch {
     self.cover_at(now, rect) == (1.0, 1.0)
       && self.right.is_gone(now)
       && self.bottom.is_gone(now)
+      && self.still.is_none_or(|still| still.cover_at(now) <= 0.0)
   }
 }
 
@@ -695,12 +862,14 @@ mod tests {
     time::{Duration, Instant},
   };
 
-  use wm_platform::{Color, EdgeColors, FillEdge, FillPlace, Rect};
+  use wm_platform::{
+    Color, EdgeColors, FillEdge, FillPlace, Rect, StillPlace,
+  };
 
   use super::{
     resizes_at_start, restretched, sampled_size, size_way_left, time_left,
     way_left, SizeReads, Stretch, CUT_FILL_WAY, FILL_FADE, PAINT_GRACE,
-    STRETCH_SETTLE,
+    STILL_WAIT, STRETCH_SETTLE,
   };
   use crate::animation::peek_view::{tests::tile, PeekResize};
 
@@ -1053,8 +1222,8 @@ mod tests {
 
     let done = painted + FILL_FADE;
     draw(&mut stretch, &target, done);
-    assert!(!stretch.is_cut_filled(0.0));
-    assert!(stretch.end_deferral() && !stretch.end_deferral());
+    assert!(!stretch.takes_size(&at_size(800, 600), &target, 0.0));
+    assert!(stretch.end_deferral(done) && !stretch.end_deferral(done));
     assert!(!stretch.is_settled(done, &target));
 
     stretch.note_actual(target.clone(), done);
@@ -1083,7 +1252,7 @@ mod tests {
 
     let early = at_size(900, 600);
     assert_eq!(place(&mut stretch, &early, begins), past((900, 600)));
-    assert!(!stretch.is_cut_filled(begins));
+    assert!(!stretch.takes_size(&from, &target, begins));
 
     let near = at_size(850, 600);
     let fading = place(&mut stretch, &near, f32::midpoint(begins, covers));
@@ -1092,7 +1261,8 @@ mod tests {
     assert_eq!(fading.bottom, past((850, 600)).bottom);
 
     assert_eq!(place(&mut stretch, &near, covers), past((800, 600)));
-    assert!(stretch.is_cut_filled(covers) && stretch.end_deferral());
+    assert!(stretch.takes_size(&from, &target, covers));
+    assert!(stretch.end_deferral(t0));
 
     // Sent it, no more than it is sure to keep is drawn, the rest still
     // covered, until its app has resized.
@@ -1114,7 +1284,7 @@ mod tests {
     stretch.note_target(&target, &target, t0, false);
     assert!(stretch.reached);
 
-    assert!(stretch.end_deferral());
+    assert!(stretch.end_deferral(t0));
     assert!(!stretch.reached);
   }
 
@@ -1226,6 +1396,134 @@ mod tests {
     assert!(is_filled(&small, &large, |stretch| {
       stretch.edge_colors = Some(grey());
     }));
+  }
+
+  /// One resized under a picture of itself from `from`, frozen.
+  fn under_frozen_still(from: &Rect) -> Stretch {
+    let mut stretch =
+      Stretch::at(Some(from.clone()), PeekResize::Dissolve, false);
+    stretch.cover_with_still();
+    stretch.note_frozen();
+    stretch
+  }
+
+  fn cover(stretch: &Stretch, now: Instant) -> Option<f32> {
+    stretch.place_still(now).map(|still| still.cover)
+  }
+
+  /// Under a picture of itself, a window is sent its new size once that is
+  /// frozen, growing or shrinking, and the picture covers it until its app
+  /// has painted there, then fades out over that before it lands.
+  #[test]
+  fn a_window_dissolves_from_its_picture_into_its_new_content() {
+    for target in [at_size(1000, 700), at_size(600, 500)] {
+      let t0 = Instant::now();
+      let from = at_size(800, 600);
+      let mut stretch =
+        Stretch::at(Some(from.clone()), PeekResize::Dissolve, false);
+      stretch.cover_with_still();
+      assert!(stretch.is_filled() && stretch.deferred);
+      assert!(!stretch.takes_size(&from, &target, 0.0));
+
+      stretch.note_frozen();
+      assert!(stretch.takes_size(&from, &target, 1.0));
+      assert!(stretch.end_deferral(t0));
+      stretch.note_target(&target, &from, t0 + PAINT_GRACE, false);
+      let still = stretch.place_still(t0 + PAINT_GRACE);
+      let whole = StillPlace {
+        size: (800, 600),
+        cover: 1.0,
+      };
+      assert_eq!(still, Some(whole));
+
+      let resized = t0 + PAINT_GRACE;
+      stretch.note_actual(target.clone(), resized);
+      stretch.note_target(&target, &target, resized, false);
+      assert_eq!(cover(&stretch, resized), Some(1.0));
+
+      let painted = resized + PAINT_GRACE;
+      stretch.note_target(&target, &target, painted, false);
+      let fading = cover(&stretch, painted + FILL_FADE / 2);
+      assert!(fading.is_some_and(|cover| cover > 0.0 && cover < 1.0));
+      assert!(!stretch.is_settled(painted, &target));
+
+      let gone = painted + FILL_FADE;
+      stretch.note_target(&target, &target, gone, false);
+      assert_eq!(cover(&stretch, gone), None);
+      assert!(stretch.is_settled(gone, &target));
+    }
+  }
+
+  /// A window that doesn't take its new size shows as it is all the same.
+  #[test]
+  fn a_picture_fades_over_a_window_that_never_resizes() {
+    let t0 = Instant::now();
+    let (from, target) = (at_size(800, 600), at_size(300, 200));
+    let mut stretch = under_frozen_still(&from);
+    stretch.end_deferral(t0);
+
+    stretch.note_target(&target, &target, t0 + STILL_WAIT / 2, false);
+    assert_eq!(cover(&stretch, t0 + STILL_WAIT / 2), Some(1.0));
+    let waited = t0 + STILL_WAIT;
+    stretch.note_target(&target, &target, waited, false);
+    assert_eq!(cover(&stretch, waited + FILL_FADE), Some(0.0));
+  }
+
+  /// Without its picture, e.g. as another tile is stacked over it, a
+  /// window kept from its size is resized as a filled one: at once if it
+  /// loses nothing, else once the fill covers that.
+  #[test]
+  fn a_window_that_lost_its_picture_is_filled() {
+    let (small, large) = (at_size(800, 600), at_size(1000, 600));
+    let (_, covers) = CUT_FILL_WAY;
+    let lost = |from: &Rect| {
+      let mut stretch =
+        Stretch::at(Some(from.clone()), PeekResize::Dissolve, true);
+      stretch.edge_colors = Some(grey());
+      stretch.cover_with_still();
+      stretch.note_still_lost();
+      assert!(stretch.deferred);
+      stretch
+    };
+
+    assert!(lost(&small).takes_size(&small, &large, 1.0));
+    assert!(!lost(&large).takes_size(&large, &small, 1.0));
+    assert!(lost(&large).takes_size(&large, &small, covers));
+  }
+
+  /// A motion done before its picture could be frozen ends without it: the
+  /// window is resized now, and would change under it.
+  #[test]
+  fn a_picture_never_frozen_goes_as_the_window_is_resized() {
+    let t0 = Instant::now();
+    let mut stretch =
+      Stretch::at(Some(at_size(800, 600)), PeekResize::Dissolve, false);
+    stretch.cover_with_still();
+    assert!(stretch.end_deferral(t0));
+    assert!(!stretch.has_still());
+  }
+
+  /// Turned back under its picture, a window stays covered and is sent its
+  /// size anew a tick later; once the picture fades, as a filled one.
+  #[test]
+  fn a_covered_window_is_sent_each_new_size() {
+    let t0 = Instant::now();
+    let (small, large) = (at_size(800, 600), at_size(1000, 600));
+    let mut stretch = under_frozen_still(&small);
+    assert!(stretch.end_deferral(t0));
+
+    stretch.retarget(&large, &small, false, t0);
+    assert!(stretch.takes_size(&large, &small, 1.0));
+    assert!(stretch.end_deferral(t0));
+    assert_eq!(cover(&stretch, t0), Some(1.0));
+
+    let fading = t0 + STILL_WAIT;
+    stretch.note_target(&small, &small, fading, false);
+    stretch.retarget(&small, &large, false, fading);
+    assert!(!stretch.deferred);
+    stretch.retarget(&large, &small, true, fading);
+    assert!(stretch.deferred && stretch.has_still());
+    assert!(!stretch.takes_size(&large, &small, 1.0));
   }
 
   /// Filled, a window samples per axis no more than it was read at, its

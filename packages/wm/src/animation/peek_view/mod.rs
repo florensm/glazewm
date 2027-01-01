@@ -139,6 +139,17 @@ pub enum PeekResize {
   /// 1:1, cut at its tile, the rest of the tile in its edge colors (see
   /// `WindowPeek::place_filled`).
   Fill,
+  /// Filled, under a picture of the window as it was, which fades out
+  /// once its app has painted at its new size (see
+  /// [`Entry::start_still`]).
+  Dissolve,
+}
+
+impl PeekResize {
+  /// Whether it is drawn 1:1 and filled, rather than scaled.
+  fn is_filled(self) -> bool {
+    matches!(self, Self::Fill | Self::Dissolve)
+  }
 }
 
 /// What a peek is currently doing.
@@ -470,19 +481,58 @@ impl Entry {
   }
 
   /// Whether its window, kept at its old size as it moved (see
-  /// [`Stretch::deferred`]), is to be sent its new one, now that the fill
-  /// covers what it loses or its motion is done. Once: it is then drawn on
-  /// until the window has painted at it (see
-  /// [`may_land`](Self::may_land)), rather than uncovering the window as
-  /// it is resized, blank until then.
-  fn takes_deferred_size(&mut self) -> bool {
+  /// [`Stretch::deferred`]), is to be sent its new one at `now`: once its
+  /// app's repaint is hidden (see [`Stretch::takes_size`]) or its motion
+  /// is done. Once: it is then drawn on until the window has painted at it
+  /// (see [`may_land`](Self::may_land)), rather than uncovering the window
+  /// as it is resized, blank until then.
+  fn takes_deferred_size(&mut self, now: Instant) -> bool {
     let way_left = self.resize_way_left(&self.rect);
     let has_landed = has_landed(&self.motion, self.transit.as_ref());
+    let (start, target) =
+      (&self.motion.start_rect, &self.motion.target_rect);
 
     self.stretch.as_mut().is_some_and(|stretch| {
-      (has_landed || stretch.is_cut_filled(way_left))
-        && stretch.end_deferral()
+      (has_landed || stretch.takes_size(start, target, way_left))
+        && stretch.end_deferral(now)
     })
+  }
+
+  /// Draws a window whose resize just started by [`PeekResize::Dissolve`]
+  /// under a picture of itself, if its peek was made ready with one: live
+  /// at first, [frozen](Self::freeze_still) once composited, and only then
+  /// is the window sent its new size. One without is drawn filled, as
+  /// [`PeekResize::Fill`].
+  fn start_still(&mut self) {
+    if let Some(stretch) = self
+      .stretch
+      .as_mut()
+      .filter(|stretch| stretch.resize() == PeekResize::Dissolve)
+    {
+      if self.peek.take_still() {
+        stretch.cover_with_still();
+      }
+    }
+  }
+
+  /// Freezes the picture its window is drawn under, if it is yet to be.
+  /// Returns whether it did; drawn without it from now on if it can't be.
+  fn freeze_still(&mut self) -> bool {
+    let Some(stretch) = self
+      .stretch
+      .as_mut()
+      .filter(|stretch| stretch.has_live_still())
+    else {
+      return false;
+    };
+
+    let is_frozen = self.peek.freeze_still();
+    if is_frozen {
+      stretch.note_frozen();
+    } else {
+      stretch.note_still_lost();
+    }
+    is_frozen
   }
 
   /// What is left of its window's way to its new size, drawn at `rect`:
@@ -531,6 +581,9 @@ impl Entry {
     let Some(stretch) = &mut self.stretch else {
       return false;
     };
+    if stretch.has_still() && !self.peek.has_still() {
+      stretch.note_still_lost();
+    }
     let Some(drawable) = stretch.drawable(now, is_grabbed) else {
       return false;
     };
@@ -551,12 +604,20 @@ impl Entry {
         sampled_size(&drawable, rect, in_flight.into_iter().flatten());
       let fill = stretch
         .place_fill(&drawable, sampled, rect, target, way_left, now);
+      let still = stretch.place_still(now);
       for (peek, clip) in peeks {
         if let Some(colors) = &stretch.edge_colors {
           let _scope = perf::scope(Stage::PeekFill);
           peek.carry_fill(colors);
         }
-        peek.place_filled(sampled, &fill, rect, clip, self.opacity);
+        peek.place_filled(
+          sampled,
+          &fill,
+          still.as_ref(),
+          rect,
+          clip,
+          self.opacity,
+        );
       }
       return true;
     }
@@ -580,6 +641,16 @@ impl Entry {
       stretch.cover = cover;
     }
     true
+  }
+}
+
+/// How many pictures of windows may be frozen in a tick, if any were in
+/// the last (see `Thumbnail::freeze`).
+fn freezes_allowed(froze_last: bool) -> usize {
+  if froze_last {
+    1
+  } else {
+    2
   }
 }
 
@@ -822,6 +893,9 @@ pub struct PeekView {
   /// [`keeps_trail_drawing`]), still drawing until the next tick, by when
   /// what replaced them has been composited.
   replaced_tiles: Vec<WindowPeek>,
+  /// Whether the last tick froze a picture of a window (see
+  /// [`freezes_allowed`]).
+  froze: bool,
   /// The next [`Rank::order`](surfaces::Rank::order).
   next_rank: u64,
   /// Raise passes closed so far (see
@@ -1005,8 +1079,9 @@ impl PeekView {
       (false, Hold::Held) => Hold::Released(Instant::now()),
       (false, hold) => hold,
     };
-    // Its window is sent each size the grab gives it.
+    // Its window is sent each size the grab gives it, and shows it.
     if let Some(stretch) = entry.stretch.as_mut().filter(|_| is_held) {
+      stretch.forgo_still(false);
       stretch.deferred = false;
     }
     // Never raised: its surface goes above its window as it lands.
@@ -1023,6 +1098,16 @@ impl PeekView {
       .get(id)
       .and_then(|entry| entry.stretch.as_ref())
       .is_some_and(|stretch| stretch.deferred)
+  }
+
+  /// Whether `id`'s window is drawn under a picture of itself as it was
+  /// (see [`PeekResize::Dissolve`]), which hides all its app repaints.
+  pub fn is_covered_by_still(&self, id: &Uuid) -> bool {
+    self
+      .entries
+      .get(id)
+      .and_then(|entry| entry.stretch.as_ref())
+      .is_some_and(Stretch::is_covered)
   }
 
   /// Lets go of every peek a grab holds (see [`hold`](Self::hold)).
@@ -1061,6 +1146,8 @@ impl PeekView {
     // backdrops in, and peeks put up in place of others.
     self.note_composited();
     self.replaced_tiles.clear();
+    let mut freezes = freezes_allowed(self.froze);
+    self.froze = false;
 
     for (id, entry) in &mut self.entries {
       match entry.role {
@@ -1098,8 +1185,13 @@ impl PeekView {
           drop(draw_scope);
 
           // One that ends hidden is resized where it stays cloaked.
-          if ends_shown && entry.takes_deferred_size() {
+          if ends_shown && entry.takes_deferred_size(now) {
             landed.resized.push(*id);
+          }
+          // Composited since it was put up, before this tick.
+          if freezes > 0 && entry.freeze_still() {
+            freezes -= 1;
+            self.froze = true;
           }
           if entry.may_land(now) {
             // Landed on its own peek's monitor, it has nothing left on
@@ -1117,7 +1209,7 @@ impl PeekView {
             if entry
               .stretch
               .as_ref()
-              .is_some_and(|stretch| stretch.resize() == PeekResize::Fill)
+              .is_some_and(|stretch| stretch.resize().is_filled())
             {
               landed.filled.push(*id);
             }
@@ -1998,6 +2090,7 @@ impl PeekView {
       entry.transit = None;
       entry.hold = Hold::Free;
       entry.over_neighbours = false;
+      let starts_resize = entry.stretch.is_none();
       entry.stretch = restretched(
         entry.stretch.take(),
         resizes,
@@ -2010,6 +2103,9 @@ impl PeekView {
       entry
         .peek
         .carry_styles(&styles.backdrops, styles.ring_width);
+      if starts_resize {
+        entry.start_still();
+      }
       if covers_shown_window {
         entry.composited = false;
       }
@@ -2083,6 +2179,7 @@ impl PeekView {
     entry.tenancy = tenancy.map(|(_, tenancy)| tenancy);
     entry.stretch =
       resizes.map(|resize| Stretch::at(actual(), resize, deferred));
+    entry.start_still();
     // Cut as `carry_ring` cuts it: in cells while the window's size
     // changes on its peek.
     if let Some((source, corner_reach)) = ring {
@@ -2170,6 +2267,14 @@ impl PeekView {
     };
 
     let restacks = trail.peek.is_hosted();
+    // The trail has no picture of the window to draw it under.
+    let deferred = !resizes_at_start(
+      &entry.motion.start_rect,
+      &entry.motion.target_rect,
+    );
+    if let Some(stretch) = &mut entry.stretch {
+      stretch.forgo_still(deferred);
+    }
     entry.trail = Some(Trail {
       peek: trail.peek,
       clip: clip.clone(),
@@ -2355,6 +2460,7 @@ impl PeekView {
       entry.hold = Hold::Free;
     }
     // One that only moved so far is the size of the tile it headed for.
+    let starts_resize = entry.stretch.is_none() && entry.trail.is_none();
     entry.stretch = restretched(
       entry.stretch.take(),
       resizes,
@@ -2364,6 +2470,9 @@ impl PeekView {
       &entry.motion.target_rect,
       now,
     );
+    if starts_resize {
+      entry.start_still();
+    }
     let is_hosted = entry.tenancy.as_mut().is_some_and(|tenancy| {
       tenancy.lane = tenancy
         .reach

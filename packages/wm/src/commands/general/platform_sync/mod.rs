@@ -977,8 +977,13 @@ fn grow_deferred(
   window: &WindowContainer,
   target_rect: &Rect,
 ) {
-  // Headed for another monitor, it would be left straddling the two.
-  if state.animation_manager.peeks.has_trail(&window.id()) {
+  // Headed for another monitor, it would be left straddling the two. Under
+  // a picture of itself, it is sent its whole new size once that is
+  // frozen.
+  let peeks = &state.animation_manager.peeks;
+  if peeks.has_trail(&window.id())
+    || peeks.is_covered_by_still(&window.id())
+  {
     return;
   }
 

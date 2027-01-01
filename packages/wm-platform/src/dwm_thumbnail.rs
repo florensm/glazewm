@@ -13,6 +13,10 @@ use windows::Win32::{
   },
 };
 
+/// Undocumented flag that has DWM keep the picture a thumbnail shows,
+/// whatever becomes of its source (as `MotionWM` uses it).
+const DWM_TNP_FREEZE: u32 = 0x0010_0000;
+
 /// What a [`Thumbnail`] shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Look {
@@ -161,6 +165,18 @@ impl Thumbnail {
     });
   }
 
+  /// Keeps the picture it shows from the next composition on, until it is
+  /// unregistered. It is still moved, cut and faded as before.
+  ///
+  /// Only once it has been composited: one just registered would keep an
+  /// empty picture. DWM freezes two a frame at first, then one, holding
+  /// up the composition for any more (as `MotionWM` found). That it keeps
+  /// its picture, moved and cut, `a_frozen_thumbnail_keeps_its_picture`
+  /// checks on a desktop.
+  pub fn freeze(&self) -> crate::Result<()> {
+    self.apply(DWM_TNP_FREEZE, &self.look)
+  }
+
   fn apply(&self, flags: u32, look: &Look) -> crate::Result<()> {
     let props = DWM_THUMBNAIL_PROPERTIES {
       dwFlags: flags,
@@ -260,15 +276,38 @@ pub(crate) fn clip_rects(
 
 #[cfg(test)]
 mod tests {
-  use windows::Win32::{
-    Foundation::RECT,
-    Graphics::Dwm::{
-      DWM_TNP_OPACITY, DWM_TNP_RECTDESTINATION, DWM_TNP_RECTSOURCE,
-      DWM_TNP_VISIBLE,
+  use std::sync::OnceLock;
+
+  use windows::{
+    core::w,
+    Win32::{
+      Foundation::{COLORREF, HWND, RECT},
+      Graphics::{
+        Dwm::{
+          DwmFlush, DWM_TNP_OPACITY, DWM_TNP_RECTDESTINATION,
+          DWM_TNP_RECTSOURCE, DWM_TNP_VISIBLE,
+        },
+        Gdi::{
+          CreateSolidBrush, DeleteObject, FillRect, GetDC, GetPixel,
+          ReleaseDC,
+        },
+      },
+      UI::{
+        HiDpi::{
+          SetThreadDpiAwarenessContext,
+          DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+        },
+        WindowsAndMessaging::{
+          DestroyWindow, SetWindowPos, ShowWindow, SWP_NOACTIVATE,
+          SWP_NOMOVE, SWP_NOZORDER, SW_SHOWNOACTIVATE, WS_EX_NOACTIVATE,
+          WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+        },
+      },
     },
   };
 
-  use super::{clip_rects, update_flags, Look};
+  use super::{clip_rects, update_flags, Look, Thumbnail};
+  use crate::{window_class, Rect};
 
   fn rect(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
     RECT {
@@ -277,6 +316,122 @@ mod tests {
       right,
       bottom,
     }
+  }
+
+  /// A small window over all others, until dropped.
+  struct TestWindow(HWND);
+
+  impl TestWindow {
+    fn show(rect: &Rect) -> Self {
+      static REGISTERED: OnceLock<()> = OnceLock::new();
+      let class_name = w!("GlazeWM_ThumbnailTest");
+      window_class::ensure_class_registered(
+        &REGISTERED,
+        class_name,
+        window_class::default_wnd_proc,
+      );
+      let hwnd = window_class::create_popup(
+        class_name,
+        WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+        rect,
+        "test",
+      )
+      .expect("needs a desktop");
+      // SAFETY: `hwnd` was just created on this thread.
+      unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE) };
+      Self(hwnd)
+    }
+
+    /// Paints it `color` and sizes it `width` by `height`.
+    fn paint(&self, color: COLORREF, width: i32, height: i32) {
+      // SAFETY: The window lives until `self` is dropped, and the brush
+      // and DC are released here.
+      unsafe {
+        SetWindowPos(
+          self.0,
+          None,
+          0,
+          0,
+          width,
+          height,
+          SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+        )
+        .expect("is a window");
+        let whole = rect(0, 0, width, height);
+        let dc = GetDC(self.0);
+        let brush = CreateSolidBrush(color);
+        FillRect(dc, &raw const whole, brush);
+        DeleteObject(brush);
+        ReleaseDC(self.0, dc);
+      }
+    }
+  }
+
+  impl Drop for TestWindow {
+    fn drop(&mut self) {
+      // SAFETY: Created on this thread in `show`.
+      let _ = unsafe { DestroyWindow(self.0) };
+    }
+  }
+
+  /// The color on screen at `(x, y)` once DWM has composited what was set.
+  fn composited_color(x: i32, y: i32) -> COLORREF {
+    // SAFETY: The screen's DC is released here.
+    unsafe {
+      for _ in 0..3 {
+        DwmFlush().expect("needs composition");
+      }
+      let dc = GetDC(None);
+      let color = GetPixel(dc, x, y);
+      ReleaseDC(None, dc);
+      color
+    }
+  }
+
+  /// What `Thumbnail::freeze` relies on, which no documentation tells: a
+  /// frozen thumbnail shows its source as it was, also cut, moved and
+  /// shown in part after its source changed. Shows two small windows for a
+  /// moment.
+  ///
+  /// `cargo test -p wm-platform frozen_thumbnail -- --ignored`.
+  #[test]
+  #[ignore = "needs a desktop it can show windows on"]
+  fn a_frozen_thumbnail_keeps_its_picture() {
+    let (red, blue) = (COLORREF(0x0000_00FF), COLORREF(0x00FF_0000));
+    // SAFETY: Sets this thread's own DPI awareness, for its pixels to be
+    // the screen's.
+    unsafe {
+      SetThreadDpiAwarenessContext(
+        DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+      )
+    };
+    let source = TestWindow::show(&Rect::from_xy(100, 100, 200, 200));
+    let dest = TestWindow::show(&Rect::from_xy(400, 100, 200, 200));
+    source.paint(red, 200, 200);
+
+    let whole = Look {
+      source: Some(rect(0, 0, 200, 200)),
+      dest: rect(0, 0, 200, 200),
+      opacity: u8::MAX,
+      visible: true,
+    };
+    let mut still =
+      Thumbnail::register_held(dest.0, source.0, whole, false)
+        .expect("should register");
+    assert_eq!(composited_color(500, 200), red, "live");
+
+    still.freeze().expect("should freeze");
+    assert_eq!(composited_color(500, 200), red, "frozen");
+    source.paint(blue, 300, 100);
+    assert_eq!(composited_color(500, 200), red, "kept");
+
+    // Its lower right part, at the destination's top left: as a tile's
+    // moving frame cuts it.
+    still
+      .show(rect(100, 100, 200, 200), rect(0, 0, 100, 100))
+      .expect("should cut");
+    assert_eq!(composited_color(450, 150), red, "cut");
+    assert_ne!(composited_color(550, 250), red, "cut away");
   }
 
   #[test]

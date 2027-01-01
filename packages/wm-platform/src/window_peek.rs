@@ -50,6 +50,16 @@ pub struct FillEdge {
   pub opacity: f32,
 }
 
+/// How a picture of a window as it was is drawn over it while its app is
+/// resized (see [`WindowPeek::place_filled`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StillPlace {
+  /// The window's size in it, invisible borders included.
+  pub size: (i32, i32),
+  /// The fraction of the window's opacity it is drawn at.
+  pub cover: f32,
+}
+
 /// A click-through, live thumbnail of a window, cut to the part of it
 /// that lies inside a clip rect.
 ///
@@ -91,6 +101,9 @@ pub struct WindowPeek {
   /// The window's visible frame where it was last placed, clipped or not.
   frame_rect: Option<Rect>,
   visible_rect: Option<Rect>,
+  /// The fraction of the window's opacity a picture of it is drawn at
+  /// over it, if one is (see [`StillPlace`]).
+  still_cover: Option<f32>,
   /// Whether it stands by under a workspace switch's surrogate (see
   /// [`stand_by`](Self::stand_by)).
   stands_by: bool,
@@ -134,6 +147,7 @@ impl WindowPeek {
       hidden_alpha: HiddenAlpha::default(),
       frame_rect: None,
       visible_rect: None,
+      still_cover: None,
       stands_by: false,
     })
   }
@@ -171,6 +185,7 @@ impl WindowPeek {
       hidden_alpha: HiddenAlpha::default(),
       frame_rect: None,
       visible_rect: None,
+      still_cover: None,
       stands_by: false,
     }
   }
@@ -181,7 +196,9 @@ impl WindowPeek {
   /// ring `ring_width` wide, and with `ring`, the copy of that ring
   /// overlay cut by its corner reach (see
   /// [`reserve_ring`](Self::reserve_ring)), all registered held in the
-  /// order a tile stacks them. The surface is not moved.
+  /// order a tile stacks them. With `still`, the window's edge colors, a
+  /// fill and a copy of the window for its next resize to freeze too (see
+  /// [`take_still`](Self::take_still)). The surface is not moved.
   #[must_use]
   pub fn ready(
     window: &NativeWindow,
@@ -189,6 +206,7 @@ impl WindowPeek {
     surface: &PeekSurface,
     styles: &[Option<BackdropOverlayParams>],
     ring_width: Option<f32>,
+    still: Option<&Arc<EdgeColors>>,
     ring: Option<(HWND, Option<i32>)>,
   ) -> Self {
     let hwnd = window.hwnd();
@@ -206,9 +224,18 @@ impl WindowPeek {
       hidden_alpha: HiddenAlpha::default(),
       frame_rect: None,
       visible_rect: None,
+      still_cover: None,
       stands_by: false,
     };
     this.carry_styles(styles, ring_width);
+    // A companion draws the window otherwise than it is frozen.
+    if let Some(colors) =
+      still.filter(|_| !this.surrogate.shows_companion())
+    {
+      this
+        .copies
+        .reserve_still(this.surrogate.hwnd(), hwnd, colors);
+    }
     if let Some((source, corner_reach)) = ring {
       this.ready_ring(source, corner_reach);
     }
@@ -236,6 +263,27 @@ impl WindowPeek {
     corner_reach: Option<i32>,
   ) -> bool {
     self.copies.keeps_spare_ring(source, corner_reach)
+  }
+
+  /// Readies the copy of its window that a peek made
+  /// [`ready`](Self::ready) with one keeps, and the fill under it, to be
+  /// drawn for a resize. Returns whether it has one, yet to be frozen.
+  pub fn take_still(&mut self) -> bool {
+    self.copies.take_still()
+  }
+
+  /// Whether it has a copy of its window to freeze, or frozen: until
+  /// anything it is stacked over is registered anew.
+  #[must_use]
+  pub fn has_still(&self) -> bool {
+    self.copies.has_still()
+  }
+
+  /// Keeps its copy of the window as it was last drawn, whatever the
+  /// window's app then draws, once that has been composited (see
+  /// `Thumbnail::freeze`). Returns whether it does.
+  pub fn freeze_still(&mut self) -> bool {
+    self.copies.freeze_still()
   }
 
   /// Whether it draws on a `PeekSurface` (see [`hosted`](Self::hosted)).
@@ -274,10 +322,11 @@ impl WindowPeek {
   /// what it was made from holds, and back on its surface, which goes just
   /// below `window` as `SurfaceWindow::admit` decides.
   ///
-  /// A tile's registrations stack backdrop, window, fill, ring. Those
-  /// kept keep their order; a window thumbnail or backdrop registered
-  /// anew goes on top, so the fill and ring set aside above it go, to be
-  /// registered on top of it in turn as they are carried.
+  /// A tile's registrations stack backdrop, window, fill, still, ring.
+  /// Those kept keep their order; a window thumbnail or backdrop
+  /// registered anew goes on top, so what is set aside above it goes, the
+  /// fill and ring to be registered on top of it in turn as they are
+  /// carried.
   pub fn reclaim(
     &mut self,
     window: &NativeWindow,
@@ -302,6 +351,7 @@ impl WindowPeek {
     let keeps_window = !self.surrogate.reclaim(hwnd, rect, u8::MAX);
     if !keeps_backdrop || !keeps_window {
       self.copies.drop_spares();
+      self.copies.drop_still();
     }
 
     self.source = hwnd;
@@ -314,6 +364,7 @@ impl WindowPeek {
     self.hidden_alpha = HiddenAlpha::default();
     self.frame_rect = None;
     self.visible_rect = None;
+    self.still_cover = None;
     self.stands_by = false;
   }
 
@@ -336,12 +387,16 @@ impl WindowPeek {
 
   /// Registers every thumbnail of the peek anew, over everything on the
   /// window it draws on, in the order its tile stacks them: backdrop,
-  /// window, fill, ring. All go up held, then each part is let go before
+  /// window, fill, still, ring. A still already frozen can't be, and goes.
+  /// All go up held, then each part is let go before
   /// its old thumbnails go, the top one first, so no composition shows
   /// the tile without one of them (a semi-transparent window may show
   /// twice for one). Returns whether it did: nothing changes if any
   /// registration fails.
   pub fn register_anew(&mut self) -> bool {
+    if self.copies.has_frozen_still() {
+      self.drop_still();
+    }
     let dest = self.surrogate.hwnd();
     let Some(anew) = self.copies.backdrop_held_anew(dest) else {
       return false;
@@ -427,6 +482,7 @@ impl WindowPeek {
         self.surrogate.raise_thumbnail(self.source);
         // Under the window now, they would stack below it once carried.
         self.copies.drop_spares();
+        self.drop_still();
       }
     }
   }
@@ -570,6 +626,7 @@ impl WindowPeek {
       self.copies.raise_above_window(dest);
       // Left below the window now, they would stack under it once carried.
       self.copies.drop_spares();
+      self.drop_still();
     }
     self.copies.carries_bar()
   }
@@ -620,7 +677,7 @@ impl WindowPeek {
 
     self.stands_by = false;
     self.drawn = Drawn::Shown;
-    self.surrogate.set_window_opacity(self.window_opacity());
+    self.apply_window_opacity();
     self.copies.cover_ring();
     self.copies.set_backdrop_opacity(u8::MAX);
   }
@@ -672,6 +729,8 @@ impl WindowPeek {
       return;
     }
 
+    // Under the companion now, and without its colors.
+    self.drop_still();
     self.surrogate.set_window_opacity(self.window_opacity());
     self.copies.raise_ring(self.surrogate.hwnd());
     self.copies.drop_spares();
@@ -719,9 +778,9 @@ impl WindowPeek {
     self.drawn = drawn;
     if drawn == Drawn::HandedBack {
       self.apply_backdrop();
-      self.surrogate.set_window_opacity(self.window_opacity());
+      self.apply_window_opacity();
     } else {
-      self.surrogate.set_window_opacity(self.window_opacity());
+      self.apply_window_opacity();
       if warmed_backdrop && !self.warms_backdrop() {
         self
           .copies
@@ -752,12 +811,60 @@ impl WindowPeek {
   fn window_opacity(&self) -> u8 {
     match self.drawn {
       Drawn::WarmingUp => WARM_UP_OPACITY,
-      Drawn::Shown => scale_alpha(
-        self.surrogate.stand_in_opacity(self.opacity),
-        self.frac,
-      ),
+      Drawn::Shown => {
+        let opacity = scale_alpha(
+          self.surrogate.stand_in_opacity(self.opacity),
+          self.frac,
+        );
+        // Kept drawn under a picture that covers it, so it shows at once
+        // when that fades.
+        self.still_cover.map_or(opacity, |cover| {
+          scale_alpha(opacity, under_still(cover, opacity))
+            .max(WARM_UP_OPACITY)
+        })
+      }
       Drawn::HandedBack => 0,
     }
+  }
+
+  /// The opacity a picture of the window is drawn at over it.
+  fn still_opacity(&self) -> u8 {
+    match (self.drawn, self.still_cover) {
+      (Drawn::WarmingUp, Some(_)) => WARM_UP_OPACITY,
+      (Drawn::Shown, Some(cover)) => {
+        scale_alpha(scale_alpha(self.opacity, self.frac), cover)
+      }
+      _ => 0,
+    }
+  }
+
+  /// Draws the window's own thumbnail and any picture over it at the
+  /// opacity each is to have: the one that hides the other first, so no
+  /// composition shows neither.
+  fn apply_window_opacity(&mut self) {
+    let (window, still) = (self.window_opacity(), self.still_opacity());
+    if self.still_cover.is_some_and(|cover| cover >= 1.0) {
+      self.copies.set_still_opacity(still);
+      self.surrogate.set_window_opacity(window);
+    } else {
+      self.surrogate.set_window_opacity(window);
+      self.copies.set_still_opacity(still);
+    }
+  }
+
+  /// Draws the window without a picture over it.
+  fn hide_still(&mut self) {
+    if self.still_cover.take().is_some() {
+      self.surrogate.set_window_opacity(self.window_opacity());
+      self.copies.place_still(None);
+    }
+  }
+
+  /// Unregisters the copy of the window (see
+  /// [`take_still`](Self::take_still)), drawing the window without it.
+  fn drop_still(&mut self) {
+    self.hide_still();
+    self.copies.drop_still();
   }
 
   /// Shows the part of the window, placed at `rect`, that lies inside
@@ -766,6 +873,7 @@ impl WindowPeek {
     let logical = to_logical(rect, &self.border_inset);
     self.opacity = opacity;
     self.frac = 1.0;
+    self.hide_still();
 
     let origin = self.origin(clip);
     self.visible_rect = self.show_pinned(rect, &logical, clip, origin);
@@ -787,6 +895,7 @@ impl WindowPeek {
     let origin = self.origin(clip);
     self.opacity = opacity;
     self.frac = frac.clamp(0.0, 1.0);
+    self.hide_still();
 
     let ScaledRects { drawn, shown } =
       scaled_rects(rest, frame, clip, self.border_inset, origin);
@@ -836,6 +945,7 @@ impl WindowPeek {
     let origin = self.origin(clip);
     self.opacity = opacity;
     self.frac = 1.0;
+    self.hide_still();
 
     let (ScaledRects { drawn, shown }, cover) = stretched_rects(
       actual,
@@ -872,11 +982,14 @@ impl WindowPeek {
   /// `sampled` of it (invisible borders included, see [`filled_rects`]),
   /// cut at its frame and at `clip`, with the fill (see
   /// [`carry_fill`](Self::carry_fill)) over the part of its frame past
-  /// `fill`'s edges, and its ring and backdrop copies around `rect`.
+  /// `fill`'s edges, and its ring and backdrop copies around `rect`. Over
+  /// the window and its fill goes `still`, a picture of the window as it
+  /// was (see [`take_still`](Self::take_still)), from the same top-left.
   pub fn place_filled(
     &mut self,
     sampled: (i32, i32),
     fill: &FillPlace,
+    still: Option<&StillPlace>,
     rect: &Rect,
     clip: &Rect,
     opacity: u8,
@@ -929,7 +1042,16 @@ impl WindowPeek {
       }
       None => self.surrogate.hide_thumbnail(),
     }
-    self.surrogate.set_window_opacity(self.window_opacity());
+    if let Some(still) = still.filter(|_| self.has_still()) {
+      let rects =
+        filled_rects(still.size, rect, clip, self.border_inset, origin);
+      self.still_cover = Some(still.cover);
+      self.copies.place_still(rects.content);
+      self.apply_window_opacity();
+    } else {
+      self.hide_still();
+      self.surrogate.set_window_opacity(self.window_opacity());
+    }
     self.copies.place_ring();
     self.copies.cover_ring();
     self.set_shown(true);
@@ -1306,6 +1428,18 @@ fn covered_part(
   )
 }
 
+/// The fraction of `opacity` a window is drawn at under a picture of
+/// itself at `cover` of it, so the two together look like one window at
+/// `opacity` as the picture fades: whole under an opaque window's.
+fn under_still(cover: f32, opacity: u8) -> f32 {
+  if cover >= 1.0 {
+    return 0.0;
+  }
+
+  let hidden = f32::from(opacity) / f32::from(u8::MAX) * cover;
+  (1.0 - cover) / (1.0 - hidden)
+}
+
 /// Where a window at `rect`, of which `sampled` is sure to be drawn, is
 /// drawn 1:1 from its frame's top-left, cut at the frame and at `clip`,
 /// into a peek pinned with its top-left at `origin`.
@@ -1345,6 +1479,20 @@ mod tests {
     right: 7,
     bottom: 7,
   };
+
+  /// Under a fading picture of it, a window makes up what that lets
+  /// through: nothing under a whole one, all of it once that is gone.
+  #[test]
+  fn a_window_and_its_fading_picture_look_like_one() {
+    for opacity in [u8::MAX, 200, 64] {
+      let alpha = f32::from(opacity) / 255.0;
+      for cover in [0.0, 0.25, 0.5, 0.9, 1.0] {
+        let under = alpha * under_still(cover, opacity);
+        let together = 1.0 - (1.0 - alpha * cover) * (1.0 - under);
+        assert!((together - alpha).abs() < 1e-5, "{opacity} {cover}");
+      }
+    }
+  }
 
   /// Drawn at rest, a window gets the rects `show_pinned` gives it.
   #[test]

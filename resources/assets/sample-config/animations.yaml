@@ -29,7 +29,8 @@ animations:
     threshold_px: 10
     # 'fill' keeps the content's size and fills the rest with its edge colors;
     # 'stretch' scales it to the moving tile while the apps resize; 'zoom'
-    # scales it evenly, keeping its proportions, cut at the tile's edges.
+    # scales it evenly, keeping its proportions, cut at the tile's edges;
+    # 'dissolve' is 'fill', fading from the old content into the new.
     style: "fill"
 
   # A window going in or out of fullscreen (`toggle-fullscreen`). The

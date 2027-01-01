@@ -1,18 +1,21 @@
 //! Ready peeks: a tile's peek kept hosted after it lands, so its next
 //! motion starts without making one.
 
-use std::time::{Duration, Instant};
+use std::{
+  sync::Arc,
+  time::{Duration, Instant},
+};
 
 use uuid::Uuid;
 use wm_common::WindowState;
 use wm_platform::{
   perf::{self, Stage},
-  Rect, WindowPeek, HWND,
+  EdgeColors, Rect, WindowPeek, HWND,
 };
 
 use super::{
   entry_on,
-  motions::is_shown_tile,
+  motions::{dissolves_resizes, is_shown_tile},
   overlays::{carried_styles, existing_ring, PeekStyles},
   surfaces::{surface_clips, Layer},
   Entry, PeekView, Role,
@@ -47,6 +50,14 @@ pub(super) struct ReadyFit {
   pub(super) source: HWND,
   /// Its surface's clip.
   pub(super) clip: Rect,
+}
+
+impl Ready {
+  /// Whether its peek can draw a motion asking for `fit`, under a picture
+  /// of its window if that `wants_still`.
+  fn serves(&self, fit: &ReadyFit, wants_still: bool) -> bool {
+    takes_ready(&self.fit, fit) && (!wants_still || self.peek.has_still())
+  }
 }
 
 /// Whether a landed entry's peek is kept ready: a tile's or a column's,
@@ -165,6 +176,23 @@ pub(super) fn drop_stray_ready(state: &mut WmState) {
   }
 }
 
+/// The edge colors `window`'s ready peek is made with to draw its next
+/// resize under a picture of itself (see `WindowPeek::ready`): none unless
+/// resizes are drawn so, or before they were sampled.
+fn still_colors(
+  state: &WmState,
+  window: &WindowContainer,
+  config: &UserConfig,
+) -> Option<Arc<EdgeColors>> {
+  dissolves_resizes(config)
+    .then(|| {
+      state
+        .animation_manager
+        .cached_edge_colors(window.native().hwnd().0)
+    })
+    .flatten()
+}
+
 /// Makes one tile at rest a ready peek, or tops one up with its ring copy
 /// cut for a resize, so its next motion registers nothing (see
 /// [`Ready`]); scheduled again at once while another wants it, so the
@@ -175,7 +203,8 @@ pub(super) fn drop_stray_ready(state: &mut WmState) {
 /// Scans for companion windows first, unless that was just done (see
 /// `wm_platform::refresh_companions_at_rest`).
 ///
-/// A ready peek made for another window handle or clip is replaced. Its
+/// A ready peek made for another window handle or clip is replaced, as is
+/// one whose picture of its window was used up (see [`still_colors`]). Its
 /// registrations go on top of everything on its surface, which a motion
 /// crossing a tile ranked over it restacks (see
 /// [`PeekView::restack_crossings`]).
@@ -221,26 +250,25 @@ pub fn prewarm_ready(state: &mut WmState, config: &UserConfig) {
     };
     let ring = existing_ring(state, &window)
       .map(|(source, corner_reach)| (source, Some(corner_reach)));
+    let still = still_colors(state, &window, config);
     let kept = peeks.ready.get(&window.id());
     let is_whole = kept.is_some_and(|ready| {
-      takes_ready(&ready.fit, &fit)
+      ready.serves(&fit, still.is_some())
         && ring.is_none_or(|(source, reach)| {
           ready.peek.keeps_ready_ring(source, reach)
         })
     });
-    (!is_whole).then_some((window, fit, ring))
+    (!is_whole).then_some((window, fit, ring, still))
   });
   let more = wanting.next().is_some();
-  let Some((window, fit, ring)) = next else {
+  let Some((window, fit, ring, still)) = next else {
     return;
   };
 
-  let styles = carried_styles(&window, config);
-  let rest = window.to_rect().ok();
   let peeks = &mut state.animation_manager.peeks;
   let id = window.id();
   match peeks.ready.get_mut(&id) {
-    Some(ready) if takes_ready(&ready.fit, &fit) => {
+    Some(ready) if ready.serves(&fit, still.is_some()) => {
       let topped = ring.is_none_or(|(source, reach)| {
         ready.peek.ready_ring(source, reach)
       });
@@ -251,24 +279,21 @@ pub fn prewarm_ready(state: &mut WmState, config: &UserConfig) {
     }
     _ => {
       peeks.ready.remove(&id);
-      let surface = rest.as_ref().and_then(|rest| {
-        let index =
-          peeks.surface_index(Layer::Tiles, &fit.clip, &monitor_clips)?;
-        Some((rest, peeks.surfaces.get(index)?))
-      });
-      let peek = surface.map(|(rest, surface)| {
-        WindowPeek::ready(
-          &window.native(),
-          rest,
-          surface,
-          &styles.backdrops,
-          styles.ring_width,
-          ring,
-        )
-      });
-      match peek.filter(WindowPeek::has_thumbnail) {
+      let peek = peeks.make_ready(
+        &window,
+        &fit,
+        still.as_ref(),
+        ring,
+        &monitor_clips,
+        config,
+      );
+      match peek {
         Some(peek) => {
           tracing::debug!("Made a ready peek of {window}.");
+          // One drawn by a companion gets none.
+          if still.is_some() && !peek.has_still() {
+            peeks.prewarm_refused.insert(id);
+          }
           peeks.ready.insert(id, Ready { peek, fit });
         }
         // Not tried again before the next schedule (e.g. an elevated
@@ -313,6 +338,33 @@ pub(super) fn reuse_entry(
 }
 
 impl PeekView {
+  /// A ready peek of `window` at rest, for `fit` (see
+  /// [`WindowPeek::ready`]). `None` if DWM can't draw it.
+  fn make_ready(
+    &mut self,
+    window: &WindowContainer,
+    fit: &ReadyFit,
+    still: Option<&Arc<EdgeColors>>,
+    ring: Option<(HWND, Option<i32>)>,
+    monitor_clips: &[Rect],
+    config: &UserConfig,
+  ) -> Option<WindowPeek> {
+    let rest = window.to_rect().ok()?;
+    let styles = carried_styles(window, config);
+    let index =
+      self.surface_index(Layer::Tiles, &fit.clip, monitor_clips)?;
+    let peek = WindowPeek::ready(
+      &window.native(),
+      &rest,
+      self.surfaces.get(index)?,
+      &styles.backdrops,
+      styles.ring_width,
+      still,
+      ring,
+    );
+    peek.has_thumbnail().then_some(peek)
+  }
+
   /// Keeps `entry`'s peek, just released, ready for `id`'s next motion if
   /// it is a tile's on a surface (see [`Ready`]); drops it otherwise.
   /// Tops up the ready peeks once the WM has been idle a while after

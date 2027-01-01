@@ -20,6 +20,9 @@
 //!   bar, which cover the real ones while it moves.
 //! - *Hand-over* and *hand-back*: a stand-in taking over drawing a window,
 //!   and giving the real window back as it lands.
+//! - *Still*: a copy of a window drawn over it on its peek, frozen as the
+//!   window was before its app is resized (`window_resize.style:
+//!   "dissolve"`).
 //! - *Companion*: another app's window drawn over a window (e.g. shades'
 //!   recolored copy), which a stand-in waits for at the hand-back.
 
